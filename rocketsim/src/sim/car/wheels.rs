@@ -13,20 +13,7 @@ use crate::{
         TICK_TIME, UU_TO_BT,
         car::{self as car_consts, drive as drive_consts},
     },
-    shared::LinearPieceCurve,
 };
-
-/// Drive-torque curve indexed by signed forward speed in Unreal units per second.
-///
-/// Keep the negative-speed segments. Evaluating the positive-speed segments
-/// at an absolute speed can change the last output bit.
-const DRIVE_SPEED_TORQUE_FACTOR: LinearPieceCurve<5> = LinearPieceCurve::new([
-    (-1410.0, 0.0),
-    (-1400.0, 0.1),
-    (0.0, 1.0),
-    (1400.0, 0.1),
-    (1410.0, 0.0),
-]);
 
 impl Car {
     /// Refresh wheel suspension scales after the chassis mass changes.
@@ -126,17 +113,16 @@ impl Car {
             }
         }
 
-        const ENGINE_FORCE_UU: f32 = 288_000.0;
-        const BRAKE_FORCE_UU: f32 = 10_500.0;
         let drive_speed_scale = if engine_throttle != 0.0 {
-            DRIVE_SPEED_TORQUE_FACTOR.get_output(forward_speed_uu)
+            drive_consts::DRIVE_SPEED_TORQUE_FACTOR.get_output(forward_speed_uu)
         } else {
             1.0
         };
 
         let drive_engine_force =
-            ((drive_speed_scale * (engine_throttle * ENGINE_FORCE_UU)) * 0.25) * UU_TO_BT;
-        let drive_brake_force = ((real_brake * BRAKE_FORCE_UU) * 0.25) * UU_TO_BT;
+            ((drive_speed_scale * (engine_throttle * drive_consts::ENGINE_FORCE_UU)) * 0.25)
+                * UU_TO_BT;
+        let drive_brake_force = ((real_brake * drive_consts::BRAKE_FORCE_UU) * 0.25) * UU_TO_BT;
         for wheel in &mut self.bullet_vehicle.wheels {
             wheel.engine_force = drive_engine_force;
             wheel.brake = drive_brake_force;

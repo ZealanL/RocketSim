@@ -142,8 +142,27 @@ pub mod car {
     }
 
     pub mod drive {
+        use crate::shared::LinearPieceCurve;
+
         pub const THROTTLE_TORQUE_AMOUNT: f32 = super::MASS_BT * 400.0;
         pub const BRAKE_TORQUE_AMOUNT: f32 = super::MASS_BT * (14.25 + (1.0 / 3.));
+
+        /// Total engine force before throttle and speed scaling.
+        pub(crate) const ENGINE_FORCE_UU: f32 = 288_000.0;
+        /// Total brake force at full brake input.
+        pub(crate) const BRAKE_FORCE_UU: f32 = 10_500.0;
+
+        /// Drive torque factor by signed forward speed in Unreal units per second.
+        ///
+        /// Keep the negative-speed segments. Using absolute speed can change
+        /// the last bit of the result.
+        pub(crate) const DRIVE_SPEED_TORQUE_FACTOR: LinearPieceCurve<5> = LinearPieceCurve::new([
+            (-1410.0, 0.0),
+            (-1400.0, 0.1),
+            (0.0, 1.0),
+            (1400.0, 0.1),
+            (1410.0, 0.0),
+        ]);
         /// If we are costing with less than this forward vel, we full-brake
         pub const STOPPING_FORWARD_VEL: f32 = 25.0;
         /// How much the brake is applied when coasting
