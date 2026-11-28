@@ -8,7 +8,7 @@
 //!   inverse cosine routines, in the engine operation order.
 //!
 //! Orientation integration is shared. It comes from
-//! `bullet::linear_math::game_integrate_orientation_basis_columns`, which
+//! `bullet::linear_math::integrate_orientation_basis`, which
 //! already selects the matching backend.
 
 #[cfg(not(feature = "native-math"))]

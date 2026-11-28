@@ -75,7 +75,7 @@ pub(crate) fn bullet_quat_from_basis_columns(fwd: Vec3A, right: Vec3A, up: Vec3A
 /// Time integration and orientation quantization use this scalar conversion.
 /// Its branch and multiplication order differ from the import conversion.
 #[must_use]
-pub(crate) fn game_get_rotation_scalar(fwd: Vec3A, right: Vec3A, up: Vec3A) -> Quat {
+pub(crate) fn quat_from_basis_columns(fwd: Vec3A, right: Vec3A, up: Vec3A) -> Quat {
     let m00 = fwd.x;
     let m01 = right.x;
     let m02 = up.x;
@@ -116,7 +116,7 @@ pub(crate) fn game_get_rotation_scalar(fwd: Vec3A, right: Vec3A, up: Vec3A) -> Q
 /// Scale by the quaternion length squared before constructing the columns.
 /// `q` must have a finite, nonzero length.
 #[must_use]
-pub(crate) fn game_set_rotation_scalar_columns(q: Quat) -> Mat3A {
+pub(crate) fn basis_columns_from_quat(q: Quat) -> Mat3A {
     let d = ((q.x * q.x + q.y * q.y) + q.z * q.z) + q.w * q.w;
     let s = 2.0 / d;
     let xs = q.x * s;
@@ -144,7 +144,7 @@ pub(crate) fn game_set_rotation_scalar_columns(q: Quat) -> Mat3A {
 /// `min_len_sq`. Otherwise, multiply each component by the inverse length.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
 #[must_use]
-pub(crate) fn game_quat_normalize_scalar(q: Quat, min_len_sq: f32) -> Quat {
+pub(crate) fn normalize_quat(q: Quat, min_len_sq: f32) -> Quat {
     let len_sq = ((q.x * q.x + q.y * q.y) + q.z * q.z) + q.w * q.w;
     if !(len_sq > min_len_sq) {
         return Quat::IDENTITY;
@@ -160,7 +160,7 @@ pub(crate) fn game_quat_normalize_scalar(q: Quat, min_len_sq: f32) -> Quat {
 /// `None`. Write both the new columns and the matching quaternion.
 /// Construct the columns from the normalized result to keep both values
 /// consistent.
-pub(crate) fn game_integrate_orientation_basis_columns(
+pub(crate) fn integrate_orientation_basis(
     fwd: &mut Vec3A,
     right: &mut Vec3A,
     up: &mut Vec3A,
@@ -188,16 +188,16 @@ pub(crate) fn game_integrate_orientation_basis_columns(
     let az = ang_vel_world.z * f;
     let c = cosf((angle * dt) * 0.5);
 
-    let o = basis_rot.unwrap_or_else(|| game_get_rotation_scalar(*fwd, *right, *up));
+    let o = basis_rot.unwrap_or_else(|| quat_from_basis_columns(*fwd, *right, *up));
     let p = Quat::from_xyzw(
         ((ax * o.w + c * o.x) + ay * o.z) - az * o.y,
         ((c * o.y + ay * o.w) + az * o.x) - ax * o.z,
         ((c * o.z + az * o.w) + ax * o.y) - ay * o.x,
         ((c * o.w - ax * o.x) - ay * o.y) - az * o.z,
     );
-    *q_mirror = game_quat_normalize_scalar(p, -1.0);
+    *q_mirror = normalize_quat(p, -1.0);
 
-    let columns = game_set_rotation_scalar_columns(*q_mirror);
+    let columns = basis_columns_from_quat(*q_mirror);
     *fwd = columns.x_axis;
     *right = columns.y_axis;
     *up = columns.z_axis;

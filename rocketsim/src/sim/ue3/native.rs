@@ -13,7 +13,7 @@ use glam::{Mat3A, Quat, Vec3A};
 use quaternion::quat_to_rotator;
 pub(crate) use quaternion::{axes as quat_axes, rotate as quat_rotate};
 
-use crate::{bullet::linear_math::game_set_rotation_scalar_columns, shared::round_ties_even};
+use crate::{bullet::linear_math::basis_columns_from_quat, shared::round_ties_even};
 
 /// Cosine phase offset in rotator units.
 const QUARTER_TURN: i32 = 0x4000;
@@ -131,7 +131,7 @@ pub(crate) fn spawn_basis(yaw: f32, orange: bool) -> Mat3A {
     } else {
         q
     };
-    game_set_rotation_scalar_columns(q)
+    basis_columns_from_quat(q)
 }
 
 /// Forward direction from a direction vector.

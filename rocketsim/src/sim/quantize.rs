@@ -5,9 +5,7 @@ use glam::{Quat, Vec3A};
 use crate::{
     bullet::{
         dynamics::rigid_body::{CollisionFlags, RigidBody},
-        linear_math::{
-            game_get_rotation_scalar, game_quat_normalize_scalar, game_set_rotation_scalar_columns,
-        },
+        linear_math::{basis_columns_from_quat, normalize_quat, quat_from_basis_columns},
     },
     consts::{
         BT_TO_UU, UU_TO_BT,
@@ -90,8 +88,8 @@ fn quantize_quat_components(components: Vec3A) -> Vec3A {
     (r + r) * 0.707_106_77
 }
 
-fn game_rb_state_quantize_quat(q_in: Quat) -> Quat {
-    let q = game_quat_normalize_scalar(q_in, 1e-8);
+fn quantize_quat(q_in: Quat) -> Quat {
+    let q = normalize_quat(q_in, 1e-8);
     let c = [q.x, q.y, q.z, q.w];
     let a = [c[0].abs(), c[1].abs(), c[2].abs(), c[3].abs()];
 
@@ -132,7 +130,7 @@ fn game_rb_state_quantize_quat(q_in: Quat) -> Quat {
         };
     }
 
-    game_quat_normalize_scalar(Quat::from_xyzw(o[0], o[1], o[2], o[3]), 1e-8)
+    normalize_quat(Quat::from_xyzw(o[0], o[1], o[2], o[3]), 1e-8)
 }
 
 /// Snap a position in Unreal units to the tick-start grid.
@@ -197,12 +195,12 @@ fn quantize_from_vel_uu(body: &mut RigidBody, vel_uu: Vec3A) {
 
     let mut trans = *body.get_world_trans();
     let basis = trans.matrix3;
-    let rot = game_rb_state_quantize_quat(game_get_rotation_scalar(
+    let rot = quantize_quat(quat_from_basis_columns(
         basis.x_axis,
         basis.y_axis,
         basis.z_axis,
     ));
 
-    trans.matrix3 = game_set_rotation_scalar_columns(rot);
+    trans.matrix3 = basis_columns_from_quat(rot);
     body.set_world_trans_and_rot(trans, rot);
 }

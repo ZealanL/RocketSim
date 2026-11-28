@@ -199,7 +199,7 @@ pub fn generate_internal_edge_info(bvh: &Tree, mesh_interface: &TriangleMesh) ->
     triangle_info_map
 }
 
-// Target clamps t to [1e-05, 0.99999]. Use exact f32 bits.
+// Clamp t to [1e-05, 0.99999]. Use exact f32 bits.
 const EDGE_T_MIN: f32 = f32::from_bits(0x3727_c5ac);
 const EDGE_T_MAX: f32 = f32::from_bits(0x3f7f_ff58);
 

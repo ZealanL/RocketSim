@@ -37,6 +37,6 @@ mod trig;
 pub(crate) use acos::ucrt_acosf;
 pub(crate) use atan2::ucrt_atan2f;
 pub(crate) use pow::ucrt_powf;
-#[allow(unused_imports)] // The standalone comparison tool calls the bounded cosine function.
+#[allow(unused_imports)] // The math fixture tool calls the bounded cosine function.
 pub(crate) use trig::ucrt_cosf;
 pub(crate) use trig::{cosf, sinf, ucrt_sinf};

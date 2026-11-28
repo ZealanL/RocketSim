@@ -29,7 +29,7 @@ pub(crate) fn bullet_quat_from_basis_columns(fwd: Vec3A, right: Vec3A, up: Vec3A
 /// [`bullet_quat_from_basis_columns`]. This function does not change the
 /// caller's matrix.
 #[must_use]
-pub(crate) fn game_get_rotation_scalar(fwd: Vec3A, right: Vec3A, up: Vec3A) -> Quat {
+pub(crate) fn quat_from_basis_columns(fwd: Vec3A, right: Vec3A, up: Vec3A) -> Quat {
     quat_from_basis(fwd, right, up)
 }
 
@@ -48,7 +48,7 @@ fn quat_from_basis(fwd: Vec3A, right: Vec3A, up: Vec3A) -> Quat {
         }
 
         // Unit columns can still form a shear or a degenerate basis.
-        return game_quat_normalize_scalar(quat, 0.0);
+        return normalize_quat(quat, 0.0);
     }
     fallback_quat_from_basis(fwd, right, up)
 }
@@ -80,16 +80,16 @@ fn fallback_quat_from_basis(fwd: Vec3A, right: Vec3A, up: Vec3A) -> Quat {
 
     // A shear can make the quaternion non-unit. Normalize it, so the matrix
     // conversion of this quaternion cannot assert in a debug build.
-    game_quat_normalize_scalar(quat, -1.0)
+    normalize_quat(quat, -1.0)
 }
 
 /// Convert a unit quaternion to basis columns.
 ///
 /// `q` must be a unit quaternion. This function does not scale or normalize
-/// `q`. Normalize `q` first with [`game_quat_normalize_scalar`] when its length
+/// `q`. Normalize `q` first with [`normalize_quat`] when its length
 /// can differ from one.
 #[must_use]
-pub(crate) fn game_set_rotation_scalar_columns(q: Quat) -> Mat3A {
+pub(crate) fn basis_columns_from_quat(q: Quat) -> Mat3A {
     Mat3A::from_quat(q)
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn game_set_rotation_scalar_columns(q: Quat) -> Mat3A {
 /// in a debug build.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
 #[must_use]
-pub(crate) fn game_quat_normalize_scalar(q: Quat, min_len_sq: f32) -> Quat {
+pub(crate) fn normalize_quat(q: Quat, min_len_sq: f32) -> Quat {
     let len_sq = q.length_squared();
     if len_sq == 0.0 || !(len_sq > min_len_sq) {
         return Quat::IDENTITY;
@@ -119,7 +119,7 @@ pub(crate) fn game_quat_normalize_scalar(q: Quat, min_len_sq: f32) -> Quat {
 /// [`ANGULAR_MOTION_THRESHOLD`]. The rotation vector keeps the full
 /// `ang_vel_world` components, so a step above the bound does not produce a
 /// rotation of only the bound angle.
-pub(crate) fn game_integrate_orientation_basis_columns(
+pub(crate) fn integrate_orientation_basis(
     fwd: &mut Vec3A,
     right: &mut Vec3A,
     up: &mut Vec3A,
@@ -147,10 +147,10 @@ pub(crate) fn game_integrate_orientation_basis_columns(
         cos_half,
     );
 
-    let o = basis_rot.unwrap_or_else(|| game_get_rotation_scalar(*fwd, *right, *up));
-    *q_mirror = game_quat_normalize_scalar(rotation * o, -1.0);
+    let o = basis_rot.unwrap_or_else(|| quat_from_basis_columns(*fwd, *right, *up));
+    *q_mirror = normalize_quat(rotation * o, -1.0);
 
-    let columns = game_set_rotation_scalar_columns(*q_mirror);
+    let columns = basis_columns_from_quat(*q_mirror);
     *fwd = columns.x_axis;
     *right = columns.y_axis;
     *up = columns.z_axis;

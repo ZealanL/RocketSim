@@ -15,9 +15,9 @@ pub const COLLISION_MESH_BASE_PATH: &str = "./collision_meshes/";
 pub const COLLISION_MESH_FILE_EXTENSION: &str = "cmf";
 
 /// Recovered north/south goal component translation in Bullet units.
-/// Target runtime proves GJK input transB is (0, +102.4, 0) for north-goal
-/// triangles and symmetric (0, -102.4, 0) south. 102.4 BT equals the
-/// 5120 UU back-wall plane (BT_TO_UU is 50). Only goal components use a
+/// The recovered data shows GJK input transB is (0, +102.4, 0) for
+/// north-goal triangles and symmetric (0, -102.4, 0) south. 102.4 BT equals
+/// the 5120 UU back-wall plane (BT_TO_UU is 50). Only goal components use a
 /// non-zero translation. All other components stay at identity.
 pub const GOAL_COMPONENT_TRANSLATION_BT: f32 = 102.4;
 

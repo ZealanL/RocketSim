@@ -391,8 +391,8 @@ impl BoostPadGrid {
             return None;
         }
 
-        // The target gives pad boost as a `0..1` amount and clamps the tank
-        // in the same units. Convert the configured percent amount once.
+        // Pad boost uses a `0..1` amount and the tank clamps in the same
+        // units. Convert the configured percent amount once.
         let pad_amount = self.boost_amount[class] / 100.0;
         let amount = (car_state.car_boost_amount() + pad_amount)
             .min(mutator_config.car_max_boost_amount / 100.0);

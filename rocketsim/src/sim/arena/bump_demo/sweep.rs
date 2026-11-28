@@ -22,8 +22,8 @@ use crate::{
     bullet::{
         collision::narrowphase::{CarToiBoxShape, box_sweep_closest_points},
         linear_math::{
-            game_get_rotation_scalar, game_integrate_orientation_basis_columns,
-            game_quat_normalize_scalar, game_set_rotation_scalar_columns,
+            basis_columns_from_quat, integrate_orientation_basis, normalize_quat,
+            quat_from_basis_columns,
         },
     },
     consts::{BT_TO_UU, UU_TO_BT, car::HITBOX_PADDING_UU},
@@ -68,7 +68,7 @@ impl CarToiTransform {
         out.origin = dt * lin + self.origin;
 
         let mut q_mirror = Quat::IDENTITY;
-        game_integrate_orientation_basis_columns(
+        integrate_orientation_basis(
             &mut out.fwd,
             &mut out.right,
             &mut out.up,
@@ -88,7 +88,7 @@ impl CarToiTransform {
 /// quaternion before the sweep.
 fn start_transform(state: &CarState) -> CarToiTransform {
     let rot_mat = state.phys.rot_mat;
-    let columns = game_set_rotation_scalar_columns(game_get_rotation_scalar(
+    let columns = basis_columns_from_quat(quat_from_basis_columns(
         rot_mat.x_axis,
         rot_mat.y_axis,
         rot_mat.z_axis,
@@ -153,10 +153,10 @@ fn interpolated_origin(from: CarToiTransform, to: CarToiTransform, fraction: f32
 
 /// Return the interpolated rotation of the two sweep endpoints.
 fn interpolated_rotation(from: CarToiTransform, to: CarToiTransform, fraction: f32) -> Quat {
-    game_quat_normalize_scalar(
+    normalize_quat(
         slerp(
-            game_get_rotation_scalar(from.fwd, from.right, from.up),
-            game_get_rotation_scalar(to.fwd, to.right, to.up),
+            quat_from_basis_columns(from.fwd, from.right, from.up),
+            quat_from_basis_columns(to.fwd, to.right, to.up),
             fraction,
         ),
         MIN_QUAT_LEN_SQ,
@@ -279,7 +279,7 @@ pub(super) fn get_time_of_impact_poses(
     };
 
     a.phys.pos = pose_a.pos;
-    a.phys.rot_mat = game_set_rotation_scalar_columns(pose_a.rot);
+    a.phys.rot_mat = basis_columns_from_quat(pose_a.rot);
     b.phys.pos = pose_b.pos;
-    b.phys.rot_mat = game_set_rotation_scalar_columns(pose_b.rot);
+    b.phys.rot_mat = basis_columns_from_quat(pose_b.rot);
 }

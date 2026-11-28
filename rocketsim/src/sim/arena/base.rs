@@ -1,4 +1,4 @@
-use std::{any::Any, f32::consts::PI, iter::repeat_n};
+use std::{any::Any, f32::consts::PI, iter::repeat_n, mem::swap};
 
 use arrayvec::ArrayVec;
 use fastrand::Rng;
@@ -30,7 +30,10 @@ use crate::{
             },
         },
     },
-    consts::{self, BT_TO_UU, TICK_TIME, UU_TO_BT},
+    consts::{
+        self, BT_TO_UU, TICK_TIME, UU_TO_BT, ball::COEFS as BALL_COEFS,
+        car::BASE_COEFS as CAR_BASE_COEFS, snowday::PUCK_COEFS,
+    },
     make_tile_shapes,
     shared::Aabb,
     sim::{
@@ -62,7 +65,7 @@ struct ArenaBuffersGuard<'a> {
 impl<'a> ArenaBuffersGuard<'a> {
     fn swap_in(arena: &'a mut Arena, buffers: &'a mut ArenaStepBuffers) -> Self {
         arena.bullet_world.swap_solver(&mut buffers.solver);
-        std::mem::swap(&mut arena.contact_tracker, &mut buffers.contact_tracker);
+        swap(&mut arena.contact_tracker, &mut buffers.contact_tracker);
         Self { arena, buffers }
     }
 }
@@ -74,7 +77,7 @@ impl Drop for ArenaBuffersGuard<'_> {
         self.arena
             .bullet_world
             .swap_solver(&mut self.buffers.solver);
-        std::mem::swap(
+        swap(
             &mut self.arena.contact_tracker,
             &mut self.buffers.contact_tracker,
         );
@@ -1059,8 +1062,8 @@ impl Arena {
                         shape,
                         mass: mutators.car_mass,
                         local_inertia: inertia,
-                        friction: crate::sim::consts::car::BASE_COEFS.friction,
-                        restitution: crate::sim::consts::car::BASE_COEFS.restitution,
+                        friction: CAR_BASE_COEFS.friction,
+                        restitution: CAR_BASE_COEFS.restitution,
                         linear_damping: 0.0,
                         invalidate_contacts: geometry_changed,
                     },
@@ -1075,9 +1078,9 @@ impl Arena {
             let (ball_shape, ball_inertia) =
                 Ball::make_ball_collision_shape(self.config.game_mode, &mutators);
             let ball_coefs = if self.config.game_mode == GameMode::Snowday {
-                crate::sim::consts::snowday::PUCK_COEFS
+                PUCK_COEFS
             } else {
-                crate::sim::consts::ball::COEFS
+                BALL_COEFS
             };
 
             self.bullet_world.update_body_properties(

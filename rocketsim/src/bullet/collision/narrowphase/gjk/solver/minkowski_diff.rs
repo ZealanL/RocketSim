@@ -65,7 +65,7 @@ fn local_support<const ENABLE_MARGIN: bool>(shape: &CollisionShapes, d: Vec3A) -
 
     let mut vecnorm = d;
     if vecnorm.length_squared() < f32::EPSILON * f32::EPSILON {
-        vecnorm = Vec3A::new(-1.0, -1.0, -1.0);
+        vecnorm = Vec3A::NEG_ONE;
     }
     vecnorm = vecnorm * (1.0 / vecnorm.length());
     shape.local_get_support_vertex_without_margin(vecnorm) + shape.get_margin() * vecnorm

@@ -401,7 +401,7 @@ impl Epa2 {
     pub fn evaluate<const ENABLE_MARGIN: bool>(&mut self, mut gjk: Gjk, guess: Vec3A) -> EpaStatus {
         let simplex_before = *gjk.simplex();
         if simplex_before.rank <= 1 || !gjk.enclose_origin::<ENABLE_MARGIN>() {
-            // The GPU fallback keeps the GJK vertex object. Copy that vertex
+            // The fallback keeps the GJK vertex object. Copy that vertex
             // into EPA slot 0 so the witness reads the right direction.
             let [w, d] = gjk.vertex_w_d(simplex_before.c[0]);
             self.sv_store[0].w = w;

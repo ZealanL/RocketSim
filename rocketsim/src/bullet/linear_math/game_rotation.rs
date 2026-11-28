@@ -23,13 +23,11 @@ mod native;
 
 #[cfg(not(feature = "native-math"))]
 pub(crate) use fast::{
-    bullet_quat_from_basis_columns, game_get_rotation_scalar,
-    game_integrate_orientation_basis_columns, game_quat_normalize_scalar,
-    game_set_rotation_scalar_columns,
+    basis_columns_from_quat, bullet_quat_from_basis_columns, integrate_orientation_basis,
+    normalize_quat, quat_from_basis_columns,
 };
 #[cfg(feature = "native-math")]
 pub(crate) use native::{
-    bullet_quat_from_basis_columns, game_get_rotation_scalar,
-    game_integrate_orientation_basis_columns, game_quat_normalize_scalar,
-    game_set_rotation_scalar_columns,
+    basis_columns_from_quat, bullet_quat_from_basis_columns, integrate_orientation_basis,
+    normalize_quat, quat_from_basis_columns,
 };

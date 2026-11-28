@@ -137,8 +137,8 @@ pub(crate) fn ucrt_powf(x: f32, y: f32) -> f32 {
     let dx = f64::from(x);
     let dy = f64::from(y);
 
-    // Signed comparison: the reference tests the raw bit pattern against
-    // 0x3f880000 as a signed int. Negative x satisfies it and then fails the
+    // Signed comparison: UCRT tests the raw bit pattern against 0x3f880000
+    // as a signed int. Negative x satisfies it and then fails the
     // `abs(f) < 2^-4` test below.
     if (ux as i32) < 0x3f88_0000 {
         let f = dx - 1.0;
@@ -147,7 +147,7 @@ pub(crate) fn ucrt_powf(x: f32, y: f32) -> f32 {
             let w = u + u;
             let v = w * w;
             let w3 = w * v;
-            // The reference writes `v * A + B` without an explicit fma here.
+            // UCRT writes `v * A + B` without an explicit fma here.
             let a = v * LOG1P_A + LOG1P_B;
             let b = v * LOG1P_C + LOG1P_D;
             let s = (((v * v) * w3) * b + w3 * a) - u * f;

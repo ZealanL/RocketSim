@@ -1,6 +1,6 @@
 use glam::{Affine3A, Mat3A, Quat, Vec3A};
 
-use super::game_rotation::game_integrate_orientation_basis_columns;
+use super::game_rotation::integrate_orientation_basis;
 
 #[inline]
 pub fn integrate_trans_no_rot(cur_trans: &mut Vec3A, lin_vel: Vec3A, time_step: f32) {
@@ -27,7 +27,7 @@ pub fn integrate_trans(
     let mut up = cur_trans.matrix3.z_axis;
     // Derive the source orientation from the current basis columns.
     // The stored quaternion is only the output of the previous step.
-    game_integrate_orientation_basis_columns(
+    integrate_orientation_basis(
         &mut fwd, &mut right, &mut up, cur_rot, ang_vel, time_step, None,
     );
     cur_trans.matrix3 = Mat3A::from_cols(fwd, right, up);

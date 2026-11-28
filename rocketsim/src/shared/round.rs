@@ -18,8 +18,8 @@ const MAGIC: f32 = 8_388_608.0;
 /// standard function.
 ///
 /// The add and subtract use the active floating-point rounding mode. The
-/// default mode is round to nearest even. The target must not use extended
-/// precision for `f32` values.
+/// default mode is round to nearest even. The arithmetic must not use
+/// extended precision for `f32` values.
 #[inline]
 #[must_use]
 pub(crate) fn round_ties_even(x: f32) -> f32 {

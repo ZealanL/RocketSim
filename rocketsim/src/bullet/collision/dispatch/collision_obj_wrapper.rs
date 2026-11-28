@@ -1,4 +1,4 @@
-use glam::Affine3A;
+use glam::{Affine3A, Vec3A};
 
 use crate::{
     bullet::{
@@ -27,7 +27,7 @@ impl RigidBodyWrapper<'_> {
         }
     }
 
-    pub fn local_get_supporting_vertex(&self, vec: glam::Vec3A) -> glam::Vec3A {
+    pub fn local_get_supporting_vertex(&self, vec: Vec3A) -> Vec3A {
         if let Some(child_shape) = self.child_shape_override {
             child_shape.local_get_supporting_vertex(vec)
         } else {

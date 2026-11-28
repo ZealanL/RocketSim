@@ -1,3 +1,5 @@
+use glam::Vec3A;
+
 use super::collision_obj_wrapper::RigidBodyWrapper;
 use crate::bullet::{
     collision::narrowphase::{
@@ -15,12 +17,7 @@ struct ManifoldResult<'a, T: ContactAddedCallback> {
 }
 
 impl<T: ContactAddedCallback> GjkResult for ManifoldResult<'_, T> {
-    fn add_contact_point(
-        &mut self,
-        normal_on_b: glam::Vec3A,
-        point_on_b_world: glam::Vec3A,
-        depth: f32,
-    ) {
+    fn add_contact_point(&mut self, normal_on_b: Vec3A, point_on_b_world: Vec3A, depth: f32) {
         self.manifold.add_contact_point(
             self.body0,
             self.body1,

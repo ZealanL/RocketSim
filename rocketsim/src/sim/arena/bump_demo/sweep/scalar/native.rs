@@ -6,7 +6,7 @@
 use glam::{Quat, Vec3A};
 
 use crate::{
-    bullet::linear_math::{game_get_rotation_scalar, game_quat_normalize_scalar},
+    bullet::linear_math::{normalize_quat, quat_from_basis_columns},
     shared::math::{acosf, sinf},
 };
 
@@ -90,8 +90,8 @@ pub(crate) fn angular_velocity(
     let d1 = row(fwd1.y, right1.y, up1.y);
     let d2 = row(fwd1.z, right1.z, up1.z);
 
-    let q = game_quat_normalize_scalar(
-        game_get_rotation_scalar(
+    let q = normalize_quat(
+        quat_from_basis_columns(
             Vec3A::new(d0.x, d1.x, d2.x),
             Vec3A::new(d0.y, d1.y, d2.y),
             Vec3A::new(d0.z, d1.z, d2.z),

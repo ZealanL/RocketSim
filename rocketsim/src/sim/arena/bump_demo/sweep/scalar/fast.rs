@@ -6,7 +6,7 @@
 
 use glam::{Mat3A, Quat, Vec3A};
 
-use crate::bullet::linear_math::{game_get_rotation_scalar, game_quat_normalize_scalar};
+use crate::bullet::linear_math::{normalize_quat, quat_from_basis_columns};
 
 /// Spherical linear interpolation between two quaternions.
 ///
@@ -33,8 +33,8 @@ pub(crate) fn angular_velocity(
     let basis1 = Mat3A::from_cols(fwd1, right1, up1);
     let relative = basis0.inverse() * basis1;
 
-    let q = game_quat_normalize_scalar(
-        game_get_rotation_scalar(relative.x_axis, relative.y_axis, relative.z_axis),
+    let q = normalize_quat(
+        quat_from_basis_columns(relative.x_axis, relative.y_axis, relative.z_axis),
         -1.0,
     );
     Vec3A::from(q.to_scaled_axis())

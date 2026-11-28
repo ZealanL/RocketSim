@@ -87,7 +87,7 @@ pub(crate) fn closest_points(
 
     // The GJK path centres both transforms on their midpoint. Keep this offset
     // even though the geometry is offset invariant: `f32` rounding can change
-    // the result bits, and the GJK comparison needs the same frame.
+    // the result bits, and the GJK path needs the same frame.
     let offset = (trans_a.translation + trans_b.translation) * 0.5;
     let center_a = core_a.center - offset;
     let center_b = core_b.center - offset;
