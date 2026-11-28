@@ -1,0 +1,2111 @@
+#!/usr/bin/env python3
+"""RocketSim / RocketGPU output-parity runner.
+
+Run with uv:
+
+    uv run --no-project tools/rocketgpu-parity/compare.py capture
+    uv run --no-project tools/rocketgpu-parity/compare.py compare --baseline ...
+
+The runner writes the same binary scenario file to both implementations. It
+runs:
+
+* the RocketGPU CPU reference (C++ compat API), and
+* the RocketSim Rust example (`rocketsim_test/examples/rocketgpu_parity.rs`).
+
+Each program writes a text trace. Every value is a raw bit pattern, so the
+comparison is exact. In particular, f32 +0.0 and -0.0 do not match.
+
+The runner does not use a tolerance. It returns nonzero when any field differs.
+
+It does not use the network. The caller supplies the RocketGPU checkout and
+the collision mesh root. The runner checks the checkout against the pinned
+RocketGPU revision unless the caller allows an unpinned comparison.
+
+Tick 0 is the import stage. Later ticks are the stepping stage. The physical
+body-tick summary is additive: the all-state comparison always checks every
+field at every tick. No warmup ticks are omitted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Sequence
+
+MAGIC = 0x31504752  # "RGP1"
+VERSION = 2
+U64_MAX = (1 << 64) - 1
+TICK_RATE = 120.0
+
+# The reference fixture bits come from this RocketGPU revision. The runner
+# checks the supplied checkout unless the caller explicitly allows a
+# different revision.
+PINNED_REFERENCE_VERSION = "1.4.1"
+PINNED_REFERENCE_REVISION = "506bb8ab02909beedaab4cf6e510e1b59254e197"
+
+# The opt-in example has a required feature, so default Cargo test, check,
+# package, and CI targets do not build the worker.
+RUST_WORKER_FEATURE = "rocketgpu-parity"
+IDENTITY_ROT = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+ZERO3 = (0.0, 0.0, 0.0)
+FIELD_BITS = {"bool": 1, "f32": 32, "u32": 32, "u64": 64}
+
+# These fields define a physical body state (pose and motion). They are a
+# summary only. The all-state comparison always checks every schema field.
+PHYSICAL_FIELDS = frozenset(
+    {
+        "pos.x",
+        "pos.y",
+        "pos.z",
+        "rot.f.x",
+        "rot.f.y",
+        "rot.f.z",
+        "rot.r.x",
+        "rot.r.y",
+        "rot.r.z",
+        "rot.u.x",
+        "rot.u.y",
+        "rot.u.z",
+        "vel.x",
+        "vel.y",
+        "vel.z",
+        "ang_vel.x",
+        "ang_vel.y",
+        "ang_vel.z",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Controls:
+    throttle: float = 0.0
+    steer: float = 0.0
+    pitch: float = 0.0
+    yaw: float = 0.0
+    roll: float = 0.0
+    jump: int = 0
+    boost: int = 0
+    handbrake: int = 0
+
+    def pack(self) -> bytes:
+        return struct.pack(
+            "<5fIII",
+            self.throttle,
+            self.steer,
+            self.pitch,
+            self.yaw,
+            self.roll,
+            self.jump,
+            self.boost,
+            self.handbrake,
+        )
+
+
+NEUTRAL = Controls()
+
+
+@dataclass
+class CarStateInput:
+    pos: tuple[float, float, float] = (0.0, 0.0, 17.0)
+    rot: tuple[float, ...] = IDENTITY_ROT
+    vel: tuple[float, float, float] = ZERO3
+    ang_vel: tuple[float, float, float] = ZERO3
+    controls: Controls = NEUTRAL
+    has_jumped: int = 0
+    has_double_jumped: int = 0
+    has_flipped: int = 0
+    flip_rel_torque: tuple[float, float, float] = ZERO3
+    jump_ticks: int = 0
+    flip_time: float = 0.0
+    is_flipping: int = 0
+    is_jumping: int = 0
+    jump_hold_broken: int = 0
+    air_time: float = 0.0
+    air_time_since_jump: float = 0.0
+    boost: float = 33.3
+    handbrake_val: float = 0.0
+    is_supersonic: int = 0
+    supersonic_grace_timer: float = 0.0
+    time_since_boosted: float = 0.0
+    boosting_time: float = 0.0
+    is_boosting: int = 0
+    is_auto_flipping: int = 0
+    auto_flip_timer: float = 0.0
+    auto_flip_torque_scale: float = 0.0
+    bump_cooldown_timer: float = 0.0
+    bump_cooldown_victim: int = 0
+    last_extra_hit_tick: int = U64_MAX
+    has_last_extra_hit_tick: int = 0
+    is_demoed: int = 0
+    demo_respawn_timer: float = 0.0
+    is_on_ground: int = 1
+    wheels_with_contact: tuple[int, int, int, int] = (1, 1, 1, 1)
+    has_world_contact: int = 0
+    world_contact_normal: tuple[float, float, float] = ZERO3
+    has_prev_controls: int = 1
+    prev_controls: Controls = NEUTRAL
+
+    def pack(self) -> bytes:
+        out = bytearray()
+        out += struct.pack("<3f", *self.pos)
+        out += struct.pack("<9f", *self.rot)
+        out += struct.pack("<3f", *self.vel)
+        out += struct.pack("<3f", *self.ang_vel)
+        out += self.controls.pack()
+        out += struct.pack(
+            "<III",
+            self.has_jumped,
+            self.has_double_jumped,
+            self.has_flipped,
+        )
+        out += struct.pack("<3f", *self.flip_rel_torque)
+        out += struct.pack("<I", self.jump_ticks)
+        out += struct.pack("<f", self.flip_time)
+        out += struct.pack(
+            "<III",
+            self.is_flipping,
+            self.is_jumping,
+            self.jump_hold_broken,
+        )
+        out += struct.pack("<2f", self.air_time, self.air_time_since_jump)
+        out += struct.pack("<f", self.boost)
+        out += struct.pack("<f", self.handbrake_val)
+        out += struct.pack("<I", self.is_supersonic)
+        out += struct.pack(
+            "<2f", self.supersonic_grace_timer, self.time_since_boosted
+        )
+        out += struct.pack("<f", self.boosting_time)
+        out += struct.pack("<I", self.is_boosting)
+        out += struct.pack("<I", self.is_auto_flipping)
+        out += struct.pack("<2f", self.auto_flip_timer, self.auto_flip_torque_scale)
+        out += struct.pack("<f", self.bump_cooldown_timer)
+        out += struct.pack("<I", self.bump_cooldown_victim)
+        out += struct.pack("<Q", self.last_extra_hit_tick)
+        out += struct.pack("<I", self.has_last_extra_hit_tick)
+        out += struct.pack("<I", self.is_demoed)
+        out += struct.pack("<f", self.demo_respawn_timer)
+        out += struct.pack("<I", self.is_on_ground)
+        out += struct.pack("<4I", *self.wheels_with_contact)
+        out += struct.pack("<I", self.has_world_contact)
+        out += struct.pack("<3f", *self.world_contact_normal)
+        out += struct.pack("<I", self.has_prev_controls)
+        out += self.prev_controls.pack()
+        return bytes(out)
+
+
+@dataclass
+class BallInput:
+    pos: tuple[float, float, float] = (0.0, 0.0, 93.15)
+    rot: tuple[float, ...] = IDENTITY_ROT
+    vel: tuple[float, float, float] = ZERO3
+    ang_vel: tuple[float, float, float] = ZERO3
+
+    def pack(self) -> bytes:
+        return struct.pack("<18f", *self.pos, *self.rot, *self.vel, *self.ang_vel)
+
+
+@dataclass
+class CarSpec:
+    team: int
+    state: CarStateInput
+    body: int = 0  # 0 Octane, 1 Dominus, 2 Plank, 3 Breakout, 4 Hybrid, 5 Merc, 6 Psyclops
+
+
+@dataclass(frozen=True)
+class TraceCheck:
+    tick: int
+    entity: str
+    index: int
+    field: str
+    test: Callable[[float | int | bool], bool]
+    description: str
+
+
+@dataclass
+class Scenario:
+    name: str
+    mode: int  # 0 = Soccar, 1 = TheVoid
+    ticks: int
+    no_ball_rot: int
+    ball: BallInput
+    cars: list[CarSpec]
+    controls: Callable[[int, int], Controls]
+    seed: int = 0
+    notes: str = ""
+    checks: tuple[TraceCheck, ...] = ()
+
+
+def airborne_state(**overrides) -> CarStateInput:
+    state = CarStateInput(
+        is_on_ground=0,
+        wheels_with_contact=(0, 0, 0, 0),
+        air_time=0.5,
+        air_time_since_jump=0.5,
+    )
+    for key, value in overrides.items():
+        setattr(state, key, value)
+    return state
+
+
+def grounded_state(**overrides) -> CarStateInput:
+    state = CarStateInput()
+    for key, value in overrides.items():
+        setattr(state, key, value)
+    return state
+
+
+def scenario_definitions() -> list[Scenario]:
+    return [
+        Scenario(
+            name="thevoid_free_motion",
+            mode=1,
+            ticks=240,
+            no_ball_rot=0,
+            ball=BallInput(
+                pos=(0.0, 0.0, 800.0),
+                vel=(300.0, 0.0, 100.0),
+                ang_vel=(0.0, 0.0, 2.0),
+            ),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=airborne_state(
+                        pos=(500.0, 0.0, 500.0),
+                        vel=(100.0, -50.0, 20.0),
+                        ang_vel=(0.5, -0.25, 0.75),
+                    ),
+                )
+            ],
+            controls=lambda tick, car: NEUTRAL,
+            notes="TheVoid free fall with linear and angular motion.",
+        ),
+        Scenario(
+            name="thevoid_ball_drag",
+            mode=1,
+            ticks=360,
+            no_ball_rot=0,
+            ball=BallInput(
+                pos=(0.0, 0.0, 500.0),
+                vel=(3000.0, 1000.0, 500.0),
+                ang_vel=(0.0, 0.0, 1.0),
+            ),
+            cars=[],
+            controls=lambda tick, car: NEUTRAL,
+            notes="Ball drag and speed clamp without cars.",
+        ),
+        Scenario(
+            name="thevoid_rotating_car",
+            mode=1,
+            ticks=240,
+            no_ball_rot=1,
+            ball=BallInput(pos=(0.0, 0.0, 500.0)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=airborne_state(
+                        pos=(500.0, 0.0, 500.0),
+                        ang_vel=(2.0, -1.0, 3.0),
+                    ),
+                )
+            ],
+            controls=lambda tick, car: NEUTRAL,
+            notes="Rotating airborne car with no controls.",
+        ),
+        Scenario(
+            name="thevoid_air_controls_boost",
+            mode=1,
+            ticks=360,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 500.0)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=airborne_state(
+                        pos=(500.0, 0.0, 1000.0),
+                        boost=100.0,
+                    ),
+                )
+            ],
+            controls=lambda tick, car: Controls(
+                pitch=0.5, yaw=-0.25, roll=0.75, boost=1, throttle=1.0
+            ),
+            notes="Air control and boost with a constant input.",
+        ),
+        Scenario(
+            name="thevoid_overspeed",
+            mode=1,
+            ticks=120,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 500.0)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=airborne_state(
+                        pos=(500.0, 0.0, 500.0),
+                        vel=(3000.0, 1500.0, 500.0),
+                        ang_vel=(10.0, -8.0, 6.0),
+                    ),
+                )
+            ],
+            controls=lambda tick, car: NEUTRAL,
+            notes="Over-speed linear and angular velocity before the caps.",
+        ),
+        Scenario(
+            name="soccar_ground_coast",
+            mode=0,
+            ticks=240,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 93.15)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=grounded_state(
+                        pos=(1500.0, 0.0, 17.0),
+                        vel=(800.0, 0.0, 0.0),
+                    ),
+                )
+            ],
+            controls=lambda tick, car: NEUTRAL,
+            notes="Grounded coast with no throttle.",
+        ),
+        Scenario(
+            name="soccar_ground_drive",
+            mode=0,
+            ticks=180,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 93.15)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=grounded_state(pos=(1500.0, 0.0, 17.0)),
+                )
+            ],
+            controls=lambda tick, car: Controls(throttle=1.0),
+            notes="Grounded throttle.",
+        ),
+        Scenario(
+            name="soccar_ground_boost",
+            mode=0,
+            ticks=120,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 93.15)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=grounded_state(pos=(1500.0, 0.0, 17.0), boost=100.0),
+                )
+            ],
+            controls=lambda tick, car: Controls(throttle=1.0, boost=1),
+            notes="Grounded throttle and boost.",
+        ),
+        Scenario(
+            name="soccar_jump",
+            mode=0,
+            ticks=240,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 93.15)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=grounded_state(pos=(1500.0, 0.0, 17.0)),
+                )
+            ],
+            controls=lambda tick, car: Controls(jump=1) if tick < 12 else NEUTRAL,
+            notes="Grounded jump with a 12-tick hold, then release.",
+        ),
+        Scenario(
+            name="thevoid_no_ball_rot_identity",
+            mode=1,
+            ticks=120,
+            no_ball_rot=1,
+            ball=BallInput(pos=(0.0, 0.0, 500.0)),
+            cars=[],
+            controls=lambda tick, car: NEUTRAL,
+            notes=(
+                "Ball at rest with no_ball_rot=1. Isolates the ball basis "
+                "quantization difference."
+            ),
+        ),
+        Scenario(
+            name="soccar_ground_boost_throttle0",
+            mode=0,
+            ticks=120,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 93.15)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=grounded_state(
+                        pos=(1500.0, 0.0, 17.0),
+                        vel=(800.0, 0.0, 0.0),
+                        boost=100.0,
+                    ),
+                )
+            ],
+            controls=lambda tick, car: Controls(throttle=0.0, boost=1),
+            notes="Grounded boost with zero throttle. Boost must not force throttle.",
+        ),
+        Scenario(
+            name="soccar_tiny_controls_quantized_zero",
+            mode=0,
+            ticks=120,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 93.15)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=grounded_state(
+                        pos=(1500.0, 0.0, 17.0),
+                        vel=(800.0, 0.0, 0.0),
+                    ),
+                )
+            ],
+            controls=lambda tick, car: Controls(
+                throttle=0.002,
+                steer=0.002,
+                pitch=0.002,
+                yaw=-0.002,
+                roll=0.002,
+            ),
+            notes="Tiny ground controls. Each axis quantizes to zero.",
+        ),
+        Scenario(
+            name="thevoid_tiny_controls_quantized_zero",
+            mode=1,
+            ticks=120,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 500.0)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    state=airborne_state(
+                        pos=(500.0, 0.0, 1000.0),
+                        boost=100.0,
+                    ),
+                )
+            ],
+            controls=lambda tick, car: Controls(
+                throttle=0.002,
+                pitch=0.002,
+                yaw=-0.002,
+                roll=0.002,
+            ),
+            notes="Tiny air controls. Each axis quantizes to zero.",
+        ),
+        Scenario(
+            name="soccar_psyclops_full_stick_autoflip",
+            mode=0,
+            ticks=240,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 0.0, 93.15)),
+            cars=[
+                CarSpec(
+                    team=0,
+                    body=6,
+                    state=airborne_state(
+                        pos=(1500.0, 0.0, 80.0),
+                        rot=(1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0),
+                        boost=100.0,
+                    ),
+                )
+            ],
+            controls=lambda tick, car: Controls(
+                throttle=1.0,
+                steer=1.0,
+                jump=1 if tick % 24 < 3 else 0,
+            ),
+            notes=(
+                "Psyclops (three-wheel) starts upside down, holds full stick, "
+                "and re-presses jump to trigger auto-flip."
+            ),
+        ),
+        Scenario(
+            name="soccar_ball_side_wall",
+            mode=0,
+            ticks=40,
+            no_ball_rot=0,
+            ball=BallInput(pos=(3850.0, 0.0, 500.0), vel=(1500.0, 0.0, 0.0)),
+            cars=[],
+            controls=lambda tick, car: NEUTRAL,
+            notes="Ball rebounds from the side wall.",
+            checks=(TraceCheck(25, "ball", -1, "vel.x", lambda v: v < 0, "ball rebounds"),),
+        ),
+        Scenario(
+            name="thevoid_ball_car_hit",
+            mode=1,
+            ticks=30,
+            no_ball_rot=0,
+            ball=BallInput(pos=(220.0, 20.0, 230.0)),
+            cars=[CarSpec(0, airborne_state(pos=(0.0, 0.0, 200.0), vel=(1400.0, 0.0, 0.0)))],
+            controls=lambda tick, car: NEUTRAL,
+            notes="An airborne car hits the ball off center.",
+            checks=(TraceCheck(10, "ball", -1, "vel.x", lambda v: v > 500, "ball gains speed"),),
+        ),
+        *[
+            Scenario(
+                name=f"thevoid_car_{name}",
+                mode=1,
+                ticks=ticks,
+                no_ball_rot=0,
+                ball=BallInput(pos=(0.0, 3000.0, 800.0)),
+                cars=[
+                    CarSpec(0, airborne_state(pos=(0.0, 0.0, 100.0), vel=(speed, 0.0, 0.0), is_supersonic=supersonic)),
+                    CarSpec(1, airborne_state(pos=(110.0, 0.0, 100.0))),
+                ],
+                controls=lambda tick, car: NEUTRAL,
+                notes="Track bump cooldown or the full demo and respawn transition.",
+                checks=checks,
+            )
+            for name, speed, supersonic, ticks, checks in (
+                ("bump", 1000.0, 0, 35, (
+                    TraceCheck(2, "car", 0, "bump_cooldown_victim", lambda v: v != 0, "attacker starts cooldown"),
+                )),
+                ("demo_respawn", 2300.0, 1, 370, (
+                    TraceCheck(2, "car", 1, "is_demoed", bool, "victim is demoed"),
+                    TraceCheck(370, "car", 1, "is_demoed", lambda v: not v, "victim respawns"),
+                )),
+            )
+        ],
+        Scenario(
+            name="thevoid_respawn_jump",
+            mode=1,
+            ticks=366,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 3000.0, 800.0)),
+            cars=[
+                CarSpec(0, airborne_state(pos=(0.0, 0.0, 100.0), vel=(2300.0, 0.0, 0.0), is_supersonic=1)),
+                CarSpec(1, airborne_state(pos=(110.0, 0.0, 100.0))),
+            ],
+            controls=lambda tick, car: Controls(jump=1, throttle=1.0) if tick == 361 and car == 1 else NEUTRAL,
+            notes="Press jump on the first tick with the new body.",
+            checks=(
+                TraceCheck(361, "car", 1, "is_demoed", bool, "victim still demoed"),
+                TraceCheck(362, "car", 1, "is_demoed", lambda v: not v, "victim respawns"),
+                TraceCheck(362, "car", 1, "has_jumped", bool, "victim consumes the jump"),
+                TraceCheck(362, "car", 1, "vel.z", lambda v: v > 0, "jump gives positive vertical velocity"),
+            ),
+        ),
+        Scenario(
+            name="soccar_small_pad",
+            mode=0,
+            ticks=32,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 2700.0, 93.15)),
+            cars=[CarSpec(0, grounded_state(pos=(-1280.0, 0.0, 20.1), vel=(1300.0, 0.0, 0.0), boost=10.0))],
+            controls=lambda tick, car: Controls(throttle=1.0),
+            notes="Drive through a small pad and compare the boost pickup tick.",
+            checks=(TraceCheck(15, "car", 0, "boost", lambda v: v > 10, "car gains boost"),),
+        ),
+        Scenario(
+            name="thevoid_boost_drain",
+            mode=1,
+            ticks=120,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 3000.0, 800.0)),
+            cars=[CarSpec(0, airborne_state(pos=(500.0, 0.0, 1000.0), boost=12.0))],
+            controls=lambda tick, car: Controls(boost=1),
+            notes="Hold boost until the tank runs out.",
+            checks=(TraceCheck(60, "car", 0, "boost", lambda v: v == 0, "car runs out of boost"),),
+        ),
+    ]
+
+
+def serialize_scenario(scenario: Scenario, scenario_id: int, max_ticks: int) -> bytes:
+    ticks = min(scenario.ticks, max_ticks)
+    car_count = len(scenario.cars)
+    control_count = ticks * car_count
+
+    out = bytearray()
+    out += struct.pack(
+        "<IIIIIIfQII",
+        MAGIC,
+        VERSION,
+        scenario_id,
+        scenario.mode,
+        ticks,
+        scenario.no_ball_rot,
+        TICK_RATE,
+        scenario.seed,
+        car_count,
+        control_count,
+    )
+    out += scenario.ball.pack()
+
+    for index, car in enumerate(scenario.cars):
+        out += struct.pack("<III", index, car.team, car.body)
+        out += car.state.pack()
+
+    for tick in range(ticks):
+        for car_index in range(car_count):
+            out += scenario.controls(tick, car_index).pack()
+
+    return bytes(out)
+
+
+def scenario_inputs(path: Path) -> bytes:
+    data = path.read_bytes()
+    # The third u32 is a label. Filtering the scenario list can change it.
+    return data[:8] + data[12:]
+
+
+@dataclass
+class Difference:
+    tick: int
+    entity: str
+    index: int
+    field_name: str
+    field_type: str
+    reference: int
+    candidate: int
+
+
+@dataclass
+class Trace:
+    schema: dict[str, list[tuple[str, str]]]
+    records: dict[tuple[int, str, int], list[int]]
+
+
+class TraceError(Exception):
+    pass
+
+
+def parse_trace(path: Path) -> Trace:
+    schema: dict[str, list[tuple[str, str]]] = {"ball": [], "car": []}
+    records: dict[tuple[int, str, int], list[int]] = {}
+    saw_schema_end = False
+
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise TraceError(f"cannot read trace {path}: {error}") from error
+
+    for line_number, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if parts[0] == "schema":
+            if saw_schema_end or len(parts) != 4 or parts[1] not in schema:
+                raise TraceError(f"{path}:{line_number}: bad schema line")
+            fields = schema[parts[1]]
+            if parts[3] not in FIELD_BITS or any(name == parts[2] for name, _ in fields):
+                raise TraceError(f"{path}:{line_number}: invalid or duplicate schema field")
+            fields.append((parts[2], parts[3]))
+        elif parts[0] == "end_schema":
+            if saw_schema_end or len(parts) != 1:
+                raise TraceError(f"{path}:{line_number}: bad end_schema line")
+            saw_schema_end = True
+        elif parts[0] == "record":
+            if not saw_schema_end or len(parts) < 5:
+                raise TraceError(f"{path}:{line_number}: bad record line")
+            if parts[2] not in schema:
+                raise TraceError(f"{path}:{line_number}: unknown entity {parts[2]}")
+            try:
+                tick = int(parts[1])
+                index = int(parts[3])
+                values = [int(part, 16) for part in parts[4:]]
+            except ValueError as error:
+                raise TraceError(f"{path}:{line_number}: bad number") from error
+            key = (tick, parts[2], index)
+            if key in records:
+                raise TraceError(f"{path}:{line_number}: duplicate record {key}")
+            expected = len(schema[parts[2]])
+            if len(values) != expected:
+                raise TraceError(
+                    f"{path}:{line_number}: {parts[2]} record has "
+                    f"{len(values)} values, schema has {expected}"
+                )
+            for value, (name, kind) in zip(values, schema[parts[2]]):
+                if not 0 <= value < (1 << FIELD_BITS[kind]):
+                    raise TraceError(f"{path}:{line_number}: invalid {kind} bits for {name}")
+            if tick < 0 or (parts[2] == "ball" and index != -1) or (parts[2] == "car" and index < 0):
+                raise TraceError(f"{path}:{line_number}: invalid record key {key}")
+            records[key] = values
+        else:
+            raise TraceError(f"{path}:{line_number}: unknown line type {parts[0]!r}")
+
+    if not saw_schema_end:
+        raise TraceError(f"{path}: missing end_schema")
+    if not schema["ball"]:
+        raise TraceError(f"{path}: empty ball schema")
+    if not schema["car"]:
+        raise TraceError(f"{path}: empty car schema")
+    if (0, "ball", -1) not in records:
+        raise TraceError(f"{path}: missing tick 0 ball record")
+    return Trace(schema=schema, records=records)
+
+
+def decode(bits: int, field_type: str):
+    if field_type == "f32":
+        return struct.unpack("<f", struct.pack("<I", bits & 0xFFFFFFFF))[0]
+    if field_type == "bool":
+        return bool(bits)
+    if field_type in ("u32", "u64"):
+        return bits
+    return bits
+
+
+def format_bits(bits: int, field_type: str) -> str:
+    width = 16 if field_type == "u64" else 8
+    if field_type == "f32":
+        return f"0x{bits:0{width}x} ({decode(bits, field_type)!r})"
+    if field_type == "bool":
+        return f"0x{bits:08x} ({'true' if bits else 'false'})"
+    return f"0x{bits:0{width}x} ({bits})"
+
+
+@dataclass
+class Comparison:
+    reference_path: Path
+    candidate_path: Path
+    ok: bool
+    records: int = 0
+    whole_records_exact: int = 0
+    first: Difference | None = None
+    first_by_entity: dict[str, Difference] = field(default_factory=dict)
+    field_counts: dict[str, int] = field(default_factory=dict)
+
+    # Physical body-tick summary. A body-tick is exact when all pose and
+    # motion fields match. This does not replace the all-field comparison.
+    physical_records: int = 0
+    physical_exact: int = 0
+    physical_first: Difference | None = None
+    physical_by_entity: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    # Tick 0 is the import stage. Later ticks are the stepping stage.
+    tick0_records: int = 0
+    tick0_exact: int = 0
+    tick0_first: Difference | None = None
+    tick0_field_counts: dict[str, int] = field(default_factory=dict)
+    stepping_records: int = 0
+    stepping_exact: int = 0
+    stepping_first: Difference | None = None
+    stepping_field_counts: dict[str, int] = field(default_factory=dict)
+
+    error: str | None = None
+
+
+def compare_traces(
+    reference_path: Path,
+    candidate_path: Path,
+    expected_keys: set[tuple[int, str, int]] | None = None,
+    reference_checks: Iterable[TraceCheck] = (),
+) -> Comparison:
+    result = Comparison(reference_path=reference_path, candidate_path=candidate_path, ok=False)
+    try:
+        reference = parse_trace(reference_path)
+        candidate = parse_trace(candidate_path)
+    except TraceError as error:
+        result.error = str(error)
+        return result
+
+    if reference.schema != candidate.schema:
+        result.error = "schema mismatch between reference and candidate"
+        return result
+
+    reference_keys = set(reference.records)
+    candidate_keys = set(candidate.records)
+    if expected_keys is not None:
+        for role, keys in (("reference", reference_keys), ("candidate", candidate_keys)):
+            missing = expected_keys - keys
+            extra = keys - expected_keys
+            if missing or extra:
+                first = min(missing or extra)
+                result.error = (
+                    f"{role} trace does not cover the scenario: "
+                    f"missing={len(missing)}, extra={len(extra)}, first key={first}"
+                )
+                return result
+    missing_in_candidate = sorted(reference_keys - candidate_keys)
+    extra_in_candidate = sorted(candidate_keys - reference_keys)
+    if missing_in_candidate or extra_in_candidate:
+        key = (missing_in_candidate or extra_in_candidate)[0]
+        result.error = (
+            "record set mismatch: "
+            f"missing in candidate={len(missing_in_candidate)}, "
+            f"extra in candidate={len(extra_in_candidate)}, first key={key}"
+        )
+        return result
+
+    for check in reference_checks:
+        key = (check.tick, check.entity, check.index)
+        values = reference.records.get(key)
+        for i, (name, kind) in enumerate(reference.schema[check.entity]):
+            if values is not None and name == check.field and check.test(decode(values[i], kind)):
+                break
+        else:
+            result.error = f"reference coverage check failed at {key}: {check.description} ({check.field})"
+            return result
+
+    entity_order = {"ball": 0, "car": 1}
+    ordered_keys = sorted(
+        reference_keys,
+        key=lambda key: (key[0], entity_order.get(key[1], 99), key[2]),
+    )
+
+    result.records = len(ordered_keys)
+    for key in ordered_keys:
+        tick, entity, index = key
+        fields = reference.schema[entity]
+        reference_values = reference.records[key]
+        candidate_values = candidate.records[key]
+        record_mismatch = False
+        record_physical_mismatch = False
+
+        for field_index, (field_name, field_type) in enumerate(fields):
+            reference_bits = reference_values[field_index]
+            candidate_bits = candidate_values[field_index]
+            if reference_bits == candidate_bits:
+                continue
+
+            record_mismatch = True
+            result.field_counts[field_name] = result.field_counts.get(field_name, 0) + 1
+            difference = Difference(
+                tick=tick,
+                entity=entity,
+                index=index,
+                field_name=field_name,
+                field_type=field_type,
+                reference=reference_bits,
+                candidate=candidate_bits,
+            )
+            if result.first is None:
+                result.first = difference
+            if entity not in result.first_by_entity:
+                result.first_by_entity[entity] = difference
+
+            if field_name in PHYSICAL_FIELDS:
+                record_physical_mismatch = True
+                if result.physical_first is None:
+                    result.physical_first = difference
+
+            if tick == 0:
+                result.tick0_field_counts[field_name] = (
+                    result.tick0_field_counts.get(field_name, 0) + 1
+                )
+                if result.tick0_first is None:
+                    result.tick0_first = difference
+            else:
+                result.stepping_field_counts[field_name] = (
+                    result.stepping_field_counts.get(field_name, 0) + 1
+                )
+                if result.stepping_first is None:
+                    result.stepping_first = difference
+
+        if not record_mismatch:
+            result.whole_records_exact += 1
+
+        result.physical_records += 1
+        entity_stats = result.physical_by_entity.setdefault(
+            entity, {"exact": 0, "total": 0}
+        )
+        entity_stats["total"] += 1
+        if not record_physical_mismatch:
+            result.physical_exact += 1
+            entity_stats["exact"] += 1
+
+        if tick == 0:
+            result.tick0_records += 1
+            if not record_mismatch:
+                result.tick0_exact += 1
+        else:
+            result.stepping_records += 1
+            if not record_mismatch:
+                result.stepping_exact += 1
+
+    result.ok = not result.field_counts
+    return result
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def git_revision(path: Path) -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def find_default_mesh_dir(root: Path) -> tuple[Path, str] | None:
+    """Find a mesh root and report where it came from.
+
+    The environment sources are explicit local choices. The workspace path is
+    a fallback. The runner records the chosen source in the manifest.
+    """
+    candidates: list[tuple[Path, str]] = []
+    for env_name in ("ROCKETSIM_COLLISION_MESH_DIR", "ROCKETGPU_COLLISION_MESH_DIR"):
+        env_value = os.environ.get(env_name)
+        if env_value:
+            candidates.append((Path(env_value), f"environment:{env_name}"))
+    candidates.append((root / "collision_meshes", "workspace-default"))
+    candidates.append((root.parent.parent / "collision_meshes", "parent-default"))
+    for candidate, source in candidates:
+        if (candidate / "soccar").is_dir():
+            return candidate.resolve(), source
+    return None
+
+
+def tool_version(command: Sequence[str]) -> str | None:
+    """Return the first line of a local tool version, or None."""
+    try:
+        output = subprocess.check_output(
+            list(command),
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    lines = output.strip().splitlines()
+    return lines[0] if lines else None
+
+
+def parse_rust_features(value: str | None) -> list[str]:
+    """Split a comma-separated Cargo feature list.
+
+    Empty items are removed. Repeated features keep their first position.
+    """
+    if not value:
+        return []
+    features: list[str] = []
+    for item in value.split(","):
+        name = item.strip()
+        if name and name not in features:
+            features.append(name)
+    return features
+
+
+def cargo_features(features: Sequence[str] = ()) -> list[str]:
+    """Add the opt-in worker feature without duplicating caller features."""
+    selected: list[str] = []
+    for feature in (RUST_WORKER_FEATURE, *features):
+        if feature and feature not in selected:
+            selected.append(feature)
+    return selected
+
+
+def rust_build_command(
+    target_dir: Path, features: Sequence[str] = ()
+) -> list[str]:
+    """Build the Cargo command for the Rust candidate.
+
+    The worker feature is always present because the example has a required
+    feature. Physics features go into the subprocess argument vector only. An
+    empty list keeps the default build: platform math and SAT.
+    """
+    command = [
+        "cargo",
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "rocketsim_test",
+        "--example",
+        "rocketgpu_parity",
+        "--target-dir",
+        str(target_dir),
+    ]
+    command.extend(["--features", ",".join(cargo_features(features))])
+    return command
+
+
+def rust_feature_metadata(
+    features: Sequence[str] | None, verified_built: bool
+) -> dict:
+    """Describe the candidate feature selection and its provenance.
+
+    The selected physics features are verified only when this tool built the
+    binary. A supplied binary keeps the declared values but is not verified.
+    The marker feature that enables the example is recorded separately.
+    """
+    return {
+        "selected": list(features or []),
+        "worker_feature": RUST_WORKER_FEATURE,
+        "verified_built": verified_built,
+        "provenance": (
+            "built-with-selected-features"
+            if verified_built
+            else "declared-not-verified"
+        ),
+    }
+
+
+def reference_pin_metadata(source: Path, allow_unpinned: bool) -> dict:
+    """Record which reference source the runner checked."""
+    actual = git_revision(source)
+    tracked_clean = None
+    if actual is not None:
+        status = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(source), "status", "--porcelain", "--untracked-files=no"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if status.returncode == 0:
+            tracked_clean = not status.stdout
+    return {
+        "expected_revision": PINNED_REFERENCE_REVISION,
+        "expected_version": PINNED_REFERENCE_VERSION,
+        "actual_revision": actual,
+        "tracked_clean": tracked_clean,
+        "verified": actual == PINNED_REFERENCE_REVISION and tracked_clean is True,
+        "allow_unpinned": allow_unpinned,
+    }
+
+
+def verify_reference_pin(pin: dict) -> None:
+    """Require a clean reference checkout at the pinned revision."""
+    if pin["verified"]:
+        return
+    message = (
+        "reference checkout is not clean at the pinned RocketGPU revision\n"
+        f"expected: {PINNED_REFERENCE_REVISION} ({PINNED_REFERENCE_VERSION})\n"
+        f"actual:   {pin['actual_revision'] or 'not a git checkout'}\n"
+        f"tracked files clean: {pin['tracked_clean']}"
+    )
+    if pin["allow_unpinned"]:
+        print(f"[warn] {message}")
+        return
+    raise SystemExit(
+        f"{message}\nUse --allow-unpinned-reference only for an intentional comparison."
+    )
+
+
+def build_rust_example(
+    root: Path, target_dir: Path, features: Sequence[str] = ()
+) -> Path:
+    command = rust_build_command(target_dir, features)
+    print(f"[build] {' '.join(command)}", flush=True)
+    subprocess.run(command, cwd=root, check=True)
+    return target_dir / "release" / "examples" / "rocketgpu_parity"
+
+
+def build_reference(root: Path, source: Path, build_dir: Path) -> Path:
+    configure = [
+        "cmake",
+        "-S",
+        str(root / "tools" / "rocketgpu-parity"),
+        "-B",
+        str(build_dir),
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DROCKETGPU_PARITY_CPU_COMPARISON=OFF",
+        f"-DROCKETGPU_SOURCE_DIR={source}",
+    ]
+    print(f"[build] {' '.join(configure)}", flush=True)
+    subprocess.run(configure, check=True)
+    build = ["cmake", "--build", str(build_dir), "-j", str(os.cpu_count() or 4)]
+    print(f"[build] {' '.join(build)}", flush=True)
+    subprocess.run(build, check=True)
+    return build_dir / "rg_parity_reference"
+
+
+def run_program(
+    executable: Path,
+    scenario_path: Path,
+    trace_path: Path,
+    mesh_dir: Path | None,
+    timeout: float,
+) -> None:
+    if trace_path.exists():
+        trace_path.unlink()
+    command = [
+        str(executable),
+        "--scenario",
+        str(scenario_path),
+        "--trace",
+        str(trace_path),
+    ]
+    if mesh_dir is not None:
+        command.extend(["--mesh-dir", str(mesh_dir)])
+
+    env = os.environ.copy()
+    env["ROCKETGPU_CPU_THREADS"] = "1"
+    env["OMP_NUM_THREADS"] = "1"
+    if mesh_dir is not None:
+        env["ROCKETGPU_COLLISION_MESH_DIR"] = str(mesh_dir)
+
+    completed = subprocess.run(
+        command,
+        env=env,
+        cwd=str(executable.parent),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"{executable} failed with exit {completed.returncode}\n"
+            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+        )
+    if not trace_path.is_file():
+        raise RuntimeError(f"{executable} did not write {trace_path}")
+
+
+@dataclass
+class ScenarioRun:
+    name: str
+    scenario_path: Path
+    reference_trace: Path
+    candidate_trace: Path
+    comparison: Comparison | None
+    error: str | None = None
+
+
+def write_scenario_files(
+    scenarios: Iterable[Scenario],
+    scenario_dir: Path,
+    max_ticks: int,
+) -> list[tuple[Scenario, Path]]:
+    scenario_dir.mkdir(parents=True, exist_ok=True)
+    written: list[tuple[Scenario, Path]] = []
+    for scenario_id, scenario in enumerate(scenarios):
+        path = scenario_dir / f"{scenario.name}.rgp"
+        path.write_bytes(serialize_scenario(scenario, scenario_id, max_ticks))
+        written.append((scenario, path))
+    return written
+
+
+def expected_record_keys(ticks: int, car_count: int) -> set[tuple[int, str, int]]:
+    entities = [("ball", -1), *(("car", i) for i in range(car_count))]
+    return {(tick, entity, index) for tick in range(ticks + 1) for entity, index in entities}
+
+
+def run_scenarios(
+    scenarios: list[tuple[Scenario, Path]],
+    reference_bin: Path,
+    candidate_bin: Path,
+    mesh_dir: Path | None,
+    output_dir: Path,
+    timeout: float,
+    max_ticks: int,
+) -> list[ScenarioRun]:
+    reference_dir = output_dir / "reference"
+    candidate_dir = output_dir / "candidate"
+    reference_dir.mkdir(parents=True, exist_ok=True)
+    candidate_dir.mkdir(parents=True, exist_ok=True)
+
+    runs: list[ScenarioRun] = []
+    for scenario, scenario_path in scenarios:
+        name = scenario.name
+        reference_trace = reference_dir / f"{name}.trace"
+        candidate_trace = candidate_dir / f"{name}.trace"
+        run = ScenarioRun(
+            name=name,
+            scenario_path=scenario_path,
+            reference_trace=reference_trace,
+            candidate_trace=candidate_trace,
+            comparison=None,
+        )
+        try:
+            print(f"[run] {name}: RocketGPU reference", flush=True)
+            run_program(reference_bin, scenario_path, reference_trace, mesh_dir, timeout)
+            print(f"[run] {name}: RocketSim candidate", flush=True)
+            run_program(candidate_bin, scenario_path, candidate_trace, mesh_dir, timeout)
+            ticks = min(scenario.ticks, max_ticks)
+            keys = expected_record_keys(ticks, len(scenario.cars))
+            checks = (check for check in scenario.checks if check.tick <= ticks)
+            run.comparison = compare_traces(reference_trace, candidate_trace, keys, checks)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            run.error = str(error)
+        runs.append(run)
+    return runs
+
+
+def difference_to_dict(difference: Difference | None) -> dict | None:
+    if difference is None:
+        return None
+    return {
+        "tick": difference.tick,
+        "entity": difference.entity,
+        "index": difference.index,
+        "field": difference.field_name,
+        "type": difference.field_type,
+        "reference_bits": difference.reference,
+        "candidate_bits": difference.candidate,
+    }
+
+
+def stage_text(exact: int, total: int) -> str:
+    return "exact" if exact == total else "MISMATCH"
+
+
+def print_difference(prefix: str, difference: Difference) -> None:
+    print(
+        f"{prefix}: tick {difference.tick} {difference.entity} "
+        f"{difference.index} field {difference.field_name} "
+        f"({difference.field_type})"
+    )
+    print(f"      reference {format_bits(difference.reference, difference.field_type)}")
+    print(f"      candidate {format_bits(difference.candidate, difference.field_type)}")
+
+
+def print_comparison(name: str, comparison: Comparison | None, error: str | None) -> None:
+    if error is not None:
+        print(f"[scenario] {name}: ERROR")
+        for line in error.splitlines():
+            print(f"    {line}")
+        return
+
+    assert comparison is not None
+    if comparison.error is not None:
+        print(f"[scenario] {name}: ERROR")
+        print(f"    {comparison.error}")
+        return
+
+    print(f"[scenario] {name}: {'exact' if comparison.ok else 'MISMATCH'}")
+    print(
+        f"    whole scenario: {stage_text(comparison.whole_records_exact, comparison.records)} "
+        f"({comparison.whole_records_exact}/{comparison.records} records exact)"
+    )
+    by_entity = ", ".join(
+        f"{entity} {stats['exact']}/{stats['total']}"
+        for entity, stats in sorted(comparison.physical_by_entity.items())
+    )
+    suffix = f" ({by_entity})" if by_entity else ""
+    print(
+        f"    physical body-ticks: "
+        f"{stage_text(comparison.physical_exact, comparison.physical_records)} "
+        f"({comparison.physical_exact}/{comparison.physical_records} exact){suffix}"
+    )
+    print(
+        f"    tick 0 import: {stage_text(comparison.tick0_exact, comparison.tick0_records)} "
+        f"({comparison.tick0_exact}/{comparison.tick0_records} records exact)"
+    )
+    if comparison.tick0_first is not None:
+        print_difference("      first tick 0 difference", comparison.tick0_first)
+    print(
+        f"    stepping: {stage_text(comparison.stepping_exact, comparison.stepping_records)} "
+        f"({comparison.stepping_exact}/{comparison.stepping_records} records exact)"
+    )
+    if comparison.stepping_first is not None:
+        print_difference("      first stepping difference", comparison.stepping_first)
+
+    if comparison.ok:
+        return
+
+    first = comparison.first
+    assert first is not None
+    print_difference("    first difference", first)
+    if (
+        comparison.physical_first is not None
+        and comparison.physical_first is not first
+    ):
+        print_difference("    first physical difference", comparison.physical_first)
+    for entity, difference in sorted(comparison.first_by_entity.items()):
+        if difference is first:
+            continue
+        print_difference(f"    first {entity} difference", difference)
+    fields = sorted(comparison.field_counts.items())
+    summary = ", ".join(f"{field_name}={count}" for field_name, count in fields)
+    print(f"    all-state mismatched fields: {summary}")
+
+
+def aggregate_runs(runs: list[ScenarioRun]) -> dict:
+    aggregate = {
+        "records": 0,
+        "whole_exact": 0,
+        "physical_exact": 0,
+        "physical_records": 0,
+        "physical_by_entity": {},
+        "tick0_exact": 0,
+        "tick0_records": 0,
+        "stepping_exact": 0,
+        "stepping_records": 0,
+        "scenarios_exact": 0,
+        "scenarios_mismatched": 0,
+        "scenarios_errors": 0,
+    }
+    for run in runs:
+        comparison = run.comparison
+        if run.error is not None or comparison is None or comparison.error is not None:
+            aggregate["scenarios_errors"] += 1
+            continue
+        if comparison.ok:
+            aggregate["scenarios_exact"] += 1
+        else:
+            aggregate["scenarios_mismatched"] += 1
+        aggregate["records"] += comparison.records
+        aggregate["whole_exact"] += comparison.whole_records_exact
+        aggregate["physical_exact"] += comparison.physical_exact
+        aggregate["physical_records"] += comparison.physical_records
+        aggregate["tick0_exact"] += comparison.tick0_exact
+        aggregate["tick0_records"] += comparison.tick0_records
+        aggregate["stepping_exact"] += comparison.stepping_exact
+        aggregate["stepping_records"] += comparison.stepping_records
+        for entity, stats in comparison.physical_by_entity.items():
+            entity_total = aggregate["physical_by_entity"].setdefault(
+                entity, {"exact": 0, "total": 0}
+            )
+            entity_total["exact"] += stats["exact"]
+            entity_total["total"] += stats["total"]
+    return aggregate
+
+
+def print_aggregate(runs: list[ScenarioRun]) -> None:
+    aggregate = aggregate_runs(runs)
+    by_entity = ", ".join(
+        f"{entity} {stats['exact']}/{stats['total']}"
+        for entity, stats in sorted(aggregate["physical_by_entity"].items())
+    )
+    physical_suffix = f" ({by_entity})" if by_entity else ""
+    print(
+        "Aggregate: whole records "
+        f"{aggregate['whole_exact']}/{aggregate['records']} exact; "
+        f"physical body-ticks {aggregate['physical_exact']}/{aggregate['physical_records']} "
+        f"exact{physical_suffix}; tick 0 import "
+        f"{aggregate['tick0_exact']}/{aggregate['tick0_records']} exact; stepping "
+        f"{aggregate['stepping_exact']}/{aggregate['stepping_records']} exact"
+    )
+
+
+def overall_exit_code(runs: list[ScenarioRun], allow_mismatch: bool) -> int:
+    for run in runs:
+        if run.error or run.comparison is None or run.comparison.error:
+            return 1
+        if not run.comparison.ok and not allow_mismatch:
+            return 1
+    return 0
+
+
+def write_report(
+    path: Path,
+    command: str,
+    reference_bin: Path,
+    candidate_bin: Path,
+    runs: list[ScenarioRun],
+) -> None:
+    exact = sum(1 for run in runs if run.comparison is not None and run.comparison.ok)
+    mismatched = sum(
+        1
+        for run in runs
+        if run.comparison is not None
+        and not run.comparison.ok
+        and run.comparison.error is None
+    )
+    errored = len(runs) - exact - mismatched
+    tick0_all_exact = all(
+        run.comparison is not None
+        and run.comparison.tick0_exact == run.comparison.tick0_records
+        for run in runs
+    )
+    aggregate = aggregate_runs(runs)
+    by_entity_agg = ", ".join(
+        f"{entity} {stats['exact']}/{stats['total']}"
+        for entity, stats in sorted(aggregate["physical_by_entity"].items())
+    )
+    physical_agg = (
+        f"{aggregate['physical_exact']}/{aggregate['physical_records']}"
+        f" ({by_entity_agg})"
+        if by_entity_agg
+        else f"{aggregate['physical_exact']}/{aggregate['physical_records']}"
+    )
+
+    lines = [
+        "# Baseline report",
+        "",
+        "Command:",
+        "",
+        "```sh",
+        command,
+        "```",
+        "",
+        f"Reference binary: `{reference_bin}`",
+        f"Candidate binary: `{candidate_bin}`",
+        "",
+        f"Summary: {len(runs)} scenarios, {exact} exact, "
+        f"{mismatched} mismatched, {errored} errors.",
+        "",
+        f"Aggregate: whole records {aggregate['whole_exact']}/{aggregate['records']} exact; "
+        f"physical body-ticks {physical_agg} exact; "
+        f"tick 0 import {aggregate['tick0_exact']}/{aggregate['tick0_records']} exact; "
+        f"stepping {aggregate['stepping_exact']}/{aggregate['stepping_records']} exact.",
+        "",
+        "Tick 0 import exact in every scenario: "
+        + ("yes" if tick0_all_exact else "no"),
+        "",
+        "| Scenario | Whole exact | Physical body-ticks | Tick 0 import | First car difference | First ball difference |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+
+    for run in runs:
+        if run.error is not None or run.comparison is None:
+            lines.append(
+                f"| `{run.name}` | ERROR | - | - | - | - |"
+            )
+            continue
+        comparison = run.comparison
+        if comparison.error is not None:
+            lines.append(f"| `{run.name}` | ERROR | - | - | - | - |")
+            continue
+        by_entity = ", ".join(
+            f"{entity} {stats['exact']}/{stats['total']}"
+            for entity, stats in sorted(comparison.physical_by_entity.items())
+        )
+        physical = (
+            f"{comparison.physical_exact}/{comparison.physical_records}"
+            f" ({by_entity})"
+            if by_entity
+            else f"{comparison.physical_exact}/{comparison.physical_records}"
+        )
+
+        def first_text(difference: Difference | None) -> str:
+            if difference is None:
+                return "none"
+            return f"tick {difference.tick} `{difference.field_name}`"
+
+        lines.append(
+            f"| `{run.name}` | {comparison.whole_records_exact}/{comparison.records} "
+            f"| {physical} "
+            f"| {comparison.tick0_exact}/{comparison.tick0_records} "
+            f"| {first_text(comparison.first_by_entity.get('car'))} "
+            f"| {first_text(comparison.first_by_entity.get('ball'))} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "The physical body-tick column is a summary. The all-state comparison",
+            "still includes every field.",
+            "",
+        ]
+    )
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def write_manifest(
+    path: Path,
+    command: str,
+    root: Path,
+    reference_source: Path,
+    reference_bin: Path,
+    candidate_bin: Path,
+    mesh_dir: Path | None,
+    candidate_source: Path,
+    candidate_revision: str | None,
+    runs: list[ScenarioRun],
+    allow_mismatch: bool,
+    rust_features: Sequence[str] | None = None,
+    rust_features_verified: bool = False,
+    reference_pin: dict | None = None,
+    mesh_dir_source: str | None = None,
+) -> None:
+    scenarios = []
+    for run in runs:
+        entry = {
+            "name": run.name,
+            "scenario_sha256": sha256_file(run.scenario_path),
+            "reference_trace_sha256": (
+                sha256_file(run.reference_trace) if run.reference_trace.is_file() else None
+            ),
+            "candidate_trace_sha256": (
+                sha256_file(run.candidate_trace) if run.candidate_trace.is_file() else None
+            ),
+        }
+        if run.error is not None:
+            entry["error"] = run.error
+        elif run.comparison is not None:
+            entry["comparison"] = {
+                "ok": run.comparison.ok,
+                "error": run.comparison.error,
+                "records": run.comparison.records,
+                "whole_records_exact": run.comparison.whole_records_exact,
+                "first": difference_to_dict(run.comparison.first),
+                "first_by_entity": {
+                    entity: difference_to_dict(difference)
+                    for entity, difference in run.comparison.first_by_entity.items()
+                },
+                "field_counts": run.comparison.field_counts,
+                "physical_body_ticks": {
+                    "exact": run.comparison.physical_exact,
+                    "total": run.comparison.physical_records,
+                    "first": difference_to_dict(run.comparison.physical_first),
+                    "by_entity": run.comparison.physical_by_entity,
+                },
+                "tick0_import": {
+                    "exact": run.comparison.tick0_exact,
+                    "total": run.comparison.tick0_records,
+                    "first": difference_to_dict(run.comparison.tick0_first),
+                    "field_counts": run.comparison.tick0_field_counts,
+                },
+                "stepping": {
+                    "exact": run.comparison.stepping_exact,
+                    "total": run.comparison.stepping_records,
+                    "first": difference_to_dict(run.comparison.stepping_first),
+                    "field_counts": run.comparison.stepping_field_counts,
+                },
+            }
+        scenarios.append(entry)
+
+    manifest = {
+        "format": "rocketsim-rocketgpu-output-parity",
+        "format_version": 1,
+        "captured_at_unix": int(time.time()),
+        "command": command,
+        "allow_mismatch": allow_mismatch,
+        "rocketsim_worktree": str(root),
+        "rocketsim_revision": git_revision(root),
+        "rocketgpu_source": str(reference_source),
+        "rocketgpu_revision": git_revision(reference_source),
+        "rocketgpu_pin": (
+            reference_pin
+            if reference_pin is not None
+            else reference_pin_metadata(reference_source, False)
+        ),
+        "reference_binary": str(reference_bin),
+        "reference_binary_sha256": (
+            sha256_file(reference_bin) if reference_bin.is_file() else None
+        ),
+        "candidate_binary": str(candidate_bin),
+        "candidate_binary_sha256": (
+            sha256_file(candidate_bin) if candidate_bin.is_file() else None
+        ),
+        "candidate_source": str(candidate_source),
+        "candidate_revision": candidate_revision,
+        "candidate_features": rust_feature_metadata(
+            rust_features, rust_features_verified
+        ),
+        "candidate_worker": {
+            "example": "rocketsim_test/examples/rocketgpu_parity.rs",
+            "required_feature": RUST_WORKER_FEATURE,
+            "build_command": " ".join(
+                rust_build_command(Path("<target-dir>"), rust_features or [])
+            ),
+        },
+        "toolchain": {
+            "cargo": tool_version(["cargo", "--version"]),
+            "rustc": tool_version(["rustc", "--version"]),
+            "cmake": tool_version(["cmake", "--version"]),
+            "cxx": tool_version(["c++", "--version"]),
+        },
+        "mesh_dir": str(mesh_dir) if mesh_dir is not None else None,
+        "mesh_dir_source": mesh_dir_source,
+        "soccar_mesh_sha256": (
+            {p.name: sha256_file(p) for p in sorted((mesh_dir / "soccar").glob("*.cmf"))}
+            if mesh_dir is not None else {}
+        ),
+        "scenarios": scenarios,
+    }
+    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+def selected_scenarios(
+    names: list[str] | None,
+    mesh_dir: Path | None,
+    skip_missing_soccar: bool,
+) -> list[Scenario]:
+    all_scenarios = scenario_definitions()
+    if names:
+        wanted = set(names)
+        unknown = wanted - {scenario.name for scenario in all_scenarios}
+        if unknown:
+            raise SystemExit(f"unknown scenario(s): {', '.join(sorted(unknown))}")
+        all_scenarios = [s for s in all_scenarios if s.name in wanted]
+
+    if (
+        skip_missing_soccar
+        and any(s.mode == 0 for s in all_scenarios)
+        and not (mesh_dir and (mesh_dir / "soccar").is_dir())
+    ):
+        if names:
+            raise SystemExit("selected Soccar scenarios need collision meshes")
+        print("[warn] Soccar collision meshes not found; skipping Soccar scenarios")
+        all_scenarios = [s for s in all_scenarios if s.mode == 1]
+
+    return all_scenarios
+
+
+def add_common_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--scenario", action="append", metavar="NAME")
+    parser.add_argument("--max-ticks", type=int, default=1200)
+    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--mesh-dir", type=Path)
+    parser.add_argument("--reference-source", type=Path)
+    parser.add_argument("--reference-bin", type=Path)
+    parser.add_argument("--rust-bin", type=Path)
+    parser.add_argument(
+        "--candidate-source",
+        type=Path,
+        help="source tree that produced --rust-bin (recorded in the manifest)",
+    )
+    parser.add_argument(
+        "--candidate-revision",
+        help="revision label for the candidate source (recorded in the manifest)",
+    )
+    parser.add_argument("--reference-build-dir", type=Path)
+    parser.add_argument("--rust-target-dir", type=Path)
+    parser.add_argument("--build-reference", action="store_true")
+    parser.add_argument("--no-build-rust", action="store_true")
+    parser.add_argument(
+        "--rust-features",
+        metavar="FEATURES",
+        help="comma-separated Cargo features for a tool-built Rust candidate "
+        "(default empty: platform math and SAT). With --no-build-rust, the "
+        "values are recorded as declared but not verified.",
+    )
+    parser.add_argument(
+        "--require-soccar",
+        action="store_true",
+        help="fail instead of skipping Soccar scenarios when meshes are missing",
+    )
+    parser.add_argument(
+        "--allow-unpinned-reference",
+        action="store_true",
+        help="run against a RocketGPU checkout that differs from the pinned revision",
+    )
+
+
+def resolve_paths(args, root: Path) -> dict[str, object]:
+    """Resolve explicit paths and record where fallback paths came from."""
+    default_out = root / "target" / "rocketgpu-parity"
+    default_reference_source = Path(
+        os.environ.get("ROCKETGPU_SOURCE_DIR", str(root.parent / "RocketGPU"))
+    )
+    reference_source = (args.reference_source or default_reference_source).resolve()
+    reference_build_dir = (
+        args.reference_build_dir or default_out / "reference-build"
+    ).resolve()
+    rust_target_dir = (args.rust_target_dir or default_out / "rust-target").resolve()
+    reference_bin = (
+        args.reference_bin or reference_build_dir / "rg_parity_reference"
+    ).resolve()
+    rust_bin = (args.rust_bin or rust_target_dir / "release/examples/rocketgpu_parity").resolve()
+    if args.mesh_dir:
+        mesh_dir = args.mesh_dir.resolve()
+        mesh_dir_source = "argument"
+    else:
+        found_mesh_dir = find_default_mesh_dir(root)
+        if found_mesh_dir is None:
+            mesh_dir = None
+            mesh_dir_source = "not-found"
+        else:
+            mesh_dir, mesh_dir_source = found_mesh_dir
+    candidate_source = (args.candidate_source or root).resolve()
+    candidate_revision = args.candidate_revision or git_revision(candidate_source)
+    # The marker feature enables the example build. It is not a physics
+    # selection, so keep it out of the recorded candidate features.
+    rust_features = [
+        feature
+        for feature in parse_rust_features(getattr(args, "rust_features", None))
+        if feature != RUST_WORKER_FEATURE
+    ]
+    return {
+        "reference_source": reference_source,
+        "reference_build_dir": reference_build_dir,
+        "rust_target_dir": rust_target_dir,
+        "reference_bin": reference_bin,
+        "rust_bin": rust_bin,
+        "mesh_dir": mesh_dir,
+        "mesh_dir_source": mesh_dir_source,
+        "candidate_source": candidate_source,
+        "candidate_revision": candidate_revision,
+        "rust_features": rust_features,
+        "rust_features_verified": False,
+        "allow_unpinned_reference": args.allow_unpinned_reference,
+    }
+
+
+def baseline_reference_revision(baseline_dir: Path) -> str | None:
+    """Read the RocketGPU revision from a saved baseline manifest."""
+    manifest_path = baseline_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    pin = manifest.get("rocketgpu_pin") or {}
+    return pin.get("actual_revision") or manifest.get("rocketgpu_revision")
+
+
+def check_baseline_revision(
+    baseline_dir: Path, allow_unpinned: bool
+) -> None:
+    """Refuse a baseline captured with a different reference revision."""
+    revision = baseline_reference_revision(baseline_dir)
+    if revision is None:
+        print(
+            f"[warn] baseline manifest has no RocketGPU revision: {baseline_dir}"
+        )
+        return
+    if revision == PINNED_REFERENCE_REVISION:
+        return
+    if allow_unpinned:
+        print(
+            f"[warn] baseline reference revision {revision} differs from "
+            f"pin {PINNED_REFERENCE_REVISION}; --allow-unpinned-reference is set"
+        )
+        return
+    raise SystemExit(
+        "baseline was captured with a different RocketGPU revision\n"
+        f"expected: {PINNED_REFERENCE_REVISION} ({PINNED_REFERENCE_VERSION})\n"
+        f"baseline: {revision}\n"
+        "Use --allow-unpinned-reference only for an intentional comparison."
+    )
+
+
+def prepare_binaries(args, root: Path, paths: dict) -> None:
+    reference_source: Path = paths["reference_source"]
+    allow_unpinned = bool(paths["allow_unpinned_reference"])
+    pin = reference_pin_metadata(reference_source, allow_unpinned)
+    paths["reference_pin"] = pin
+    pin["binary_provenance"] = "built-from-checkout" if args.build_reference else "supplied"
+
+    if args.build_reference:
+        verify_reference_pin(pin)
+        paths["reference_bin"] = build_reference(
+            root, paths["reference_source"], paths["reference_build_dir"]
+        )
+    else:
+        print("[warn] supplied reference binary; the checkout pin does not verify this binary")
+    if not paths["reference_bin"].is_file():
+        raise SystemExit(
+            "reference binary not found: "
+            f"{paths['reference_bin']}\n"
+            "Build it with --build-reference or pass --reference-bin."
+        )
+
+    if args.no_build_rust:
+        if not paths["rust_bin"].is_file():
+            raise SystemExit(f"candidate binary not found: {paths['rust_bin']}")
+    else:
+        paths["rust_bin"] = build_rust_example(
+            root, paths["rust_target_dir"], paths["rust_features"]
+        )
+        paths["rust_features_verified"] = True
+
+
+def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict]:
+    paths = resolve_paths(args, root)
+    prepare_binaries(args, root, paths)
+
+    soccar_available = bool(
+        paths["mesh_dir"] and (paths["mesh_dir"] / "soccar").is_dir()
+    )
+    if args.require_soccar and not soccar_available:
+        raise SystemExit("Soccar collision meshes not found; cannot run Soccar scenarios")
+    scenarios = selected_scenarios(args.scenario, paths["mesh_dir"], True)
+    if not scenarios:
+        raise SystemExit("no scenarios selected")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scenario_dir = out_dir / "scenarios"
+    written = write_scenario_files(scenarios, scenario_dir, args.max_ticks)
+
+    pin = paths["reference_pin"]
+    print(f"[info] RocketSim worktree: {root}")
+    print(
+        f"[info] RocketGPU source: {paths['reference_source']} "
+        f"(revision {pin['actual_revision'] or 'unknown'})"
+    )
+    print(
+        f"[info] mesh dir: {paths['mesh_dir']} "
+        f"(source: {paths['mesh_dir_source']})"
+    )
+    print(f"[info] Rust worker feature: {RUST_WORKER_FEATURE}")
+    if paths["mesh_dir_source"] in ("workspace-default", "parent-default"):
+        print(
+            "[warn] mesh dir was auto-detected; pass --mesh-dir for an "
+            "explicit reproducible path"
+        )
+    for scenario, path in written:
+        print(
+            f"[scenario] {scenario.name}: mode={scenario.mode} "
+            f"ticks={min(scenario.ticks, args.max_ticks)} "
+            f"cars={len(scenario.cars)} controls={scenario.controls(0, 0) if scenario.cars else 'n/a'}"
+        )
+        print(f"[scenario]   file: {path}")
+
+    runs = run_scenarios(
+        written,
+        paths["reference_bin"],
+        paths["rust_bin"],
+        paths["mesh_dir"],
+        out_dir,
+        args.timeout,
+        args.max_ticks,
+    )
+
+    print()
+    for run in runs:
+        print_comparison(run.name, run.comparison, run.error)
+
+    return runs, paths
+
+
+def check_output_location(out_dir: Path, root: Path) -> None:
+    """Keep generated results out of the tracked tools directory."""
+    try:
+        out_dir.resolve().relative_to((root / "tools").resolve())
+    except ValueError:
+        return
+    raise SystemExit(
+        f"refusing to write generated results under tools/: {out_dir}\n"
+        "Use target/ or another local result directory."
+    )
+
+
+def command_capture(args, root: Path) -> int:
+    out_dir = (args.out or root / "target" / "rocketgpu-parity" / "baseline").resolve()
+    check_output_location(out_dir, root)
+    if out_dir.exists() and not args.force:
+        raise SystemExit(
+            f"baseline directory exists: {out_dir}\nUse --force to replace it."
+        )
+    if out_dir.exists() and args.force:
+        if not (out_dir / "manifest.json").is_file() or not (out_dir / "reference").is_dir():
+            raise SystemExit(f"refusing to replace a directory that is not a capture: {out_dir}")
+        shutil.rmtree(out_dir)
+
+    runs, paths = execute(args, out_dir, root)
+    write_manifest(
+        out_dir / "manifest.json",
+        " ".join(sys.argv),
+        root,
+        paths["reference_source"],
+        paths["reference_bin"],
+        paths["rust_bin"],
+        paths["mesh_dir"],
+        paths["candidate_source"],
+        paths["candidate_revision"],
+        runs,
+        args.allow_mismatch,
+        paths["rust_features"],
+        paths["rust_features_verified"],
+        paths["reference_pin"],
+        paths["mesh_dir_source"],
+    )
+    write_report(
+        out_dir / "REPORT.md",
+        " ".join(sys.argv),
+        paths["reference_bin"],
+        paths["rust_bin"],
+        runs,
+    )
+
+    exact = sum(1 for run in runs if run.comparison is not None and run.comparison.ok)
+    mismatched = sum(
+        1
+        for run in runs
+        if run.comparison is not None
+        and not run.comparison.ok
+        and run.comparison.error is None
+    )
+    errored = len(runs) - exact - mismatched
+    print()
+    print_aggregate(runs)
+    print(
+        f"Summary: {len(runs)} scenarios, {exact} exact, "
+        f"{mismatched} mismatched, {errored} errors"
+    )
+    print(f"Baseline: {out_dir}")
+    if mismatched or errored:
+        print("Baseline captured with differences. This is an honest baseline result.")
+    return overall_exit_code(runs, args.allow_mismatch)
+
+
+def command_compare(args, root: Path) -> int:
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    out_dir = (
+        args.out or root / "target" / "rocketgpu-parity" / "runs" / timestamp
+    ).resolve()
+    check_output_location(out_dir, root)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    baseline_dir = args.baseline
+    if baseline_dir is None:
+        candidate_baseline = root / "target" / "rocketgpu-parity" / "baseline"
+        if (candidate_baseline / "reference").is_dir():
+            baseline_dir = candidate_baseline
+    if baseline_dir is not None:
+        baseline_dir = baseline_dir.resolve()
+        if not (baseline_dir / "reference").is_dir():
+            raise SystemExit(f"baseline has no reference traces: {baseline_dir}")
+        check_baseline_revision(baseline_dir, args.allow_unpinned_reference)
+
+    runs, paths = execute(args, out_dir, root)
+
+    baseline_results: list[Comparison | None] = []
+    if baseline_dir is not None:
+        print()
+        print(f"[baseline] comparing current candidate to {baseline_dir / 'reference'}")
+        for run in runs:
+            baseline_reference = baseline_dir / "reference" / f"{run.name}.trace"
+            if run.error is not None:
+                baseline_results.append(None)
+                continue
+            if not baseline_reference.is_file():
+                baseline_results.append(None)
+                print(f"[baseline] {run.name}: missing baseline reference trace")
+                continue
+            baseline_scenario = baseline_dir / "scenarios" / run.scenario_path.name
+            if (
+                not baseline_scenario.is_file()
+                or scenario_inputs(baseline_scenario) != scenario_inputs(run.scenario_path)
+            ):
+                baseline_results.append(None)
+                print(f"[baseline] {run.name}: baseline scenario inputs differ or are missing")
+                continue
+            comparison = compare_traces(baseline_reference, run.candidate_trace)
+            baseline_results.append(comparison)
+            print_comparison(f"baseline/{run.name}", comparison, None)
+
+    if baseline_dir is not None and (baseline_dir / "candidate").is_dir():
+        print()
+        print(
+            "[baseline] diagnostic: current candidate vs baseline candidate "
+            f"({baseline_dir / 'candidate'})"
+        )
+        for run in runs:
+            baseline_candidate = baseline_dir / "candidate" / f"{run.name}.trace"
+            if run.error is not None:
+                continue
+            if not baseline_candidate.is_file():
+                print(f"[baseline] {run.name}: missing baseline candidate trace")
+                continue
+            comparison = compare_traces(baseline_candidate, run.candidate_trace)
+            print_comparison(f"baseline-candidate/{run.name}", comparison, None)
+
+    write_manifest(
+        out_dir / "manifest.json",
+        " ".join(sys.argv),
+        root,
+        paths["reference_source"],
+        paths["reference_bin"],
+        paths["rust_bin"],
+        paths["mesh_dir"],
+        paths["candidate_source"],
+        paths["candidate_revision"],
+        runs,
+        False,
+        paths["rust_features"],
+        paths["rust_features_verified"],
+        paths["reference_pin"],
+        paths["mesh_dir_source"],
+    )
+    write_report(
+        out_dir / "REPORT.md",
+        " ".join(sys.argv),
+        paths["reference_bin"],
+        paths["rust_bin"],
+        runs,
+    )
+
+    exact = sum(1 for run in runs if run.comparison is not None and run.comparison.ok)
+    mismatched = sum(
+        1
+        for run in runs
+        if run.comparison is not None
+        and not run.comparison.ok
+        and run.comparison.error is None
+    )
+    errored = len(runs) - exact - mismatched
+    print()
+    print_aggregate(runs)
+    print(
+        f"Summary: {len(runs)} scenarios, {exact} exact, "
+        f"{mismatched} mismatched, {errored} errors"
+    )
+    print(f"Run output: {out_dir}")
+
+    exit_code = overall_exit_code(runs, False)
+    if baseline_dir is not None:
+        for comparison in baseline_results:
+            if comparison is None or comparison.error is not None or not comparison.ok:
+                exit_code = 1
+    return exit_code
+
+
+def command_traces(args, root: Path) -> int:
+    result = compare_traces(args.reference, args.candidate)
+    print_comparison("traces", result, None)
+    return 0 if result.ok else 1
+
+
+def command_list(args, root: Path) -> int:
+    for scenario in scenario_definitions():
+        print(
+            f"{scenario.name:28s} mode={'soccar' if scenario.mode == 0 else 'void':6s} "
+            f"ticks={scenario.ticks:4d} cars={len(scenario.cars)} "
+            f"no_ball_rot={scenario.no_ball_rot}"
+        )
+        if scenario.notes:
+            print(f"  {scenario.notes}")
+    return 0
+
+
+def command_write(args, root: Path) -> int:
+    out_dir = (args.out or root / "target" / "rocketgpu-parity" / "scenarios").resolve()
+    check_output_location(out_dir, root)
+    scenarios = selected_scenarios(args.scenario, None, False)
+    written = write_scenario_files(scenarios, out_dir, args.max_ticks)
+    for scenario, path in written:
+        print(f"{scenario.name}: {path}")
+    return 0
+
+
+def main() -> int:
+    root = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(
+        description="Exact-bit RocketSim/RocketGPU output parity runner"
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    capture = subparsers.add_parser(
+        "capture", help="run both implementations and save a baseline"
+    )
+    add_common_arguments(capture)
+    capture.add_argument("--out", type=Path)
+    capture.add_argument("--force", action="store_true")
+    capture.add_argument("--allow-mismatch", action="store_true")
+    capture.set_defaults(func=command_capture)
+
+    compare = subparsers.add_parser(
+        "compare", help="run both implementations and compare with a baseline"
+    )
+    add_common_arguments(compare)
+    compare.add_argument("--out", type=Path)
+    compare.add_argument("--baseline", type=Path)
+    compare.set_defaults(func=command_compare)
+
+    traces = subparsers.add_parser(
+        "traces", help="compare two existing trace files"
+    )
+    traces.add_argument("reference", type=Path)
+    traces.add_argument("candidate", type=Path)
+    traces.set_defaults(func=command_traces)
+
+    list_parser = subparsers.add_parser("list", help="list scenario definitions")
+    list_parser.set_defaults(func=command_list)
+
+    write = subparsers.add_parser("write", help="write scenario files only")
+    add_common_arguments(write)
+    write.add_argument("--out", type=Path)
+    write.set_defaults(func=command_write)
+
+    args = parser.parse_args()
+    if getattr(args, "max_ticks", 1) < 1:
+        parser.error("--max-ticks must be at least 1")
+    return args.func(args, root)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

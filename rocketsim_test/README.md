@@ -192,6 +192,9 @@ They do not measure reset-mode accuracy on the bundled RLPR files.
 The external release does not include recorder source or game-build hashes.
 Its capture provenance remains unverified. No CUDA validation was available.
 The scorer and its AGPL implementation remain in the external repository.
+The separate [exact-output harness](../tools/rocketgpu-parity/README.md)
+compares both engines from the same public inputs. It does not use the
+external replay suite.
 
 ### Inspect one-tick errors
 

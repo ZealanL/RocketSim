@@ -381,6 +381,13 @@ the checker does not inspect images.
 The helper can start the drive example instead of the probe with `--drive`.
 Build the drive example first. Do not combine `--drive` and `--control-probe`.
 
+## Compare simulation output with RocketGPU
+
+Use the opt-in [exact-output harness](rocketgpu-parity/README.md) with a
+local checkout at the pinned revision and a local collision mesh directory.
+The harness compares every field bit for bit and reports the first difference.
+It keeps generated files under `target/rocketgpu-parity/`.
+
 ## Troubleshooting
 
 - **Xephyr does not start:** Check your desktop connection and the selected

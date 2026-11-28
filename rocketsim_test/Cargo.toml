@@ -9,6 +9,12 @@ publish = false
 name = "stress_v2"
 required-features = ["v2"]
 
+# Opt-in exact-output worker for tools/rocketgpu-parity. The marker feature
+# keeps this example out of default Cargo test, check, and package targets.
+[[example]]
+name = "rocketgpu_parity"
+required-features = ["rocketgpu-parity"]
+
 [dependencies]
 byteorder = "1.5.0"
 fastrand = "2.3.0"
@@ -33,4 +39,6 @@ box-triangle-gjk = ["rocketsim/box-triangle-gjk"]
 native-math = ["rocketsim/native-math"]
 parallel = ["rocketsim/parallel"]
 rlbot = ["rocketsim/rlbot"]
+# Marker feature for the opt-in RocketGPU parity example. It selects no code.
+rocketgpu-parity = []
 v2 = ["dep:rocketsim_rs"]
