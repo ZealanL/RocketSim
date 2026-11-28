@@ -25,6 +25,9 @@ impl DebugGl {
 
     /// Write all opaque debug depth before any world transparency.
     pub fn draw_opaque(&mut self, gl: &glow::Context) {
+        if !self.visible {
+            return;
+        }
         let started = Instant::now();
         self.start_timer(gl, 0);
         configure_depth(gl, DepthMode::Test, false, true);
@@ -61,6 +64,9 @@ impl DebugGl {
 
     /// Blend depth-tested debug drawing after the complete opaque world.
     pub fn draw_transparent(&mut self, gl: &glow::Context) {
+        if !self.visible {
+            return;
+        }
         let started = Instant::now();
         self.start_timer(gl, 1);
         configure_depth(gl, DepthMode::Test, false, false);
@@ -72,6 +78,9 @@ impl DebugGl {
 
     /// Draw X-ray and always-visible items after world transparency and effects.
     pub fn draw_overlay(&mut self, gl: &glow::Context) {
+        if !self.visible {
+            return;
+        }
         let started = Instant::now();
         self.start_timer(gl, 2);
         for (layer, depth, hidden, alpha) in [

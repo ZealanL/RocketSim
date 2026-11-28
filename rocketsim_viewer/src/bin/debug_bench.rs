@@ -535,6 +535,7 @@ mod native {
         check_capsule_coverage(gl, output)?;
         check_transparent_ordering(gl, output)?;
         check_builtin_assets(gl)?;
+        check_debug_visibility(gl)?;
         Ok(())
     }
     fn check_line_depth(
@@ -1154,6 +1155,147 @@ mod native {
             uploaded.mesh_uploads, uploaded.texture_uploads
         );
         gpu.destroy(gl);
+        Ok(())
+    }
+
+    fn clear_group_frame(gl: &glow::Context) {
+        unsafe {
+            gl.viewport(0, 0, W as i32, H as i32);
+            gl.clear_color(0.025, 0.035, 0.055, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        }
+    }
+
+    fn check_debug_visibility(gl: &glow::Context) -> Result<(), String> {
+        use rocketsim_vis::debug::{GroupTransform, TextureResource};
+
+        let make_scene = |rgba: [u8; 4]| -> Result<DebugRenderer, String> {
+            let scene = DebugRenderer::new_detached();
+            scene
+                .insert_mesh(
+                    MeshResource::new(
+                        "panel",
+                        vec![
+                            [-600.0, 0.0, -500.0],
+                            [600.0, 0.0, -500.0],
+                            [0.0, 0.0, 650.0],
+                        ],
+                        vec![Color::WHITE; 3],
+                        Some(vec![[0.0, -1.0, 0.0]; 3]),
+                        Some(vec![[0.5; 2]; 3]),
+                        vec![0, 1, 2],
+                    )
+                    .map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?;
+            scene
+                .insert_texture(
+                    TextureResource::new("tint", 1, 1, rgba.to_vec())
+                        .map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?;
+            let mut drawing = DrawList::new();
+            drawing.instance(
+                "panel",
+                [0.0; 3],
+                GroupTransform::identity().rotation,
+                [1.0; 3],
+                Color::WHITE,
+                Some("tint".into()),
+                DepthMode::Test,
+            );
+            scene
+                .replace_group("panel", drawing, GroupOptions::default())
+                .map_err(|error| error.to_string())?;
+            Ok(scene)
+        };
+        let (view, proj) = view_proj(
+            Vec3::new(0.0, -2000.0, 0.0),
+            Vec3::ZERO,
+            80.0,
+            W as f32 / H as f32,
+        );
+        let mut gpu = DebugGl::new(gl);
+        let draw = |gpu: &mut DebugGl,
+                    scene: &DebugRenderer,
+                    generation,
+                    visible|
+         -> Result<[u8; 4], String> {
+            clear_group_frame(gl);
+            gpu.set_generation(gl, generation);
+            gpu.set_visible(visible);
+            let scene = scene.snapshot();
+            gpu.sync(gl, &scene);
+            gpu.draw(gl, &scene, None, &view, &proj, [W as f32, H as f32]);
+            let rgba = read_rgba(gl, "debug visibility")?;
+            Ok(rgba.as_chunks::<4>().0[(H / 2 * W + W / 2) as usize])
+        };
+        let red = make_scene([255, 0, 0, 255])?;
+        let blue = make_scene([0, 0, 255, 255])?;
+        let first = draw(&mut gpu, &red, 1, true)?;
+        let initial = gpu.stats();
+        ensure(
+            first[0] > first[1] && first[0] > first[2],
+            "debug fixture must start red",
+        )?;
+        ensure(
+            initial.mesh_uploads == 1 && initial.texture_uploads == 1,
+            "fixture assets not uploaded",
+        )?;
+        let hidden = draw(&mut gpu, &red, 1, false)?;
+        ensure(
+            hidden != first && gpu.stats().draw_calls == 0,
+            "hidden scene still drew",
+        )?;
+        ensure(
+            draw(&mut gpu, &red, 1, true)? == first,
+            "static resume changed pixels",
+        )?;
+        ensure(
+            gpu.stats().upload_bytes == initial.upload_bytes,
+            "static resume uploaded cached assets",
+        )?;
+
+        draw(&mut gpu, &blue, 2, false)?;
+        ensure(
+            gpu.stats().upload_bytes == 0,
+            "a hidden reconnect loaded assets",
+        )?;
+        let reconnected = draw(&mut gpu, &blue, 2, true)?;
+        ensure(
+            reconnected[2] > reconnected[0] && reconnected[2] > reconnected[1],
+            "reconnect reused an old texture revision",
+        )?;
+        let uploads = gpu.stats().texture_uploads;
+        blue.insert_texture(
+            TextureResource::new("tint", 1, 1, vec![0, 255, 0, 255])
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        draw(&mut gpu, &blue, 2, false)?;
+        ensure(
+            gpu.stats().texture_uploads == uploads,
+            "hidden update uploaded assets",
+        )?;
+        let changed = draw(&mut gpu, &blue, 2, true)?;
+        ensure(
+            changed[1] > changed[0] && changed[1] > changed[2],
+            "resume did not draw the updated texture",
+        )?;
+        ensure(
+            gpu.stats().texture_uploads == uploads + 1,
+            "resume did not upload the new texture once",
+        )?;
+        blue.clear_all();
+        draw(&mut gpu, &blue, 2, false)?;
+        ensure(
+            draw(&mut gpu, &blue, 2, true)? == hidden && gpu.stats().draw_calls == 0,
+            "resume drew a removed group",
+        )?;
+        gpu.destroy(gl);
+        println!(
+            "PASS debug-visibility: static resume uploaded 0 bytes; hidden update, removal, and reconnect draw the current scene"
+        );
         Ok(())
     }
 

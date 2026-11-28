@@ -117,6 +117,8 @@ pub struct DebugGl {
     anchored_line_batches: HashMap<String, Vec<SegmentBatch>>,
     reusable_line_batches: Vec<LineBatch>,
     line_program: LineProgram,
+    visible: bool,
+    generation: Option<u64>,
     profiling: bool,
     timers: Option<[glow::Query; 3]>,
     timer_pending: bool,
@@ -173,6 +175,8 @@ impl DebugGl {
             anchored_line_batches: HashMap::new(),
             reusable_line_batches: Vec::new(),
             line_program: LineProgram::new(gl),
+            visible: true,
+            generation: None,
             profiling: false,
             timers: None,
             timer_pending: false,
@@ -202,6 +206,33 @@ impl DebugGl {
         self.profiling = enabled;
     }
 
+    /// Select a connection generation before syncing its scene.
+    /// Changing generations clears cached resources, even while hidden.
+    pub fn set_generation(&mut self, gl: &glow::Context, generation: u64) {
+        if self
+            .generation
+            .is_some_and(|previous| previous != generation)
+        {
+            let (visible, profiling) = (self.visible, self.profiling);
+            self.destroy(gl);
+            *self = Self::new(gl);
+            self.visible = visible;
+            self.profiling = profiling;
+        }
+        self.generation = Some(generation);
+    }
+
+    /// Show or hide all debug drawing.
+    ///
+    /// Hidden frames keep the resource cache. The next visible frame syncs
+    /// resources that changed or were removed in the meantime.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+        if !visible {
+            self.measure_frame = false;
+        }
+    }
+
     /// Prepare cached geometry before the debug draw phases. Call each phase once.
     pub fn begin_frame(
         &mut self,
@@ -219,6 +250,12 @@ impl DebugGl {
         self.stats.segments = 0;
         self.stats.points = 0;
         self.stats.culled = 0;
+        if !self.visible {
+            self.stats.cpu_ms = cpu_started.elapsed().as_secs_f64() * 1000.0;
+            self.stats.gpu_ms = None;
+            self.measure_frame = false;
+            return;
+        }
         let mut geometry_changed = false;
         for group in scene.groups.values().filter(|g| g.visible) {
             let batches = self.batches.entry(group.name.clone()).or_default();
@@ -567,6 +604,7 @@ impl DebugGl {
             gl.depth_func(glow::LEQUAL);
             gl.enable(glow::DEPTH_TEST);
             gl.disable(glow::BLEND);
+            gl.disable(glow::SCISSOR_TEST);
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
             gl.bind_texture(glow::TEXTURE_2D, None);

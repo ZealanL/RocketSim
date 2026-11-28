@@ -149,9 +149,10 @@ cargo run --locked --release -p rocketsim_viewer \
 
 The checks cover mixed opaque and translucent instances, translucent source
 order, camera reversal, and depth-tested versus always-visible lines. They
-also check ribbon joins, round line caps, ribbon depth occlusion, the arena
-grid, thin line coverage, and arena cutaways. The fixtures check framebuffer
-alpha and OpenGL errors.
+also check ribbon joins, round line caps, ribbon depth occlusion, arena
+cutaways, and debug visibility. The visibility check covers cached assets,
+updates and removal while hidden, and reconnect. The fixtures check
+framebuffer alpha and OpenGL errors.
 
 ## Capture a viewer screenshot
 

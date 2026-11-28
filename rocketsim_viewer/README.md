@@ -287,7 +287,9 @@ Overlays → Debug rendering** checkbox sets the same option. Debug rendering is
 on by default. Turning it off hides debug meshes, lines, labels, and overlays
 without stopping the simulation or changing its state. The debug scene keeps
 receiving updates while hidden, so turning it back on restores the current
-scene. The setting is saved in `settings.toml`.
+scene. Hidden frames keep the uploaded debug cache. The first visible frame
+applies resources that changed or were removed while hidden. The setting is
+saved in `settings.toml`.
 
 Pass `--debug-stats PATH` to write CPU timing and asynchronous GPU query
 statistics to a file. Pass `--no-menu` to close the menu for one launch without

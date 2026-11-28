@@ -27,6 +27,11 @@ pub struct PreparedRenderFrame {
     pub mesh: Arc<ArenaMesh>,
     pub frame: Option<Arc<VisFrame>>,
     pub debug: Arc<DebugScene>,
+    /// Draw retained debug meshes, lines, and world overlays.
+    ///
+    /// When false, the debug renderer keeps its GPU cache. Do not pass an
+    /// empty scene to hide debug rendering.
+    pub debug_visible: bool,
     pub pending_segments: Arc<Mutex<Vec<Segment>>>,
     pub dropshot_mesh: Arc<DropshotTileMesh>,
     pub camera_position: glam::Vec3A,
@@ -35,7 +40,8 @@ pub struct PreparedRenderFrame {
     /// Include the roof. Its outside faces are still culled.
     pub enclosed: bool,
     pub rebuild_arena: bool,
-    pub generation_changed: bool,
+    /// Connection generation for the debug scene and physics frame.
+    pub generation: u64,
     pub show_ball: bool,
     pub show_pads: bool,
     pub ball_radius_scale: f32,
@@ -76,10 +82,6 @@ pub fn paint_callback(rect: egui::Rect, prepared: PreparedRenderFrame) -> egui::
                 && let Some(scene) = guard.as_mut()
             {
                 scene.rebuild_arena(gl, &prepared.mesh);
-                if prepared.generation_changed {
-                    scene.debug.destroy(gl);
-                    scene.debug = crate::render::debug::DebugGl::new(gl);
-                }
             }
             let scene: &mut SceneGl = guard.as_mut().expect("viewer scene built");
             scene.arena.draw(
@@ -149,6 +151,8 @@ pub fn paint_callback(rect: egui::Rect, prepared: PreparedRenderFrame) -> egui::
                 scene.prog_cars.unbind(gl);
             }
             scene.prog_main.unbind(gl);
+            scene.debug.set_generation(gl, prepared.generation);
+            scene.debug.set_visible(prepared.debug_visible);
             scene.debug.sync(gl, &prepared.debug);
             scene.debug.set_profiling(prepared.profiling);
             scene.debug.begin_frame(

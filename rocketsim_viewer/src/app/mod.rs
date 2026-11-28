@@ -17,7 +17,6 @@ use clap::Parser;
 use effects::EffectState;
 use input_state::*;
 use rocketsim_vis::{
-    debug::DebugScene,
     game_mode_name, parse_game_mode,
     proto::{ControlMsg, DEFAULT_PORT},
     transport::viewer::{ConnStatus, ViewerListener, ViewerSnapshot},
@@ -89,8 +88,6 @@ struct ViewerApp {
     debug_info: Arc<Mutex<DebugStats>>,
     debug_overlay: OverlayCache,
     debug_metrics: Option<debug_metrics::DebugMetrics>,
-    /// Shared empty scene used when retained debug rendering is toggled off.
-    hidden_debug: Arc<DebugScene>,
     hide_ball: bool,
     scene: Arc<Mutex<Option<SceneGl>>>,
     listener: ViewerListener,
@@ -132,7 +129,6 @@ impl ViewerApp {
             debug_info: Arc::new(Mutex::new(DebugStats::default())),
             debug_overlay: OverlayCache::new(),
             debug_metrics: None,
-            hidden_debug: Arc::new(DebugScene::empty()),
             hide_ball: false,
             scene: Arc::new(Mutex::new(None)),
             listener,
@@ -442,7 +438,6 @@ impl eframe::App for ViewerApp {
             self.lines_info.clone(),
         );
         let (gpu_ms, measure_gpu) = (self.gpu_ms.clone(), self.measure_gpu);
-        let hidden_debug = self.hidden_debug.clone();
         let (soup, welded, indices, fps) = (
             self.session.soup_verts,
             self.session.welded_verts,
@@ -535,14 +530,9 @@ impl eframe::App for ViewerApp {
             self.settings.mark_dirty();
         }
         let show_debug = self.settings.show_debug;
-        // Feed the render path an empty snapshot while debug rendering is off.
-        // The canonical scene keeps receiving updates, so toggling back on
-        // restores it without a reconnect and without changing GL state flow.
-        let render_debug = if show_debug {
-            retained_debug.clone()
-        } else {
-            hidden_debug
-        };
+        // Always pass the canonical scene. The render path hides debug draws
+        // with a visibility flag, so the GPU cache survives a hidden period.
+        let render_debug = retained_debug.clone();
         // Spectate-only messages have no target car. Neutral controls for a
         // valid car would replace its policy controls and stop the bot. The
         // gate keeps action requests; mutators, custom presses, and the
@@ -841,6 +831,7 @@ impl eframe::App for ViewerApp {
                         self.ctrl_seq,
                         matches!(&status, ConnStatus::Connected { .. })
                     ));
+
                     let (drawn, culled) = pads_info.lock().map(|g| *g).unwrap_or((0, 0));
                     ui.monospace(format!("pads: {drawn} drawn, {culled} culled"));
                     let (nlines, ltrunc) = lines_info.lock().map(|g| *g).unwrap_or((0, 0));
@@ -863,6 +854,7 @@ impl eframe::App for ViewerApp {
                         mesh: mesh.clone(),
                         frame: client_frame.clone(),
                         debug: render_debug.clone(),
+                        debug_visible: show_debug,
                         pending_segments: pending_segs.clone(),
                         dropshot_mesh: dropshot_mesh.clone(),
                         camera_position: cam_pos,
@@ -870,7 +862,7 @@ impl eframe::App for ViewerApp {
                         camera_fov: cam_fov,
                         enclosed: true,
                         rebuild_arena,
-                        generation_changed,
+                        generation,
                         show_ball,
                         show_pads,
                         ball_radius_scale,
@@ -890,6 +882,7 @@ impl eframe::App for ViewerApp {
                     cam_fov,
                     rect.aspect_ratio(),
                 );
+                self.debug_overlay.set_visible(show_debug);
                 self.debug_overlay.paint(
                     ui,
                     rect,

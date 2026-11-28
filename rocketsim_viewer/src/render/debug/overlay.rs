@@ -7,9 +7,18 @@ use rocketsim_vis::debug::{
 };
 
 /// Cached egui textures for retained debug-scene assets.
-#[derive(Default)]
 pub struct OverlayCache {
     textures: HashMap<String, (u64, bool, TextureHandle)>,
+    visible: bool,
+}
+
+impl Default for OverlayCache {
+    fn default() -> Self {
+        Self {
+            textures: HashMap::new(),
+            visible: true,
+        }
+    }
 }
 
 impl OverlayCache {
@@ -17,8 +26,19 @@ impl OverlayCache {
         Self::default()
     }
 
+    /// Show or hide all overlay painting.
+    ///
+    /// Hidden frames keep cached textures. The next visible frame syncs
+    /// textures that changed or were removed in the meantime.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
     /// Update textures referenced by visible rectangles and release stale handles.
     pub fn sync(&mut self, ctx: &egui::Context, scene: &DebugScene) {
+        if !self.visible {
+            return;
+        }
         let mut referenced = HashSet::new();
         for group in scene.groups.values().filter(|group| group.visible) {
             for item in group.items.iter() {
@@ -80,6 +100,9 @@ impl OverlayCache {
         view: &Mat4,
         proj: &Mat4,
     ) {
+        if !self.visible {
+            return;
+        }
         let mut referenced = HashSet::new();
         let painter = ui.painter().with_clip_rect(rect);
         for (name, group) in &scene.groups {
@@ -217,6 +240,7 @@ mod tests {
     use egui::Vec2;
     use rocketsim_vis::debug::{
         BuiltinTexture, DebugGroup, DebugItem, DebugScene, DrawList, GroupOptions, RectItem,
+        TextureResource,
     };
 
     use super::*;
@@ -276,6 +300,80 @@ mod tests {
 
         let empty = Arc::new(DebugScene::empty());
         paint_frame(&context, &mut cache, &empty);
+        assert!(cache.textures.is_empty());
+    }
+
+    fn texture(id: &str, revision: u64, red: u8) -> Arc<TextureResource> {
+        Arc::new(TextureResource {
+            id: id.into(),
+            width: 1,
+            height: 1,
+            rgba: vec![red, 0, 0, 255],
+            revision,
+        })
+    }
+
+    fn texture_scene(revision: u64, texture: Option<Arc<TextureResource>>) -> Arc<DebugScene> {
+        let mut draw = DrawList::new();
+        draw.items.push(DebugItem::Rect(RectItem {
+            min: [0.1, 0.1],
+            max: [0.9, 0.9],
+            fill: Color::WHITE,
+            border: None,
+            texture: texture.as_ref().map(|texture| texture.id.clone()),
+        }));
+        let group = Arc::new(DebugGroup::new("rect", draw, GroupOptions::default()).unwrap());
+        Arc::new(DebugScene {
+            groups: [(group.name.clone(), group)].into(),
+            meshes: Default::default(),
+            textures: texture
+                .map(|texture| [(texture.id.clone(), texture)].into())
+                .unwrap_or_default(),
+            revision,
+        })
+    }
+
+    #[test]
+    fn hidden_overlay_retains_textures_and_syncs_on_first_visible_paint() {
+        let context = egui::Context::default();
+        let mut cache = OverlayCache::default();
+        let initial = texture_scene(4, Some(texture("panel", 1, 255)));
+        paint_frame(&context, &mut cache, &initial);
+        let handle = cache.textures.get("panel").expect("texture loaded").2.id();
+
+        // Static hidden frames do not reload or evict the cached texture.
+        cache.set_visible(false);
+        paint_frame(&context, &mut cache, &initial);
+        assert_eq!(
+            cache.textures.get("panel").map(|entry| entry.2.id()),
+            Some(handle)
+        );
+        assert_eq!(cache.textures.get("panel").unwrap().0, 1);
+
+        // A visible frame with the same scene reuses the same handle.
+        cache.set_visible(true);
+        paint_frame(&context, &mut cache, &initial);
+        assert_eq!(
+            cache.textures.get("panel").map(|entry| entry.2.id()),
+            Some(handle)
+        );
+
+        // Changes and removals during a hidden period wait for a visible paint.
+        cache.set_visible(false);
+        let changed = texture_scene(5, Some(texture("panel", 2, 128)));
+        paint_frame(&context, &mut cache, &changed);
+        paint_frame(&context, &mut cache, &Arc::new(DebugScene::empty()));
+        assert_eq!(
+            cache.textures.get("panel").map(|entry| entry.2.id()),
+            Some(handle)
+        );
+        assert_eq!(cache.textures.get("panel").unwrap().0, 1);
+
+        cache.set_visible(true);
+        paint_frame(&context, &mut cache, &changed);
+        assert_eq!(cache.textures.get("panel").unwrap().0, 2);
+
+        paint_frame(&context, &mut cache, &Arc::new(DebugScene::empty()));
         assert!(cache.textures.is_empty());
     }
 }

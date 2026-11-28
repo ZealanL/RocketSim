@@ -165,7 +165,13 @@ pub(super) fn builtin_texture(id: &str) -> Option<TextureResource> {
 
 impl DebugGl {
     /// Upload referenced assets whose revisions changed.
+    ///
+    /// Hidden frames do nothing. The first visible frame syncs every change
+    /// that happened while hidden, including resource removals.
     pub fn sync(&mut self, gl: &glow::Context, scene: &Arc<DebugScene>) {
+        if !self.visible {
+            return;
+        }
         if self.resource_sync.matches(scene) {
             self.resource_sync.remember_root(scene);
             return;
