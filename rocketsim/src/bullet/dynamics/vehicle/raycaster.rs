@@ -49,11 +49,31 @@ impl VehicleRaycaster {
             {
                 let rb = &collision_world.bodies()[co_idx];
                 if rb.has_contact_response() {
+                    let normal = ray_callback.hit_normal_world[i].normalize_or_zero();
+                    let mut point = ray_callback.hit_point_world[i];
+                    // A flat static floor hit uses the ray/plane intersection.
+                    // The mesh hit point can carry triangle rounding at the
+                    // last bits, which changes the suspension length.
+                    if rb.is_static_obj() && normal.z > 0.999 && point.z.abs() < 1.0e-3 {
+                        let src = from[i];
+                        let dst = to[i];
+                        let delta = dst - src;
+                        let denom = -delta.z;
+                        let numer = src.z;
+                        const EPS: f32 = 1.1920929e-7;
+                        if EPS < denom && EPS < numer && numer <= denom {
+                            let fraction = numer / denom;
+                            if (0.0..1.0).contains(&fraction) {
+                                let s = 1.0 - fraction;
+                                point = s * src + fraction * dst;
+                            }
+                        }
+                    }
                     *result = Some(VehicleRaycasterResult {
                         rigid_body_idx: co_idx,
                         rigid_body: rb,
-                        hit_point_in_world: ray_callback.hit_point_world[i],
-                        hit_normal_in_world: ray_callback.hit_normal_world[i].normalize_or_zero(),
+                        hit_point_in_world: point,
+                        hit_normal_in_world: normal,
                     });
                 }
             }

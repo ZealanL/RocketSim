@@ -21,12 +21,6 @@ use crate::{
     sim::UserInfoType,
 };
 
-/// Wheel order for every impulse combine pass.
-///
-/// Add wheels 1, 0, 3, and 2 in that order. Changing the order can change
-/// the floating-point sum.
-const COMBINE_ORDER: [usize; NUM_WHEELS] = [1, 0, 3, 2];
-
 #[derive(Clone, Copy)]
 pub struct VehicleRL {
     raycaster: VehicleRaycaster,
@@ -381,11 +375,9 @@ impl VehicleRL {
 
     /// Apply the wheel suspension and friction impulses to the chassis.
     ///
-    /// All four suspension impulses resolve from the same snapshot. Then all
-    /// four friction impulses resolve from the post-suspension state. Both
-    /// combine passes use [`COMBINE_ORDER`]. The friction apply pass receives
-    /// `time_step` because `calc_friction_impulses` does not include the time
-    /// step in the cached impulse.
+    /// Apply all suspension impulses first. Calculate all friction impulses
+    /// from that chassis state before applying any of them. Visit the wheels
+    /// in array order to preserve the floating-point sum.
     fn apply_wheel_impulses(
         chassis: &mut RigidBody,
         wheels: &mut [WheelInfo; NUM_WHEELS],
@@ -395,17 +387,16 @@ impl VehicleRL {
         friction_scale: f32,
         three_wheels: bool,
     ) {
-        for i in COMBINE_ORDER {
-            wheels[i].update_suspension(chassis, chassis_translation, time_step);
+        for wheel in wheels.iter_mut() {
+            wheel.update_suspension(chassis, chassis_translation, time_step);
         }
 
-        for i in COMBINE_ORDER {
-            wheels[i].update_friction_impulse(chassis, time_step, friction_scale);
+        for wheel in wheels.iter_mut() {
+            wheel.update_friction_impulse(chassis, time_step, friction_scale);
         }
 
-        // Note: all suspension must be applied before any friction impulse.
-        for i in COMBINE_ORDER {
-            wheels[i].apply_friction_impulses(chassis, chassis_trans, time_step, three_wheels);
+        for wheel in wheels {
+            wheel.apply_friction_impulses(chassis, chassis_trans, time_step, three_wheels);
         }
     }
 }

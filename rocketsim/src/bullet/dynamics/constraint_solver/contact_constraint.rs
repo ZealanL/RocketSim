@@ -21,6 +21,7 @@ pub fn resolve_single_collision(
 
     let positional_error = contact_solver_info::WHEEL_PUSHBACK_ERP * -distance / time_step;
     let vel_error = -rel_vel;
+
     let denom0 = body1.compute_impulse_denominator(contact_pos_world, contact_normal_on_b);
     let denom1 = body2.compute_impulse_denominator(contact_pos_world, contact_normal_on_b);
     let jac_diag_ab_inv = 1.0 / (denom0 + denom1);
@@ -35,23 +36,31 @@ pub fn resolve_single_collision(
 pub fn resolve_single_bilateral_fake_ground(body1: &RigidBody, pos: Vec3A, normal: Vec3A) -> f32 {
     const CONTACT_DAMPING: f32 = -0.2;
 
-    debug_assert!(normal.is_normalized());
-    let body1_comt = body1.get_world_trans();
+    let trans = body1.get_world_trans();
+    let rel = pos - trans.translation;
+    let lin = body1.lin_vel;
+    let ang = body1.ang_vel;
 
-    let rel_pos1 = pos - body1_comt.translation;
+    // Keep the cross products unfused even on FMA targets.
+    let ang_cross_rel = Vec3A::new(
+        ang.y * rel.z - ang.z * rel.y,
+        ang.z * rel.x - ang.x * rel.z,
+        ang.x * rel.y - ang.y * rel.x,
+    );
 
-    let vel1 = body1.get_vel_in_local_point(rel_pos1);
+    let rel_cross_normal = Vec3A::new(
+        rel.y * normal.z - rel.z * normal.y,
+        rel.z * normal.x - rel.x * normal.z,
+        rel.x * normal.y - rel.y * normal.x,
+    );
 
-    // The fake ground body has zero position offset, inverse inertia, and
-    // inverse mass by construction, so its Jacobian terms are exactly zero
-    // and only add `+ 0.0` twice to a strictly positive diagonal (the chassis
-    // has non-zero mass). Skip them instead of computing them per wheel.
-    let a_j = body1_comt
-        .matrix3
-        .transpose_mul_vec3a(rel_pos1.cross(normal));
-    let jac_diag_ab = body1.inv_mass + (body1.inv_inertia_local * a_j).dot(a_j);
-    let jac_diag_ab_inv = 1.0 / jac_diag_ab;
-    let rel_vel = normal.dot(vel1);
+    let vel = lin + ang_cross_rel;
 
-    CONTACT_DAMPING * rel_vel * jac_diag_ab_inv
+    let aj = trans.matrix3.transpose_mul_vec3a(rel_cross_normal);
+    let weighted = (body1.inv_inertia_local * aj) * aj;
+    let a_diag = body1.inv_mass + ((weighted.x + weighted.y) + weighted.z);
+
+    let out_rel_vel = normal.dot(vel);
+
+    (CONTACT_DAMPING * out_rel_vel) * (1.0 / a_diag)
 }
