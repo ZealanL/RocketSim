@@ -31,9 +31,51 @@ impl FrameLimiter {
     }
 }
 
+const STREAM_IDLE_AFTER: Duration = Duration::from_millis(250);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Default)]
+pub(super) struct RepaintPacer {
+    last_update: Option<((u64, u64, u64), Instant)>,
+}
+
+impl RepaintPacer {
+    pub(super) fn delay(
+        &mut self,
+        now: Instant,
+        focused: bool,
+        stream: (u64, u64, u64),
+    ) -> Duration {
+        if let Some((previous, updated_at)) = self.last_update
+            && previous == stream
+        {
+            if !focused && now.saturating_duration_since(updated_at) >= STREAM_IDLE_AFTER {
+                return IDLE_POLL_INTERVAL;
+            }
+        } else {
+            self.last_update = Some((stream, now));
+        }
+        Duration::ZERO
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_background_viewer_polls_without_slowing_focused_input() {
+        let start = Instant::now();
+        let idle = start + STREAM_IDLE_AFTER;
+        let mut pacer = RepaintPacer::default();
+        let snapshot = (1, 10, 2);
+        assert_eq!(pacer.delay(start, false, snapshot), Duration::ZERO);
+        assert_eq!(pacer.delay(idle, false, snapshot), IDLE_POLL_INTERVAL);
+        assert_eq!(pacer.delay(idle, true, snapshot), Duration::ZERO);
+        for changed in [(1, 11, 2), (1, 11, 3), (2, 11, 3)] {
+            assert_eq!(pacer.delay(idle, false, changed), Duration::ZERO);
+        }
+    }
 
     #[test]
     fn deadlines_cover_early_input_slow_frames_and_live_limit_changes() {

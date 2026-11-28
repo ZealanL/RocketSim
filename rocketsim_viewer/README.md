@@ -233,6 +233,10 @@ keep the Bindings tab view. An explicit `--cam` argument overrides
 The viewer also saves window sizes and positions in separate eframe storage.
 This includes the Settings window. That storage is separate from `settings.toml`.
 
+An unfocused viewer polls for stream updates every 50 ms after 250 ms without
+new frames or debug transfers. It returns to its normal repaint rate when the
+stream resumes or the window gains focus.
+
 ## Use another port or machine
 
 Use a separate viewer process and a separate port for each arena. For example:

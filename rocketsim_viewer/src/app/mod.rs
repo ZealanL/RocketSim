@@ -111,6 +111,7 @@ struct ViewerApp {
     input: InputState,
     last_frame: Instant,
     frame_limiter: frame_limiter::FrameLimiter,
+    repaint_pacer: frame_limiter::RepaintPacer,
     fps_ema: f32,
 }
 
@@ -150,6 +151,7 @@ impl ViewerApp {
             input: InputState::new(),
             last_frame: Instant::now(),
             frame_limiter: frame_limiter::FrameLimiter::default(),
+            repaint_pacer: frame_limiter::RepaintPacer::default(),
             fps_ema: 60.0,
         }
     }
@@ -924,9 +926,13 @@ impl eframe::App for ViewerApp {
                 debug_transfers,
             );
         }
-        // The native-frame hook applies the cap to all repaint sources.
-        // Always request the next frame so FPS=0 also runs continuously at idle.
-        ctx.request_repaint();
+        // Keep the normal input cadence while focused. Native focus events
+        // can request a repaint before the background stream poll is due.
+        ctx.request_repaint_after(self.repaint_pacer.delay(
+            Instant::now(),
+            focused,
+            (generation, received, debug_transfers),
+        ));
 
         // The UI mutates settings after the earlier frame work. Save here so
         // a menu toggle or tab change reaches disk on the same frame.
