@@ -15,6 +15,7 @@ mod native {
         ffi::{CString, c_char, c_int, c_uint, c_void},
         fs::File,
         io::BufWriter,
+        path::{Path, PathBuf},
         ptr,
         sync::Arc,
     };
@@ -171,11 +172,16 @@ mod native {
         frames: usize,
         #[arg(long, default_value_t = 30)]
         warmup: usize,
-        #[arg(long, default_value = "target/input-review/debug-render/native.png")]
-        output: String,
+        /// Save a PNG for the regular benchmark or ordering checks.
         #[arg(long)]
-        json: Option<String>,
-        #[arg(long, help = "Run small GPU ordering and depth regression fixtures")]
+        output: Option<PathBuf>,
+        /// Save a JSON report.
+        #[arg(long)]
+        json: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Run small GPU regression fixtures (ordering, depth, grid, line coverage)"
+        )]
         check_ordering: bool,
         #[arg(
             long,
@@ -232,7 +238,7 @@ mod native {
         let vendor = unsafe { gl.get_parameter_string(glow::RENDERER) };
         eprintln!("OpenGL renderer: {vendor}; version: {version}");
         if a.check_ordering {
-            return check_opaque_occlusion(&gl, &a.output);
+            return check_opaque_occlusion(&gl, a.output.as_deref());
         }
         let (renderer, scene) = make_scene(&a)?;
         let mut gpu = DebugGl::new(&gl);
@@ -321,25 +327,9 @@ mod native {
             .filter(|p| p[0..3] != background)
             .count();
         ensure(nonbg > 0, "render readback is entirely background")?;
-        std::fs::create_dir_all(
-            std::path::Path::new(&a.output)
-                .parent()
-                .unwrap_or(std::path::Path::new(".")),
-        )
-        .map_err(|e| e.to_string())?;
-        let file = BufWriter::new(File::create(&a.output).map_err(|e| e.to_string())?);
-        let mut enc = png::Encoder::new(file, W, H);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-        let stride = W as usize * 4;
-        let mut flipped = Vec::with_capacity(rgba.len());
-        for row in (0..H as usize).rev() {
-            flipped.extend_from_slice(&rgba[row * stride..(row + 1) * stride]);
+        if let Some(path) = &a.output {
+            save_rgba_png(path, &rgba)?;
         }
-        writer
-            .write_image_data(&flipped)
-            .map_err(|e| e.to_string())?;
         let s = gpu.stats();
         let (warm_mesh, warm_lines, warm_bytes) = warmup_uploads.ok_or_else(|| {
             "warmup must be at least one frame to measure upload deltas".to_string()
@@ -377,11 +367,11 @@ mod native {
             },
             mean(&wall_ms),
             nonbg,
-            a.output
+            display_path(a.output.as_deref())
         );
         if let Some(path) = a.json {
             let data = format!(
-                "{{\"renderer\":\"{}\",\"version\":\"{}\",\"mode\":\"{}\",\"frames\":{},\"warmup\":{},\"lines\":{},\"points\":{},\"instances\":{},\"draw_calls\":{},\"mesh_uploads\":{},\"line_uploads\":{},\"upload_bytes\":{},\"mesh_uploads_delta\":{},\"line_uploads_delta\":{},\"upload_bytes_delta\":{},\"wall_total_ms_mean\":{:.6},\"cpu_ms_mean\":{:.6},\"cpu_ms_p50\":{:.6},\"cpu_ms_p95\":{:.6},\"gpu_ms_mean\":{},\"non_background_pixels\":{},\"image\":\"{}\"}}",
+                "{{\"renderer\":\"{}\",\"version\":\"{}\",\"mode\":\"{}\",\"frames\":{},\"warmup\":{},\"lines\":{},\"points\":{},\"instances\":{},\"draw_calls\":{},\"mesh_uploads\":{},\"line_uploads\":{},\"upload_bytes\":{},\"mesh_uploads_delta\":{},\"line_uploads_delta\":{},\"upload_bytes_delta\":{},\"wall_total_ms_mean\":{:.6},\"cpu_ms_mean\":{:.6},\"cpu_ms_p50\":{:.6},\"cpu_ms_p95\":{:.6},\"gpu_ms_mean\":{},\"non_background_pixels\":{},\"image\":{}}}",
                 escape(&vendor),
                 escape(&version),
                 if a.rebuild { "rebuild" } else { "cached" },
@@ -407,7 +397,7 @@ mod native {
                     format!("{:.6}", mean(&gpu_ms))
                 },
                 nonbg,
-                escape(&a.output)
+                json_path(a.output.as_deref())
             );
             std::fs::write(path, data).map_err(|e| e.to_string())?;
         }
@@ -416,7 +406,8 @@ mod native {
         let _ = renderer;
         Ok(())
     }
-    fn check_opaque_occlusion(gl: &glow::Context, output: &str) -> Result<(), String> {
+
+    fn check_opaque_occlusion(gl: &glow::Context, output: Option<&Path>) -> Result<(), String> {
         use rocketsim_vis::debug::{Anchor, Lifetime};
         let mesh = MeshResource::new(
             "ordering-quad",
@@ -531,19 +522,22 @@ mod native {
                 ),
             )?;
             println!("PASS {name}: center RGBA {actual:?} matches opaque-only reference");
-            if name == "transparent-first" {
-                save_rgba_png(output, &rgba)?;
+            if name == "transparent-first"
+                && let Some(path) = output
+            {
+                save_rgba_png(path, &rgba)?;
             }
         }
-        check_line_depth(gl, output, &renderer, &opaque, expected)?;
+        check_line_depth(gl, &renderer, &opaque, expected)?;
         check_ribbon_rendering(gl, &renderer, &opaque, expected)?;
+        check_arena_grid(gl, output)?;
+        check_capsule_coverage(gl, output)?;
         check_transparent_ordering(gl, output)?;
         check_builtin_assets(gl)?;
         Ok(())
     }
     fn check_line_depth(
         gl: &glow::Context,
-        _output: &str,
         renderer: &DebugRenderer,
         opaque: &DebugItem,
         reference: [u8; 4],
@@ -666,32 +660,7 @@ mod native {
             debug.draw(gl, scene, None, view, proj, [W as f32, H as f32]);
         }
         lines.draw(gl, view, proj);
-        unsafe {
-            gl.finish();
-        }
-        let error = unsafe { gl.get_error() };
-        ensure(
-            error == glow::NO_ERROR,
-            &format!("OpenGL error 0x{error:04x} in ribbon fixture"),
-        )?;
-        let mut rgba = vec![0_u8; (W * H * 4) as usize];
-        unsafe {
-            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            gl.read_pixels(
-                0,
-                0,
-                W as i32,
-                H as i32,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut rgba)),
-            );
-        }
-        ensure(
-            rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
-            "ribbon readback contains non-opaque alpha",
-        )?;
-        Ok(rgba)
+        read_rgba(gl, "effect lines")
     }
 
     fn check_ribbon_rendering(
@@ -853,7 +822,7 @@ mod native {
         Ok(())
     }
 
-    fn check_transparent_ordering(gl: &glow::Context, output: &str) -> Result<(), String> {
+    fn check_transparent_ordering(gl: &glow::Context, output: Option<&Path>) -> Result<(), String> {
         use rocketsim_vis::debug::{Anchor, Lifetime};
         let renderer = DebugRenderer::new_detached();
         let verts = vec![
@@ -1006,8 +975,10 @@ mod native {
                         "transparent permutation {n} from camera y={camera_y}: center {actual:?}, expected far-to-near {expected:?}"
                     ),
                 )?;
-                if n == permutations.len() - 1 {
-                    save_rgba_png(output, &rgba)?;
+                if n == permutations.len() - 1
+                    && let Some(path) = output
+                {
+                    save_rgba_png(path, &rgba)?;
                 }
             }
             println!(
@@ -1185,13 +1156,238 @@ mod native {
         Ok(())
     }
 
-    fn save_rgba_png(output: &str, rgba: &[u8]) -> Result<(), String> {
-        std::fs::create_dir_all(
-            std::path::Path::new(output)
-                .parent()
-                .unwrap_or(std::path::Path::new(".")),
+    fn save_fixture(output: Option<&Path>, suffix: &str, rgba: &[u8]) -> Result<(), String> {
+        if let Some(path) = output {
+            let mut stem = path.file_stem().unwrap_or_default().to_os_string();
+            stem.push(format!("-{suffix}.png"));
+            save_rgba_png(&path.with_file_name(stem), rgba)?;
+        }
+        Ok(())
+    }
+
+    fn display_path(path: Option<&Path>) -> String {
+        path.map_or_else(|| "none".to_owned(), |path| path.display().to_string())
+    }
+
+    fn json_path(path: Option<&Path>) -> String {
+        path.map_or_else(
+            || "null".to_owned(),
+            |path| format!("\"{}\"", escape(&path.to_string_lossy())),
         )
-        .map_err(|e| e.to_string())?;
+    }
+
+    /// Read back the current pbuffer and check every alpha value is opaque.
+    fn read_rgba(gl: &glow::Context, fixture: &str) -> Result<Vec<u8>, String> {
+        unsafe {
+            gl.finish();
+        }
+        let error = unsafe { gl.get_error() };
+        ensure(
+            error == glow::NO_ERROR,
+            &format!("OpenGL error 0x{error:04x} in {fixture} fixture"),
+        )?;
+        let mut rgba = vec![0_u8; (W * H * 4) as usize];
+        unsafe {
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            gl.read_pixels(
+                0,
+                0,
+                W as i32,
+                H as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut rgba)),
+            );
+        }
+        ensure(
+            rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
+            &format!("{fixture} readback contains non-opaque alpha"),
+        )?;
+        Ok(rgba)
+    }
+
+    /// Floor grid from `arena_frag.glsl`: main, half, and quarter grid lines
+    /// must stay brighter than the surface between them.
+    fn check_arena_grid(gl: &glow::Context, output: Option<&Path>) -> Result<(), String> {
+        use rocketsim::GameMode;
+        use rocketsim_viewer::{
+            geometry::mesh::{ArenaMesh, ArenaPart},
+            render::arena::ArenaGl,
+        };
+
+        let empty = || ArenaPart {
+            verts: Vec::new(),
+            uvs: Vec::new(),
+            normals: Vec::new(),
+            indices: Vec::new(),
+        };
+        let mesh = ArenaMesh {
+            mode: GameMode::Soccar,
+            shell: empty(),
+            lid: empty(),
+            net: empty(),
+            field: ArenaPart {
+                verts: vec![
+                    Vec3::new(-2000.0, -2000.0, 0.0),
+                    Vec3::new(2000.0, -2000.0, 0.0),
+                    Vec3::new(2000.0, 2000.0, 0.0),
+                    Vec3::new(-2000.0, 2000.0, 0.0),
+                ],
+                uvs: vec![glam::Vec2::splat(0.5); 4],
+                normals: vec![Vec3::Z; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            },
+            planes_low: empty(),
+            planes_end: empty(),
+            planes_high: empty(),
+            soup_verts: 4,
+        };
+        let eye = Vec3::new(0.0, -3000.0, 2500.0);
+        let (view, proj) = view_proj(eye, Vec3::new(0.0, 300.0, 0.0), 90.0, W as f32 / H as f32);
+        let arena = ArenaGl::new(gl, &mesh);
+        arena.draw(
+            gl,
+            (0, 0, W as i32, H as i32),
+            &Mat4::IDENTITY,
+            &view,
+            &proj,
+            false,
+        );
+        let rgba = read_rgba(gl, "arena grid")?;
+        arena.destroy(gl);
+
+        let to_pixel = |point: Vec3| {
+            let clip = proj * view * point.extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            (
+                ((ndc.x * 0.5 + 0.5) * W as f32) as i32,
+                ((ndc.y * 0.5 + 0.5) * H as f32) as i32,
+            )
+        };
+        // Peak luminance in a small window tolerates subpixel line placement.
+        let peak_luminance = |point: Vec3| {
+            let (x, y) = to_pixel(point);
+            let mut peak = 0_u32;
+            for dy in -2_i32..=2 {
+                for dx in -2_i32..=2 {
+                    let px = (x + dx).clamp(0, W as i32 - 1) as usize;
+                    let py = (y + dy).clamp(0, H as i32 - 1) as usize;
+                    let pixel = rgba.as_chunks::<4>().0[py * W as usize + px];
+                    peak = peak.max(pixel[0..3].iter().map(|v| *v as u32).sum::<u32>() / 3);
+                }
+            }
+            peak
+        };
+        let y = 300.0;
+        let main_line = peak_luminance(Vec3::new(0.0, y, 0.0));
+        let half_line = peak_luminance(Vec3::new(400.0, y, 0.0));
+        let quarter_line = peak_luminance(Vec3::new(200.0, y, 0.0));
+        let interior = peak_luminance(Vec3::new(100.0, y, 0.0));
+        ensure(
+            main_line > half_line + 8
+                && half_line > quarter_line + 2
+                && quarter_line > interior + 2,
+            &format!(
+                "arena grid ramps are not ordered: main {main_line}, half {half_line}, quarter {quarter_line}, interior {interior}"
+            ),
+        )?;
+        save_fixture(output, "arena-grid", &rgba)?;
+        println!(
+            "PASS arena-grid: main {main_line}, half {half_line}, quarter {quarter_line}, interior {interior}"
+        );
+        Ok(())
+    }
+
+    // A thin line keeps the pixel floor. A wider line keeps its world width.
+    fn check_capsule_coverage(gl: &glow::Context, output: Option<&Path>) -> Result<(), String> {
+        let eye = Vec3::new(0.0, -1000.0, 300.0);
+        let (view, proj) = view_proj(eye, Vec3::new(0.0, 0.0, 300.0), 90.0, W as f32 / H as f32);
+        let pixel_y = |world_z: f32, depth: f32| {
+            (world_z - 300.0) * proj.y_axis.y / depth * H as f32 * 0.5 + H as f32 * 0.5
+        };
+        let mut lines = LinesGl::new(gl);
+        let white = LineColor::new(1.0, 1.0, 1.0, 1.0);
+        let draw = |lines: &mut LinesGl, seg: &Segment| -> Result<Vec<u8>, String> {
+            lines.upload(
+                gl,
+                std::slice::from_ref(seg),
+                Vec3A::from(eye),
+                &view,
+                proj.y_axis.y,
+                H as f32,
+            );
+            render_ribbon_frame(gl, lines, None, &view, &proj)
+        };
+
+        // Far segment: 1 uu authored width at a 7000 uu depth. The axis sits 0.3
+        // pixels off the nearest fragment center, so a width narrower than the
+        // pixel floor leaves no covered fragment at all.
+        let depth = 7000.0_f32;
+        let far_z = 300.0 + 0.3 * 2.0 * depth / (proj.y_axis.y * H as f32);
+        let far = Segment::flat(
+            Vec3A::new(-400.0, 6000.0, far_z),
+            Vec3A::new(400.0, 6000.0, far_z),
+            white,
+            1.0,
+        );
+        let rgba = draw(&mut lines, &far)?;
+        let background = [rgba[0], rgba[1], rgba[2]];
+        let lit = |pixel: &[u8; 4]| pixel[0..3] != background;
+        let center_x = (W / 2) as usize;
+        let axis_y = pixel_y(far_z, depth).floor() as usize;
+        let covered_rows = (axis_y.saturating_sub(3)..=(axis_y + 3).min(H as usize - 1))
+            .filter(|row| lit(&rgba.as_chunks::<4>().0[row * W as usize + center_x]))
+            .count();
+        let lit_pixels = rgba.as_chunks::<4>().0.iter().filter(|p| lit(p)).count();
+        ensure(
+            (1..=2).contains(&covered_rows),
+            &format!(
+                "distant capsule must cover the 1-pixel floor: {covered_rows} rows at x={center_x}, y={axis_y}"
+            ),
+        )?;
+        ensure(
+            lit_pixels >= 40,
+            &format!("distant capsule spans too few pixels: {lit_pixels}"),
+        )?;
+        save_fixture(output, "capsule-coverage", &rgba)?;
+        println!(
+            "PASS capsule-min-width: distant 1 uu line covers {covered_rows} row(s), {lit_pixels} pixels"
+        );
+
+        // Near segment: a 100 uu authored width stays in world space.
+        let near_depth = 1900.0_f32;
+        let near = Segment::flat(
+            Vec3A::new(-400.0, 900.0, 300.0),
+            Vec3A::new(400.0, 900.0, 300.0),
+            white,
+            100.0,
+        );
+        let rgba = draw(&mut lines, &near)?;
+        let background = [rgba[0], rgba[1], rgba[2]];
+        let column = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .skip(center_x)
+            .step_by(W as usize)
+            .filter(|pixel| pixel[0..3] != background)
+            .count();
+        let expected = 100.0 * proj.y_axis.y * H as f32 * 0.5 / near_depth;
+        ensure(
+            (column as f32 - expected).abs() <= 2.0,
+            &format!("near capsule lost its authored width: {column} rows, expected {expected:.1}"),
+        )?;
+        println!(
+            "PASS capsule-auth width: near 100 uu line covers {column} rows, expected {expected:.1}"
+        );
+        lines.destroy(gl);
+        Ok(())
+    }
+
+    fn save_rgba_png(output: &Path, rgba: &[u8]) -> Result<(), String> {
+        if let Some(parent) = output.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let file = BufWriter::new(File::create(output).map_err(|e| e.to_string())?);
         let mut enc = png::Encoder::new(file, W, H);
         enc.set_color(png::ColorType::Rgba);

@@ -42,11 +42,13 @@ vec3 team_color_from_pos(vec3 pos) {
 }
 
 float get_grid_line_val(float grid_size, float grid_line_width, vec3 pos, vec3 norm, vec3 pixel_widths) {
-    vec3 grid_pixel_width = pixel_widths / grid_size;
+    // Keep the ramp width positive. A zero or reversed edge pair is undefined.
+    vec3 grid_pixel_width = max(pixel_widths / grid_size, vec3(1e-6));
     vec3 grid_pos = pos / grid_size;
     vec3 dist_to_line = abs(mod(grid_pos + 0.5, 1.0) - 0.5);
     float half_width = (grid_line_width / 2.0) / grid_size;
-    vec3 line_frac3 = smoothstep(half_width + grid_pixel_width, half_width - grid_pixel_width, dist_to_line);
+    // Forward ramp from the line edge outward, then invert for line coverage.
+    vec3 line_frac3 = 1.0 - smoothstep(half_width - grid_pixel_width, half_width + grid_pixel_width, dist_to_line);
 
     // Mask with normal
     line_frac3 *= clamp(1.0 - abs(norm), 0.0, 1.0);

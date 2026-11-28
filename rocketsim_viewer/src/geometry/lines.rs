@@ -115,7 +115,8 @@ pub struct LineCorner {
     pub world: Vec3A,
     /// Interpolated color at this corner.
     pub color: Color,
-    /// Interpolated width at this corner (uu, for the frag discard test).
+    /// Width for fragment coverage, in Unreal units.
+    /// Positive widths include the one-pixel minimum for this depth.
     pub width: f32,
 }
 
@@ -132,6 +133,9 @@ const EXPAND_MARGIN: f32 = 1.1;
 /// `eye` is the camera pos, `view` the view matrix, `proj11` is
 /// `proj[1][1]`, `screen_h` the viewport height in pixels. Degenerate
 /// segments give a zero-area quad (invisible — degenerate input clips away).
+///
+/// Pass the one-pixel minimum to the fragment shader for positive widths.
+/// Keep zero-width endpoints tapered.
 pub fn expand_segment(
     seg: &Segment,
     eye: Vec3A,
@@ -181,7 +185,7 @@ pub fn expand_segment(
         out[i] = LineCorner {
             world,
             color: seg.color_a.lerp(seg.color_b, frac),
-            width: w,
+            width: if w > 0.0 { cw } else { 0.0 },
         };
     }
     out
@@ -665,6 +669,72 @@ mod tests {
     }
 
     #[test]
+    fn capsule_width_keeps_the_pixel_floor_and_authored_near_width() {
+        let (eye, view, proj11, h) = test_view();
+        // World units per pixel at a point's view depth.
+        let world_per_pixel =
+            |point: Vec3A| 2.0 * view.transform_point3a(point).z.abs() / (proj11 * h);
+        let pixels = |point: Vec3A, width: f32| width / world_per_pixel(point);
+
+        // Near segment: the authored width stays in world units.
+        let authored = 30.0;
+        let near = Segment::flat(
+            Vec3A::new(0.0, 0.0, 100.0),
+            Vec3A::new(500.0, 0.0, 100.0),
+            Color::WHITE,
+            authored,
+        );
+        assert!(
+            pixels(near.a, authored) > 2.0,
+            "near fixture must stay above the pixel floor"
+        );
+        for corner in expand_segment(&near, eye, &view, proj11, h) {
+            assert_eq!(corner.width, authored, "near width changed");
+        }
+
+        // Far segment: a 1 uu line is far below one pixel. The stored width
+        // must include the floor so the fragment discard keeps that pixel.
+        let far = Segment::flat(
+            Vec3A::new(0.0, 4500.0, 100.0),
+            Vec3A::new(500.0, 4500.0, 100.0),
+            Color::WHITE,
+            1.0,
+        );
+        assert!(
+            pixels(far.a, 1.0) < 0.5,
+            "far fixture must need the pixel floor"
+        );
+        let expected = world_per_pixel(far.a);
+        let corners = expand_segment(&far, eye, &view, proj11, h);
+        let direction = (far.b - far.a).normalize();
+        for corner in corners {
+            assert!(
+                (corner.width - expected).abs() < 1e-3,
+                "far width {} must equal the pixel floor {expected}",
+                corner.width
+            );
+            assert!(
+                (pixels(far.a, corner.width) - 1.0).abs() < 1e-3,
+                "far width must cover exactly one pixel"
+            );
+            // The expanded quad must contain the fragment discard radius.
+            let half_quad = (corner.world - far.a).cross(direction).length();
+            assert!(
+                half_quad >= corner.width * 0.5 - 1e-3,
+                "quad half width {half_quad} trims the discard radius"
+            );
+        }
+
+        // A zero-width tail keeps the taper: no one-pixel block at its tip.
+        let mut taper = far.clone();
+        taper.width_b = 0.0;
+        let corners = expand_segment(&taper, eye, &view, proj11, h);
+        assert!(corners[0].width > 1.0 && corners[1].width > 1.0);
+        assert_eq!(corners[2].width, 0.0);
+        assert_eq!(corners[3].width, 0.0);
+    }
+
+    #[test]
     fn ribbon_packing_shares_edges_through_turns_without_caps_or_width_steps() {
         let (eye, view, proj11, height) = test_view();
         let joint = Vec3A::new(0.0, 0.0, 100.0);
@@ -753,7 +823,7 @@ mod tests {
         assert_eq!(&packed.vertices[3..6], &seg.a.to_array());
         assert_eq!(&packed.vertices[6..9], &seg.b.to_array());
         assert_eq!(&packed.vertices[9..13], &seg.color_a.to_array());
-        assert_eq!(packed.vertices[13], seg.width_a);
+        assert_eq!(packed.vertices[13], corners[0].width);
         let allocation = packed.vertices.as_ptr();
         packed.prepare(&segments, eye, &view, proj11, h, 1);
         assert_eq!(packed.vertices.as_ptr(), allocation);

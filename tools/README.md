@@ -114,6 +114,9 @@ cargo run --locked --release -p rocketsim_viewer \
   --json target/input-review/debug-render/native-rebuild.json
 ```
 
+Pass `--output PATH` to save a PNG and `--json PATH` to save a report.
+Without either option, the benchmark writes no files.
+
 The benchmark uses `gl.finish()` for controlled timing. It is a renderer-only
 test. It is not full-viewer FPS or a comparison with RLBot. Both modes use the
 same geometry and produce the same pixels. The benchmark checks that all
@@ -146,8 +149,9 @@ cargo run --locked --release -p rocketsim_viewer \
 
 The checks cover mixed opaque and translucent instances, translucent source
 order, camera reversal, and depth-tested versus always-visible lines. They
-also check ribbon joins, round line caps, and ribbon depth occlusion. All
-fixtures check framebuffer alpha and OpenGL errors.
+also check ribbon joins, round line caps, ribbon depth occlusion, the arena
+grid, and thin line coverage. The fixtures check framebuffer alpha and
+OpenGL errors.
 
 ## Capture a viewer screenshot
 
