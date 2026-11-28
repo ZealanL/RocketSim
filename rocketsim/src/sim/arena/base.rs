@@ -766,20 +766,15 @@ impl Arena {
 
         // Limit velocities, then quantize physics values
         {
-            use consts::{ball, car};
+            use consts::ball;
 
             if !self.ball_only {
-                for car_idx in 0..self.cars.len() {
-                    let car_rb =
-                        &mut self.bullet_world.bodies_mut()[self.cars[car_idx].rigid_body_idx];
-                    car_rb.limit_vels(car::MAX_SPEED * UU_TO_BT, car::MAX_ANG_SPEED);
-                    quantize::quantize(car_rb);
-                    // Component forces use the tick-start quantized orientation.
-                    self.cars[car_idx].state.phys.rot_mat = car_rb.get_world_trans().matrix3;
-                    self.cars[car_idx].state.phys.vel = car_rb.lin_vel * BT_TO_UU;
-                    self.cars[car_idx].state.phys.ang_vel = car_rb.ang_vel;
+                // Prepare every car before wheel impulses can reach other bodies.
+                for car in &mut self.cars {
+                    car.prepare_tick_start(&mut self.bullet_world);
                 }
             }
+
             let ball_rb = &mut self.bullet_world.bodies_mut()[self.ball.rigid_body_idx];
             ball_rb.limit_vels(
                 self.config.mutators.ball_max_speed * UU_TO_BT,

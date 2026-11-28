@@ -7,8 +7,12 @@ use crate::{
             game_get_rotation_scalar, game_quat_normalize_scalar, game_set_rotation_scalar_columns,
         },
     },
+    consts::{
+        BT_TO_UU, UU_TO_BT,
+        car::{MAX_ANG_SPEED, MAX_SPEED},
+        quantize,
+    },
     shared::round_ties_even,
-    sim::consts::{BT_TO_UU, UU_TO_BT, quantize},
 };
 
 /// An extension of `Vec3A::signum` that keeps zero-components as zero (regardless of sign bit).
@@ -32,6 +36,7 @@ fn quantize_vec_ue3(vec: Vec3A, scale: f32, quantize_mode: VecQuantizeMode) -> V
         VecQuantizeMode::Velocity => {
             let inv_scale = 1.0 / scale;
             let scaled = vec * scale;
+
             let rounded = truncate_scaled_velocity(scaled, inv_scale);
 
             const OFFSET_CORRECT_FRAC: f32 = 0.1;
@@ -58,6 +63,7 @@ fn truncate_scaled_velocity(scaled: Vec3A, inv_scale: f32) -> Vec3A {
         scaled.trunc() * inv_scale
     } else {
         let values = scaled.to_array();
+
         Vec3A::new(
             (values[0] as i32 as f32) * inv_scale,
             (values[1] as i32 as f32) * inv_scale,
@@ -102,6 +108,7 @@ fn game_rb_state_quantize_quat(q_in: Quat) -> Quat {
     ];
 
     let rest = ((1.0 - d[0] * d[0]) - d[1] * d[1]) - d[2] * d[2];
+
     debug_assert!(
         rest >= 0.0,
         "largest-component decode must have non-negative rest, got {rest}"
@@ -124,19 +131,52 @@ fn game_rb_state_quantize_quat(q_in: Quat) -> Quat {
     game_quat_normalize_scalar(Quat::from_xyzw(o[0], o[1], o[2], o[3]), 1e-8)
 }
 
+/// Snap a position in Unreal units to the tick-start grid.
+#[inline]
+pub(super) fn position_uu(pos: Vec3A) -> Vec3A {
+    quantize_vec_ue3(pos, quantize::POS_SCALE, VecQuantizeMode::Position)
+}
+
+/// Snap a velocity in Unreal units to the tick-start grid.
+#[inline]
+pub(super) fn velocity_uu(vel: Vec3A) -> Vec3A {
+    quantize_vec_ue3(vel, quantize::VEL_SCALE, VecQuantizeMode::Velocity)
+}
+
 /// Quantize position, orientation, linear velocity, and angular velocity.
 /// Leave orientation unchanged when angular motion is disabled.
 pub(super) fn quantize(body: &mut RigidBody) {
-    let new_pos = quantize_vec_ue3(
-        body.get_world_pos() * BT_TO_UU,
-        quantize::POS_SCALE,
-        VecQuantizeMode::Position,
-    ) * UU_TO_BT;
-    let new_vel = quantize_vec_ue3(
-        body.lin_vel * BT_TO_UU,
-        quantize::VEL_SCALE,
-        VecQuantizeMode::Velocity,
-    ) * UU_TO_BT;
+    quantize_from_vel_uu(body, body.lin_vel * BT_TO_UU);
+}
+
+/// Cap the car's speed in Unreal units before snapping to the grid.
+/// A unit round trip between the cap and the snap can cross a grid boundary.
+pub(super) fn limit_and_quantize_car(body: &mut RigidBody) {
+    let vel_uu = limit_length(body.lin_vel * BT_TO_UU, MAX_SPEED);
+    body.set_ang_vel(limit_length(body.ang_vel, MAX_ANG_SPEED));
+
+    quantize_from_vel_uu(body, vel_uu);
+}
+
+/// Correct speed overshoot from the quantization offset before cars interact.
+pub(super) fn reproject_car_velocities(body: &mut RigidBody) {
+    body.set_lin_vel(limit_length(body.lin_vel, MAX_SPEED * UU_TO_BT));
+    body.set_ang_vel(limit_length(body.ang_vel, MAX_ANG_SPEED));
+}
+
+#[inline]
+pub(super) fn limit_length(vel: Vec3A, max: f32) -> Vec3A {
+    let len_sq = vel.length_squared();
+    if max * max < len_sq {
+        (vel * (1.0 / len_sq.sqrt())) * max
+    } else {
+        vel
+    }
+}
+
+fn quantize_from_vel_uu(body: &mut RigidBody, vel_uu: Vec3A) {
+    let new_pos = position_uu(body.get_world_pos() * BT_TO_UU) * UU_TO_BT;
+    let new_vel = velocity_uu(vel_uu) * UU_TO_BT;
     let new_ang_vel = quantize_vec_ue3(
         body.ang_vel,
         quantize::ANG_VEL_SCALE,
@@ -158,6 +198,7 @@ pub(super) fn quantize(body: &mut RigidBody) {
         basis.y_axis,
         basis.z_axis,
     ));
+
     trans.matrix3 = game_set_rotation_scalar_columns(rot);
     body.set_world_trans_and_rot(trans, rot);
 }

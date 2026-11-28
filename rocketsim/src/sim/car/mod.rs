@@ -1,3 +1,4 @@
+mod air_control;
 mod auto_flip;
 mod base;
 mod car_body_config;
@@ -5,6 +6,7 @@ mod car_controls;
 mod car_info;
 mod car_state;
 mod contacts;
+mod inertia;
 mod setup;
 mod three_wheel;
 mod tick;

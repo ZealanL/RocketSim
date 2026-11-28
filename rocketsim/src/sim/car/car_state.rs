@@ -253,6 +253,8 @@ pub(crate) struct CarCache {
     pub is_on_ground: bool,
     pub wheels_with_contact: [Option<RaycastHitInfo>; 4],
     pub world_contact_normal: Option<Vec3A>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) tick_start_basis: Mat3A,
     pub prev_controls: CarControls,
     /// Number of wheels with world contact on the previous tick.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -285,6 +287,7 @@ impl Default for CarCache {
             is_on_ground: true,
             wheels_with_contact: [None; 4],
             world_contact_normal: None,
+            tick_start_basis: Mat3A::IDENTITY,
             prev_controls: CarControls::DEFAULT,
             world_wheels_prev: 0,
             demo_tick: u64::MAX,
@@ -430,6 +433,7 @@ impl CarState {
             is_on_ground: true,
             wheels_with_contact: [None; 4],
             world_contact_normal: None,
+            tick_start_basis: Mat3A::IDENTITY,
             prev_controls: CarControls::DEFAULT,
             world_wheels_prev: 0,
             demo_tick: u64::MAX,
@@ -672,6 +676,7 @@ impl From<CarCore> for CarState {
                 is_on_ground: false,
                 wheels_with_contact: [None; 4],
                 world_contact_normal: None,
+                tick_start_basis: Mat3A::IDENTITY,
                 prev_controls: core.controls,
                 world_wheels_prev: 0,
                 demo_tick: u64::MAX,

@@ -535,6 +535,10 @@ pub mod curves {
         (2300., 0.034_837),
         (2300., 0.034_837),
     ]);
+    /// Three-wheel steering angle in degrees before input scaling.
+    pub(crate) const THREE_WHEEL_STEER_DEG: LinearPieceCurve<2> =
+        LinearPieceCurve::new([(0.0, 19.622_27), (2300.0, 1.995_935_4)]);
+
     /// Plank steering angle in radians for forward speed in uu/s.
     ///
     /// The knots match recorded wheel steering.

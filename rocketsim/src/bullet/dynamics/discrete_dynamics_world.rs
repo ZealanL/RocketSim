@@ -240,7 +240,8 @@ impl DiscreteDynamicsWorld {
     fn apply_gravity(&mut self, time_step: f32) {
         let impulse = Impulse::Linear(self.gravity * time_step);
         self.for_each_dynamic_body(|body| {
-            if body.is_active() {
+            // Cars include gravity in their central force sum.
+            if body.user_idx != UserInfoType::Car && body.is_active() {
                 body.add_impulse(impulse, false, true);
             }
         });

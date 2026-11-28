@@ -1,3 +1,7 @@
+use std::f64::consts::PI;
+
+use glam::{Mat3A, Vec3A};
+
 use super::base::Car;
 use crate::{
     MutatorConfig,
@@ -64,8 +68,7 @@ impl Car {
             };
 
             // Calculate the timer in `f64` before narrowing.
-            self.state.auto_flip_timer =
-                (f64::from(flip_time) * (f64::from(abs_roll) / std::f64::consts::PI)) as f32;
+            self.state.auto_flip_timer = (f64::from(flip_time) * (f64::from(abs_roll) / PI)) as f32;
 
             // Map zero roll to the same direction as negative roll.
             self.state.auto_flip_torque_scale = if roll > 0.0 { 1.0 } else { -1.0 };
@@ -77,6 +80,7 @@ impl Car {
             let (_, _, up) = ue3::quat_axes(rb.get_world_rot());
             let mass = mutator_config.car_mass;
             let impulse = ((up * -car_consts::autoflip::IMPULSE) * UU_TO_BT) * mass;
+
             rb.add_impulse(Impulse::Linear(impulse * (1.0 / mass)), false, false);
         }
 
@@ -85,13 +89,31 @@ impl Car {
                 self.state.is_auto_flipping = false;
                 self.state.auto_flip_timer = 0.0;
             } else {
-                rb.ang_vel += self.state.get_forward_dir()
-                    * car_consts::autoflip::ANG_VEL_DELTA
-                    * self.state.auto_flip_torque_scale;
-                rb.limit_vels(car_consts::MAX_SPEED * UU_TO_BT, car_consts::MAX_ANG_SPEED);
+                let (forward, _, _) = ue3::quat_axes(rb.get_world_rot());
+                let delta = auto_flip_delta(
+                    rb,
+                    self.state.cache.tick_start_basis,
+                    forward,
+                    self.state.auto_flip_torque_scale,
+                );
+                rb.ang_vel += delta;
 
                 self.state.auto_flip_timer -= TICK_TIME;
             }
         }
     }
+}
+
+/// Auto-flip angular delta with the shared local-inertia round trip.
+///
+/// The world inverse inertia rows use the tick-start basis columns and the
+/// local inverse inertia. The torque path keeps the inertia round trip.
+fn auto_flip_delta(rb: &RigidBody, basis: Mat3A, forward: Vec3A, scale: f32) -> Vec3A {
+    let torque = Vec3A::new(
+        (forward.x * car_consts::autoflip::ANG_VEL_DELTA) * scale,
+        (forward.y * car_consts::autoflip::ANG_VEL_DELTA) * scale,
+        (forward.z * car_consts::autoflip::ANG_VEL_DELTA) * scale,
+    );
+
+    super::inertia::torque_delta(basis, rb.inv_inertia_local, torque)
 }

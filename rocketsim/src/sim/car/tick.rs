@@ -8,12 +8,43 @@ use crate::{
     GameMode, MutatorConfig,
     bullet::dynamics::{
         discrete_dynamics_world::DiscreteDynamicsWorld,
-        rigid_body::{ActivationState, CollisionFlags, RigidBody},
+        rigid_body::{ActivationState, CollisionFlags, Impulse, RigidBody},
     },
-    consts::{BT_TO_UU, TICK_TIME, car as car_consts},
+    consts::{BT_TO_UU, TICK_TIME, UU_TO_BT, car as car_consts},
+    sim::{
+        quantize::{limit_and_quantize_car, limit_length, reproject_car_velocities, velocity_uu},
+        ue3::quat_rotate,
+    },
 };
 
+struct FlipPhase {
+    prev_is_flipping: bool,
+    prev_flip_time: f32,
+    ended: bool,
+}
+
 impl Car {
+    /// Prepare a car before any wheel can apply an impulse to it.
+    pub(crate) fn prepare_tick_start(&mut self, world: &mut DiscreteDynamicsWorld) {
+        let rb = &mut world.bodies_mut()[self.rigid_body_idx];
+        self.state.cache.tick_start_basis = rb.get_world_trans().matrix3;
+        limit_and_quantize_car(rb);
+
+        // Keep the quantized motion for force calculations before correcting
+        // speed overshoot in the physics body.
+        self.copy_tick_start_motion(rb);
+
+        if !self.state.is_auto_flipping {
+            reproject_car_velocities(rb);
+        }
+    }
+
+    fn copy_tick_start_motion(&mut self, rb: &RigidBody) {
+        self.state.phys.rot_mat = rb.get_world_trans().matrix3;
+        self.state.phys.vel = rb.lin_vel * BT_TO_UU;
+        self.state.phys.ang_vel = rb.ang_vel;
+    }
+
     /// Apply ongoing-flip vertical damping before wheel updates.
     /// Keep flip timers unchanged until the per-car update.
     pub(crate) fn apply_flip_zdamp_prepass(&mut self, collision_world: &mut DiscreteDynamicsWorld) {
@@ -48,6 +79,65 @@ impl Car {
         // never the body slot, so `rb` stays valid for the whole pre-tick.
         let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
 
+        if !self.activate_for_tick(rb, rng, game_mode, mutator_config) {
+            return;
+        }
+
+        // Controls do not change until the next tick. The drive, sticky,
+        // auto-roll, and wheel-friction consumers use the same quantized
+        // throttle, so quantize it once.
+        let quant_throttle = quantize_axis_input(self.state.controls.throttle);
+
+        let forward = quat_rotate(rb.get_world_rot(), Vec3A::X);
+        let lin_vel_before_jump = rb.lin_vel;
+        let vel_uu = velocity_uu(lin_vel_before_jump * BT_TO_UU);
+        let forward_speed_uu = forward.dot(vel_uu);
+
+        let jump_pressed = self.state.controls.jump && !self.state.cache.prev_controls.jump;
+        let num_wheels_in_contact = self.state.num_wheels_in_contact();
+
+        let flip = self.update_jump_and_flip(rb, mutator_config, jump_pressed, forward_speed_uu);
+
+        // A jump or flip can change the velocity before the wheel pass.
+        let wheel_forward_speed_uu = if rb.lin_vel == lin_vel_before_jump {
+            forward_speed_uu
+        } else {
+            forward.dot(velocity_uu(rb.lin_vel * BT_TO_UU))
+        };
+
+        self.apply_pre_tick_forces(
+            rb,
+            mutator_config,
+            wheel_forward_speed_uu,
+            quant_throttle,
+            num_wheels_in_contact,
+            flip,
+        );
+
+        // Use the same quantized throttle for wheel friction and drive.
+        self.bullet_vehicle.update(
+            collision_world,
+            TICK_TIME,
+            self.state.handbrake_val,
+            quant_throttle,
+            self.info.config.three_wheels(),
+        );
+
+        if self.state.is_auto_flipping {
+            let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
+            rb.set_ang_vel(limit_length(rb.ang_vel, car_consts::MAX_ANG_SPEED));
+        }
+
+        self.update_contact_state(collision_world);
+    }
+
+    fn activate_for_tick(
+        &mut self,
+        rb: &mut RigidBody,
+        rng: &mut Rng,
+        game_mode: GameMode,
+        mutator_config: &MutatorConfig,
+    ) -> bool {
         if self.state.is_demoed {
             self.state.demo_respawn_timer = (self.state.demo_respawn_timer - TICK_TIME).max(0.0);
 
@@ -59,7 +149,8 @@ impl Car {
             } else {
                 rb.set_activation_state(ActivationState::DisableSimulation);
                 rb.collision_flags |= CollisionFlags::NoContactResponse as u8;
-                return;
+
+                return false;
             }
         }
 
@@ -68,29 +159,20 @@ impl Car {
 
         self.state.controls = self.state.controls.clamp();
 
-        // Controls do not change until the next tick. The drive, sticky,
-        // auto-roll, and wheel-friction consumers use the same quantized
-        // throttle, so quantize it once.
-        let quant_throttle = quantize_axis_input(self.state.controls.throttle);
+        true
+    }
 
-        let forward_speed_uu = rb.get_forward_speed() * BT_TO_UU;
-        let jump_pressed = self.state.controls.jump && !self.state.cache.prev_controls.jump;
-        let num_wheels_in_contact = self.state.num_wheels_in_contact();
-
-        // The wheel contacts only change in `bullet_vehicle.update` below, so
-        // the sticky force and auto-roll share one upwards direction.
-        let mut cached_upwards_dir = None;
-        self.update_wheels(
-            rb,
-            forward_speed_uu,
-            quant_throttle,
-            mutator_config,
-            &mut cached_upwards_dir,
-        );
-
+    fn update_jump_and_flip(
+        &mut self,
+        rb: &mut RigidBody,
+        mutator_config: &MutatorConfig,
+        jump_pressed: bool,
+        forward_speed_uu: f32,
+    ) -> FlipPhase {
         // Capture the tick-start flip phase before landing clears it. The
         // auto-flip press gate uses the phase the tick started with.
         let tick_start_is_flipping = self.state.is_flipping;
+
         if self.state.cache.is_on_ground {
             if self.state.is_flipping {
                 self.state.flip_time = 0.0;
@@ -111,6 +193,7 @@ impl Car {
 
         let prev_is_flipping = self.state.is_flipping;
         let prev_flip_time = self.state.flip_time;
+
         let flip_ended = self.update_double_jump_or_flip(
             rb,
             mutator_config,
@@ -119,14 +202,45 @@ impl Car {
             was_is_jumping,
         );
 
+        FlipPhase {
+            prev_is_flipping,
+            prev_flip_time,
+            ended: flip_ended,
+        }
+    }
+
+    fn apply_pre_tick_forces(
+        &mut self,
+        rb: &mut RigidBody,
+        mutator_config: &MutatorConfig,
+        wheel_forward_speed_uu: f32,
+        quant_throttle: f32,
+        num_wheels_in_contact: usize,
+        flip: FlipPhase,
+    ) {
+        // The wheel contacts only change in `bullet_vehicle.update` below, so
+        // the sticky force and auto-roll share one upwards direction.
+        let mut cached_upwards_dir = None;
+        let mut linear_force = Vec3A::ZERO;
+
+        self.update_wheels(
+            rb,
+            wheel_forward_speed_uu,
+            quant_throttle,
+            mutator_config,
+            &mut cached_upwards_dir,
+            &mut linear_force,
+        );
+
         if !self.state.cache.is_on_ground {
             self.update_air_torque(
                 rb,
                 mutator_config,
                 num_wheels_in_contact,
                 quant_throttle,
-                prev_is_flipping,
-                prev_flip_time,
+                flip.prev_is_flipping,
+                flip.prev_flip_time,
+                &mut linear_force,
             );
         }
 
@@ -134,9 +248,11 @@ impl Car {
         // The car still counts as flipping for auto-roll on its last flip tick.
         // Auto-roll counts last tick's world-contact wheels only.
         let world_wheels = usize::from(self.state.cache.world_wheels_prev);
+
         if quant_throttle != 0.0
+            && !self.config.three_wheels()
             && !self.state.is_flipping
-            && !flip_ended
+            && !flip.ended
             && world_wheels < 4
             && (world_wheels > 0 || self.state.cache.world_contact_normal.is_some())
         {
@@ -145,19 +261,20 @@ impl Car {
 
         self.state.cache.world_contact_normal = None;
 
-        self.update_boost(rb, mutator_config);
+        self.update_boost(rb, mutator_config, &mut linear_force);
 
-        // The target uses the quantized throttle for wheel friction too.
-        // Boost remains its own force (and air boost-to-throttle stays).
-        self.bullet_vehicle.update(
-            collision_world,
-            TICK_TIME,
-            self.state.handbrake_val,
-            quant_throttle,
-            self.info.config.three_wheels(),
-        );
+        // Convert the force sum to a velocity delta once. Separate impulses
+        // change the rounding.
+        let gravity_force = (mutator_config.gravity * UU_TO_BT) * mutator_config.car_mass;
+        let total_force = linear_force + gravity_force;
 
-        self.update_contact_state(collision_world);
+        if total_force != Vec3A::ZERO {
+            rb.add_impulse(
+                Impulse::Linear((total_force * rb.inv_mass) * TICK_TIME),
+                false,
+                true,
+            );
+        }
     }
 
     pub(crate) fn post_tick_update(&mut self, collision_world: &mut DiscreteDynamicsWorld) {

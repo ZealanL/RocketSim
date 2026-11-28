@@ -7,11 +7,12 @@ use super::{
     car_controls::{quantize_axis_input, quantize_axis_inputs},
 };
 use crate::{
-    MutatorConfig,
-    bullet::dynamics::rigid_body::{Impulse, RigidBody},
+    MutatorConfig, UserInfoType,
+    bullet::dynamics::rigid_body::RigidBody,
     consts::{
         TICK_TIME, UU_TO_BT,
         car::{self as car_consts, drive as drive_consts},
+        curves::{STEER_ANGLE_FROM_SPEED_THREEWHEEL, THREE_WHEEL_STEER_DEG},
     },
 };
 
@@ -75,6 +76,7 @@ impl Car {
         quant_throttle: f32,
         mutator_config: &MutatorConfig,
         cached_upwards_dir: &mut Option<Vec3A>,
+        linear_force: &mut Vec3A,
     ) {
         let handbrake_delta = if self.state.controls.handbrake {
             drive_consts::POWERSLIDE_RISE_RATE
@@ -92,6 +94,7 @@ impl Car {
 
         let abs_forward_speed_uu = forward_speed_uu.abs();
         let mut engine_throttle = real_throttle;
+
         if !self.state.controls.handbrake {
             if real_throttle.abs() > drive_consts::THROTTLE_DEADZONE {
                 if abs_forward_speed_uu > drive_consts::STOPPING_FORWARD_VEL
@@ -123,43 +126,76 @@ impl Car {
             ((drive_speed_scale * (engine_throttle * drive_consts::ENGINE_FORCE_UU)) * 0.25)
                 * UU_TO_BT;
         let drive_brake_force = ((real_brake * drive_consts::BRAKE_FORCE_UU) * 0.25) * UU_TO_BT;
+
         for wheel in &mut self.bullet_vehicle.wheels {
             wheel.engine_force = drive_engine_force;
             wheel.brake = drive_brake_force;
         }
 
-        let mut steer_angle = self
-            .config
-            .steer_angle_curve()
-            .get_output(abs_forward_speed_uu);
-        if self.state.handbrake_val != 0.0 {
-            let powerslide_steer = self
-                .config
-                .powerslide_steer_angle_curve()
-                .get_output(abs_forward_speed_uu);
-            steer_angle += (powerslide_steer - steer_angle) * self.state.handbrake_val;
-        }
+        let curve = self.config.steer_angle_curve();
+        let handbrake = self.state.handbrake_val;
 
-        steer_angle *= proc_steer;
+        let steer_angle = if self.config.three_wheels()
+            && handbrake == 0.0
+            && *curve == STEER_ANGLE_FROM_SPEED_THREEWHEEL
+        {
+            // Apply the input in degrees before converting to radians.
+            (THREE_WHEEL_STEER_DEG.get_output(abs_forward_speed_uu) * proc_steer).to_radians()
+        } else {
+            let mut angle = curve.get_output(abs_forward_speed_uu);
+
+            if handbrake != 0.0 {
+                let powerslide_steer = self
+                    .config
+                    .powerslide_steer_angle_curve()
+                    .get_output(abs_forward_speed_uu);
+                angle += (powerslide_steer - angle) * handbrake;
+            }
+
+            angle * proc_steer
+        };
+
         self.bullet_vehicle.wheels[0].steer_angle = steer_angle;
         self.bullet_vehicle.wheels[1].steer_angle = steer_angle;
 
         // fresh raycast contact must not produce sticky force within its own tick
-        if self.sticky_gate_prev {
+        // Imported state can report world wheel contacts before the first raycast.
+        let imported_world_contact = !self.sticky_gate_prev
+            && self.state.cache.is_on_ground
+            && self
+                .state
+                .cache
+                .wheels_with_contact
+                .iter()
+                .any(|hit| hit.is_some_and(|h| h.user_info == UserInfoType::None));
+
+        if self.sticky_gate_prev || imported_world_contact {
             // The wheel contacts are unchanged between the sticky force and
             // auto-roll in one tick, so share one cached upwards direction.
             let upwards_dir = match *cached_upwards_dir {
                 Some(dir) => dir,
                 None => {
-                    let dir = self.bullet_vehicle.get_upwards_dir_from_wheel_contacts(rb);
+                    let dir = if self.bullet_vehicle.num_world_contacts() > 0 {
+                        self.bullet_vehicle.get_upwards_dir_from_wheel_contacts(rb)
+                    } else if imported_world_contact {
+                        let mut sum = Vec3A::ZERO;
+                        for hit in self.state.cache.wheels_with_contact.iter().flatten() {
+                            sum += hit.hit_normal;
+                        }
+                        sum.try_normalize().unwrap_or_else(|| rb.get_up_vector())
+                    } else {
+                        rb.get_up_vector()
+                    };
+
                     *cached_upwards_dir = Some(dir);
+
                     dir
                 }
             };
 
-            // Sticky keeps the quantized throttle gate. The target folds
-            // the full-stick amount into one expression: three-wheel cars
-            // use 1.5 * (1 - |up.z|), four-wheel cars use 1.5 - |up.z|.
+            // Sticky keeps the quantized throttle gate. The full-stick scale
+            // uses one expression: three-wheel cars use 1.5 * (1 - |up.z|),
+            // four-wheel cars use 1.5 - |up.z|.
             let full_stick = proc_throttle != 0.0
                 || abs_forward_speed_uu > car_consts::drive::STOPPING_FORWARD_VEL;
             let sticky_base = if self.config.three_wheels() { 0.0 } else { 0.5 };
@@ -172,17 +208,10 @@ impl Car {
             let sticky_force_scale =
                 upwards_dir.z.abs() * (sticky_base - sticky_target) + sticky_target;
 
-            rb.add_impulse(
-                Impulse::Linear(
-                    upwards_dir
-                        * sticky_force_scale
-                        * -mutator_config.gravity.z.abs()
-                        * TICK_TIME
-                        * UU_TO_BT,
-                ),
-                false,
-                true,
-            );
+            let gravity_z = mutator_config.gravity.z;
+            let sticky_accel = -gravity_z.abs() * sticky_force_scale;
+
+            *linear_force += ((upwards_dir * sticky_accel) * UU_TO_BT) * mutator_config.car_mass;
         }
     }
 }

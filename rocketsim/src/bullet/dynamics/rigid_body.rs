@@ -615,14 +615,6 @@ impl RigidBody {
         self.get_world_trans().matrix3.z_axis
     }
 
-    pub const fn get_forward_vector(&self) -> Vec3A {
-        self.get_world_trans().matrix3.x_axis
-    }
-
-    pub fn get_forward_speed(&self) -> f32 {
-        self.lin_vel.dot(self.get_forward_vector())
-    }
-
     pub const fn get_world_pos(&self) -> Vec3A {
         self.get_world_trans().translation
     }

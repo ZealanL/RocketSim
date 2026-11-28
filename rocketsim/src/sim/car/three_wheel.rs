@@ -12,8 +12,10 @@
 //! [`CarBodyConfig::three_wheels`](super::CarBodyConfig::three_wheels) so the
 //! normal car update does no extra work.
 
-use glam::{Quat, Vec3A};
+use glam::{Mat3A, Quat, Vec3A};
 
+#[cfg(feature = "native-math")]
+use crate::shared::ucrt_math::sinf;
 use crate::{
     bullet::dynamics::rigid_body::RigidBody,
     consts::{BT_TO_UU, TICK_TIME, car::three_wheel as tuning},
@@ -24,7 +26,7 @@ use crate::{
 #[cfg(feature = "native-math")]
 #[inline]
 fn seed_sin(x: f32) -> f32 {
-    crate::shared::ucrt_math::sinf(x)
+    sinf(x)
 }
 
 /// Sine for the seed. The default build uses platform math.
@@ -69,16 +71,18 @@ fn seeded_torque(pos_bt: Vec3A, rot: Quat, [pitch, yaw, roll]: [(f32, f32); 3]) 
 ///
 /// The caller must call this only for a three-wheel body. Run it on a ground
 /// jump start and on a double jump that is not a directional flip.
-pub(super) fn apply_jump_torque(rb: &mut RigidBody) {
+///
+/// The world inverse inertia rows use the pre-quantization tick-start basis
+/// and the local inverse inertia, like the auto-flip torque path. The torque
+/// keeps the inertia round trip.
+pub(super) fn apply_jump_torque(rb: &mut RigidBody, tick_start_basis: Mat3A) {
     let Some(torque) = seeded_torque(rb.get_world_pos(), rb.get_world_rot(), tuning::JUMP_TORQUE)
     else {
         return;
     };
 
-    // Apply the torque as an impulse through the inertia tensor.
-    let inv_inertia = rb.inv_inertia_tensor_world;
-    let torque_impulse = inv_inertia.inverse() * torque;
-    rb.ang_vel += inv_inertia * torque_impulse;
+    let delta = super::inertia::torque_delta(tick_start_basis, rb.inv_inertia_local, torque);
+    rb.ang_vel += delta;
 }
 
 /// Apply the airborne boost angular acceleration for one tick.
