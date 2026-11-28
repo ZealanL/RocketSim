@@ -19,18 +19,16 @@ use crate::{
         },
         dynamics::{
             discrete_dynamics_world::DiscreteDynamicsWorld,
-            rigid_body::{
-                ActivationState, CollisionFlags, Impulse, RigidBody, RigidBodyConstructionInfo,
-            },
+            rigid_body::{CollisionFlags, Impulse, RigidBody, RigidBodyConstructionInfo},
             vehicle::{NUM_WHEELS, VehicleRL, WheelInfo},
         },
     },
     consts::{
-        BT_TO_UU, TICK_TIME, UU_TO_BT, bullet_vehicle as vehicle_consts, car as car_consts,
+        TICK_TIME, UU_TO_BT, bullet_vehicle as vehicle_consts, car as car_consts,
         uu_to_bt_round_trip_vec,
     },
     shared::{round_ties_even, round_ties_even_vec3a},
-    sim::{RaycastHitInfo, UserInfoType, car::car_info::CarInfo, ue3},
+    sim::{UserInfoType, car::car_info::CarInfo, ue3},
 };
 
 /// A car in the arena (physics body + cached state).
@@ -215,52 +213,6 @@ impl Car {
         &self.state
     }
 
-    /// Refresh the prior-tick world wheel-contact gate from the current body.
-    pub(crate) fn refresh_sticky_gate(&mut self, bullet_world: &DiscreteDynamicsWorld) {
-        self.sticky_gate_prev = self.bullet_vehicle.refresh_wheel_contacts(
-            bullet_world,
-            &bullet_world.bodies()[self.rigid_body_idx],
-            TICK_TIME,
-        );
-        self.state.cache.world_wheels_prev = self.bullet_vehicle.num_world_contacts() as u8;
-    }
-
-    pub(crate) fn refresh_contacts(&mut self, world: &DiscreteDynamicsWorld) {
-        if self.state.is_demoed {
-            self.reset_transient_contacts();
-            return;
-        }
-
-        // The fused contact refresh sets the sticky gate and the previous
-        // world-wheel count from these records.
-        let _ = self.bullet_vehicle.refresh_wheel_contacts(
-            world,
-            &world.bodies()[self.rigid_body_idx],
-            TICK_TIME,
-        );
-        self.update_contact_state(world);
-        self.state.cache.world_contact_normal = None;
-    }
-
-    pub(crate) fn refresh_contact_state(&mut self, world: &DiscreteDynamicsWorld) {
-        self.state.cache.wheels_with_contact = if self.state.is_demoed {
-            [None; 4]
-        } else {
-            self.bullet_vehicle
-                .query_wheel_contacts(world, &world.bodies()[self.rigid_body_idx])
-        };
-        self.state.cache.is_on_ground = self.state.num_wheels_in_contact() >= 3;
-    }
-
-    pub(crate) fn reset_transient_contacts(&mut self) {
-        self.bullet_vehicle.reset_transient_contacts();
-        self.sticky_gate_prev = false;
-        self.state.cache.world_wheels_prev = 0;
-        self.state.cache.is_on_ground = false;
-        self.state.cache.wheels_with_contact = [None; 4];
-        self.state.cache.world_contact_normal = None;
-    }
-
     /// Hitbox/suspension preset (same as `info.config`).
     #[must_use]
     pub const fn get_config(&self) -> &CarBodyConfig {
@@ -297,7 +249,7 @@ impl Car {
 
     /////////////////////////////
 
-    fn update_air_torque(
+    pub(super) fn update_air_torque(
         &mut self,
         rb: &mut RigidBody,
         mutator_config: &MutatorConfig,
@@ -423,7 +375,7 @@ impl Car {
         }
     }
 
-    fn update_jump(
+    pub(super) fn update_jump(
         &mut self,
         rb: &mut RigidBody,
         mutator_config: &MutatorConfig,
@@ -491,7 +443,7 @@ impl Car {
         }
     }
 
-    fn update_double_jump_or_flip(
+    pub(super) fn update_double_jump_or_flip(
         &mut self,
         rb: &mut RigidBody,
         mutator_config: &MutatorConfig,
@@ -642,7 +594,7 @@ impl Car {
         false
     }
 
-    fn update_auto_roll(
+    pub(super) fn update_auto_roll(
         &self,
         rb: &mut RigidBody,
         num_wheels_in_contact: usize,
@@ -713,7 +665,7 @@ impl Car {
         rb.add_impulse(Impulse::Linear((force * inv_mass) * TICK_TIME), false, true);
     }
 
-    fn update_boost(&mut self, rb: &mut RigidBody, mutator_config: &MutatorConfig) {
+    pub(super) fn update_boost(&mut self, rb: &mut RigidBody, mutator_config: &MutatorConfig) {
         // The target steps boost as a `0..1` amount and then writes
         // `amount * 100`. Keep the same amount scale so the public `boost`
         // bits match. Do not reorder the float operations.
@@ -780,275 +732,5 @@ impl Car {
                 self.state.boost = mutator_config.car_max_boost_amount;
             }
         }
-    }
-
-    /// Apply ongoing-flip vertical damping before wheel updates.
-    /// Keep flip timers unchanged until the per-car update.
-    pub(crate) fn apply_flip_zdamp_prepass(&mut self, collision_world: &mut DiscreteDynamicsWorld) {
-        if self.state.is_demoed || self.state.cache.is_on_ground || !self.state.is_flipping {
-            return;
-        }
-
-        if !(car_consts::flip::Z_DAMP_START..=car_consts::flip::TORQUE_TIME)
-            .contains(&self.state.flip_time)
-        {
-            return;
-        }
-
-        let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
-        if rb.lin_vel.z < 0.0 || self.state.flip_time < car_consts::flip::Z_DAMP_END {
-            rb.lin_vel.z *= 1.0 - car_consts::flip::Z_DAMP_120;
-        }
-    }
-
-    pub(crate) fn pre_tick_update(
-        &mut self,
-        collision_world: &mut DiscreteDynamicsWorld,
-        rng: &mut Rng,
-        game_mode: GameMode,
-        mutator_config: &MutatorConfig,
-    ) {
-        debug_assert!(
-            self.bullet_vehicle.get_num_wheels() == 4 || self.bullet_vehicle.get_num_wheels() == 3
-        );
-
-        // One body lookup per tick: wheel impulses only change velocities,
-        // never the body slot, so `rb` stays valid for the whole pre-tick.
-        let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
-
-        if self.state.is_demoed {
-            self.state.demo_respawn_timer = (self.state.demo_respawn_timer - TICK_TIME).max(0.0);
-
-            if self.state.demo_respawn_timer == 0.0 {
-                // The new body gets this tick's input and a clear input history.
-                let controls = self.state.controls;
-                self.respawn(rb, rng, game_mode, mutator_config.car_spawn_boost_amount);
-                self.state.controls = controls;
-            } else {
-                rb.set_activation_state(ActivationState::DisableSimulation);
-                rb.collision_flags |= CollisionFlags::NoContactResponse as u8;
-                return;
-            }
-        }
-
-        rb.force_activate();
-        rb.collision_flags &= !(CollisionFlags::NoContactResponse as u8);
-
-        self.state.controls = self.state.controls.clamp();
-
-        // Controls do not change until the next tick. The drive, sticky,
-        // auto-roll, and wheel-friction consumers use the same quantized
-        // throttle, so quantize it once.
-        let quant_throttle = quantize_axis_input(self.state.controls.throttle);
-
-        let forward_speed_uu = rb.get_forward_speed() * BT_TO_UU;
-        let jump_pressed = self.state.controls.jump && !self.state.cache.prev_controls.jump;
-        let num_wheels_in_contact = self.state.num_wheels_in_contact();
-
-        // The wheel contacts only change in `bullet_vehicle.update` below, so
-        // the sticky force and auto-roll share one upwards direction.
-        let mut cached_upwards_dir = None;
-        self.update_wheels(
-            rb,
-            forward_speed_uu,
-            quant_throttle,
-            mutator_config,
-            &mut cached_upwards_dir,
-        );
-
-        // Capture the tick-start flip phase before landing clears it. The
-        // auto-flip press gate uses the phase the tick started with.
-        let tick_start_is_flipping = self.state.is_flipping;
-        if self.state.cache.is_on_ground {
-            if self.state.is_flipping {
-                self.state.flip_time = 0.0;
-            }
-
-            self.state.is_flipping = false;
-        }
-
-        // A press that starts or continues auto-flip recovery belongs to it.
-        // The press must not also start a jump or a double jump.
-        let (auto_flip_starts, auto_flip_takes_press) =
-            self.resolve_auto_flip_press(rb, jump_pressed, tick_start_is_flipping);
-        let jump_press = jump_pressed && !auto_flip_takes_press;
-
-        let was_is_jumping = self.state.is_jumping;
-        self.update_jump(rb, mutator_config, jump_press);
-        self.update_auto_flip(rb, mutator_config, auto_flip_starts);
-
-        let prev_is_flipping = self.state.is_flipping;
-        let prev_flip_time = self.state.flip_time;
-        let flip_ended = self.update_double_jump_or_flip(
-            rb,
-            mutator_config,
-            jump_press,
-            forward_speed_uu,
-            was_is_jumping,
-        );
-
-        if !self.state.cache.is_on_ground {
-            self.update_air_torque(
-                rb,
-                mutator_config,
-                num_wheels_in_contact,
-                quant_throttle,
-                prev_is_flipping,
-                prev_flip_time,
-            );
-        }
-
-        // Skip auto-roll on the tick a flip ends.
-        // The car still counts as flipping for auto-roll on its last flip tick.
-        // Auto-roll counts last tick's world-contact wheels only.
-        let world_wheels = usize::from(self.state.cache.world_wheels_prev);
-        if quant_throttle != 0.0
-            && !self.state.is_flipping
-            && !flip_ended
-            && world_wheels < 4
-            && (world_wheels > 0 || self.state.cache.world_contact_normal.is_some())
-        {
-            self.update_auto_roll(rb, world_wheels, &mut cached_upwards_dir);
-        }
-
-        self.state.cache.world_contact_normal = None;
-
-        self.update_boost(rb, mutator_config);
-
-        // The target uses the quantized throttle for wheel friction too.
-        // Boost remains its own force (and air boost-to-throttle stays).
-        self.bullet_vehicle.update(
-            collision_world,
-            TICK_TIME,
-            self.state.handbrake_val,
-            quant_throttle,
-            self.info.config.three_wheels(),
-        );
-
-        self.update_contact_state(collision_world);
-    }
-
-    /// Refresh per-wheel contact reports and the world-contact gates.
-    ///
-    /// One wheel pass fills `wheels_with_contact`, `is_on_ground`,
-    /// `sticky_gate_prev`, and `world_wheels_prev`.
-    fn update_contact_state(&mut self, world: &DiscreteDynamicsWorld) {
-        let mut num_wheels_in_contact = 0u8;
-        let mut any_world_contact = false;
-        let mut world_contact_count = 0u8;
-        for (wheel, contact) in self
-            .bullet_vehicle
-            .wheels
-            .iter()
-            .zip(&mut self.state.cache.wheels_with_contact)
-        {
-            let hit = wheel.raycast_info.as_ref().map(|info| {
-                if info.is_in_contact_with_world {
-                    any_world_contact = true;
-                    world_contact_count += 1;
-                }
-
-                // Wheel traces run in Bullet units; report uu like `cast_rays`.
-                // Fraction is unitless, so BT lengths divide out.
-                let trace_len = (wheel.hard_point - info.contact_point).length();
-                RaycastHitInfo {
-                    hit_point: info.contact_point * BT_TO_UU,
-                    hit_normal: info.contact_normal,
-                    hit_fraction: trace_len / wheel.real_ray_length,
-                    user_info: world.bodies()[info.ground_body_idx].user_idx,
-                }
-            });
-            *contact = hit;
-            num_wheels_in_contact += u8::from(hit.is_some());
-        }
-        self.state.cache.is_on_ground = num_wheels_in_contact >= 3;
-        self.sticky_gate_prev = any_world_contact;
-        self.state.cache.world_wheels_prev = world_contact_count;
-    }
-
-    pub(crate) fn post_tick_update(&mut self, collision_world: &mut DiscreteDynamicsWorld) {
-        const START_SPEED_SQ: f32 =
-            car_consts::supersonic::START_SPEED * car_consts::supersonic::START_SPEED;
-        const MAINTAIN_MIN_SPEED_SQ: f32 =
-            car_consts::supersonic::MAINTAIN_MIN_SPEED * car_consts::supersonic::MAINTAIN_MIN_SPEED;
-
-        let rb = &collision_world.bodies()[self.rigid_body_idx];
-        if self.state.is_demoed {
-            return;
-        }
-
-        self.state.phys.rot_mat = rb.get_world_trans().matrix3;
-
-        let speed_squared = (rb.lin_vel * BT_TO_UU).length_squared();
-        if self.state.is_supersonic {
-            if speed_squared >= START_SPEED_SQ {
-                // Back above start speed: reset the maintain timer.
-                self.state.supersonic_grace_timer = 0.0;
-            } else if speed_squared < MAINTAIN_MIN_SPEED_SQ {
-                // Dropped below the minimum maintain speed: lose supersonic immediately.
-                self.state.is_supersonic = false;
-                self.state.supersonic_grace_timer = 0.0;
-            } else {
-                // Between maintain min and start speed: keep supersonic for the grace period.
-                self.state.supersonic_grace_timer += TICK_TIME;
-                if self.state.supersonic_grace_timer >= car_consts::supersonic::MAINTAIN_MAX_TIME {
-                    self.state.is_supersonic = false;
-                    self.state.supersonic_grace_timer = 0.0;
-                }
-            }
-        } else if speed_squared >= START_SPEED_SQ {
-            self.state.is_supersonic = true;
-            self.state.supersonic_grace_timer = 0.0;
-        } else {
-            self.state.supersonic_grace_timer = 0.0;
-        }
-
-        // Re-arm the jump when the car lands after an airborne tick.
-        if self.state.has_jumped
-            && !self.state.is_jumping
-            && self.state.cache.is_on_ground
-            && self.state.air_time > 0.0
-        {
-            let mut num_contacts = 0;
-            let all_contacts_extending = self
-                .bullet_vehicle
-                .wheels
-                .iter()
-                .filter_map(|wheel| wheel.raycast_info.as_ref())
-                .all(|info| {
-                    num_contacts += 1;
-                    info.suspension_relative_vel > 1.0
-                });
-            let leaving_ground = num_contacts != 0 && all_contacts_extending;
-            if !leaving_ground {
-                self.state.has_jumped = false;
-            }
-        } else if self.state.has_jumped
-            && !self.state.is_jumping
-            && self.state.cache.is_on_ground
-            && self.state.jump_ticks > car_consts::jump::SETTLED_REARM_TICKS
-        {
-            self.state.has_jumped = false;
-        }
-
-        self.state.bump_cooldown_timer = (self.state.bump_cooldown_timer - TICK_TIME).max(0.0);
-        self.state.cache.prev_controls = self.state.controls;
-    }
-
-    pub(crate) fn finish_physics_tick(&mut self, rb: &mut RigidBody) {
-        debug_assert_eq!(rb.world_array_idx, self.rigid_body_idx);
-
-        if self.state.is_demoed {
-            return;
-        }
-
-        if self.vel_impulse_cache != Vec3A::ZERO {
-            rb.lin_vel += self.vel_impulse_cache;
-            self.vel_impulse_cache = Vec3A::ZERO;
-        }
-
-        self.state.phys.pos = rb.get_world_trans().translation * BT_TO_UU;
-        self.state.phys.vel = rb.lin_vel * BT_TO_UU;
-        self.state.phys.ang_vel = rb.ang_vel;
     }
 }

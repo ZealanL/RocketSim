@@ -4,7 +4,9 @@ mod car_body_config;
 mod car_controls;
 mod car_info;
 mod car_state;
+mod contacts;
 mod three_wheel;
+mod tick;
 mod wheels;
 
 pub use base::*;
