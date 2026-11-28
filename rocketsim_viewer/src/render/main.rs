@@ -5,6 +5,8 @@
 //! 0/1/2; uniforms are cached at init. Model matrices are plain
 //! translation x rotation (the view carries the global x-flip).
 
+use std::collections::HashMap;
+
 use glam::{Mat3, Mat4, Vec3};
 use glow::HasContext;
 use rocketsim::{CarBodyConfig, CarBodyPreset, Team};
@@ -50,6 +52,9 @@ void main() {
 
 /// Bytes per instance matrix (mat4 of f32).
 pub const CAR_INSTANCE_BYTES: usize = 64;
+
+/// Slot key for the single-group upload path.
+const DEFAULT_CAR_SLOT: &str = "";
 
 /// One instanced car draw: every car sharing a body mesh AND a team
 /// texture. Groups are built by [`group_car_draws`].
@@ -255,46 +260,27 @@ impl ModelGl {
     }
 }
 
-/// Owned instanced car model: static mesh VAO + streaming per-frame
-/// instance buffer (per-instance `mat4` on locations 3-6, divisor 1 —
-/// the pads pattern). One [`InstancedModelGl`] per body mesh; each frame
-/// the viewer uploads one [`CarDrawGroup`] per (body, team) and draws it
-/// once instead of once per car.
-pub struct InstancedModelGl {
+/// One instance buffer and VAO for a car draw group. The mesh buffers
+/// belong to the owning [`InstancedModelGl`]; slots only add their own
+/// instance stream, so a body used by both teams does not duplicate mesh
+/// data or overwrite the other team's matrices.
+struct CarInstanceSlotGl {
     vao: glow::VertexArray,
-    mesh_vbos: [glow::Buffer; 3],
-    ibo: glow::Buffer,
     inst_vbo: glow::Buffer,
-    n_indices: i32,
     n_instances: i32,
 }
 
-impl InstancedModelGl {
-    /// Uploads an OBJ mesh (`STATIC_DRAW`); the instance buffer starts as
-    /// one placeholder matrix and is reallocated by [`upload`](Self::upload)
-    /// to fit each frame's group (groups are tiny — no cap needed).
-    pub fn new(gl: &glow::Context, mesh: &ObjMesh) -> Self {
-        assert_eq!(mesh.indices.len() % 3, 0);
-        let (vao, mesh_vbos, ibo, inst_vbo) = unsafe {
+impl CarInstanceSlotGl {
+    fn new(gl: &glow::Context, mesh_vbos: &[glow::Buffer; 3], ibo: glow::Buffer) -> Self {
+        let (vao, inst_vbo) = unsafe {
             let vao = gl.create_vertex_array().expect("GL create car VAO");
             gl.bind_vertex_array(Some(vao));
-            let mesh_vbos = [
-                gl.create_buffer().expect("GL create car VBO"),
-                gl.create_buffer().expect("GL create car VBO"),
-                gl.create_buffer().expect("GL create car VBO"),
-            ];
-            let uploads: [&[u8]; 3] = [
-                bytes_of(&mesh.verts),
-                bytes_of(&mesh.normals),
-                bytes_of(&mesh.uvs),
-            ];
-            for (buf, bytes, loc, size) in [
-                (mesh_vbos[0], uploads[0], 0, 3),
-                (mesh_vbos[1], uploads[1], 1, 3),
-                (mesh_vbos[2], uploads[2], 2, 2),
+            for (loc, buf, size) in [
+                (0, mesh_vbos[0], 3),
+                (1, mesh_vbos[1], 3),
+                (2, mesh_vbos[2], 2),
             ] {
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buf));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
                 gl.vertex_attrib_pointer_f32(loc, size, glow::FLOAT, false, 0, 0);
                 gl.enable_vertex_attrib_array(loc);
             }
@@ -319,33 +305,19 @@ impl InstancedModelGl {
                 gl.vertex_attrib_divisor(loc, 1);
             }
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
-            let ibo = gl.create_buffer().expect("GL create car IBO");
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
-            gl.buffer_data_u8_slice(
-                glow::ELEMENT_ARRAY_BUFFER,
-                bytes_of(&mesh.indices),
-                glow::STATIC_DRAW,
-            );
             gl.bind_vertex_array(None);
-            (vao, mesh_vbos, ibo, inst_vbo)
+            (vao, inst_vbo)
         };
         Self {
             vao,
-            mesh_vbos,
-            ibo,
             inst_vbo,
-            n_indices: mesh.indices.len() as i32,
             n_instances: 0,
         }
     }
 
-    /// Streams this frame's group matrices. Empty groups skip the upload
-    /// (the draw then skips too — a hidden/culled group costs zero GL calls).
-    pub fn upload(&mut self, gl: &glow::Context, matrices: &[Mat4]) {
+    fn upload(&mut self, gl: &glow::Context, matrices: &[Mat4]) {
         self.n_instances = matrices.len() as i32;
-        if matrices.is_empty() {
-            return;
-        }
         unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.inst_vbo));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes_of(matrices), glow::DYNAMIC_DRAW);
@@ -353,20 +325,112 @@ impl InstancedModelGl {
         }
     }
 
-    /// Instances staged by the last [`upload`](Self::upload).
+    fn destroy(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_buffer(self.inst_vbo);
+            gl.delete_vertex_array(self.vao);
+        }
+    }
+}
+
+/// Owned instanced car model: one static mesh buffer set and one streaming
+/// instance buffer per draw slot (per-instance `mat4` on locations 3-6,
+/// divisor 1 — the pads pattern). One [`InstancedModelGl`] per body mesh;
+/// each frame the viewer uploads one [`CarDrawGroup`] per (body, team) into
+/// that group's slot and draws it once instead of once per car.
+pub struct InstancedModelGl {
+    mesh_vbos: [glow::Buffer; 3],
+    ibo: glow::Buffer,
+    n_indices: i32,
+    slots: HashMap<&'static str, CarInstanceSlotGl>,
+}
+
+impl InstancedModelGl {
+    /// Uploads an OBJ mesh (`STATIC_DRAW`) once. Instance slots are created
+    /// on demand and share this mesh data.
+    pub fn new(gl: &glow::Context, mesh: &ObjMesh) -> Self {
+        assert_eq!(mesh.indices.len() % 3, 0);
+        let (mesh_vbos, ibo) = unsafe {
+            let mesh_vbos = [
+                gl.create_buffer().expect("GL create car VBO"),
+                gl.create_buffer().expect("GL create car VBO"),
+                gl.create_buffer().expect("GL create car VBO"),
+            ];
+            let uploads: [&[u8]; 3] = [
+                bytes_of(&mesh.verts),
+                bytes_of(&mesh.normals),
+                bytes_of(&mesh.uvs),
+            ];
+            for (buf, bytes) in mesh_vbos.iter().zip(uploads.iter()) {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(*buf));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
+            }
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            // The element binding belongs to a VAO. Use a copy target to
+            // initialize the buffer without changing a VAO.
+            let ibo = gl.create_buffer().expect("GL create car IBO");
+            gl.bind_buffer(glow::COPY_WRITE_BUFFER, Some(ibo));
+            gl.buffer_data_u8_slice(
+                glow::COPY_WRITE_BUFFER,
+                bytes_of(&mesh.indices),
+                glow::STATIC_DRAW,
+            );
+            gl.bind_buffer(glow::COPY_WRITE_BUFFER, None);
+            (mesh_vbos, ibo)
+        };
+        Self {
+            mesh_vbos,
+            ibo,
+            n_indices: mesh.indices.len() as i32,
+            slots: HashMap::new(),
+        }
+    }
+
+    /// Uploads one group's matrices into its own instance slot. Empty groups
+    /// skip the upload (the draw then skips too).
+    pub fn upload_group(&mut self, gl: &glow::Context, texture: &'static str, matrices: &[Mat4]) {
+        if matrices.is_empty() {
+            if let Some(slot) = self.slots.get_mut(texture) {
+                slot.n_instances = 0;
+            }
+            return;
+        }
+        let (mesh_vbos, ibo) = (self.mesh_vbos, self.ibo);
+        self.slots
+            .entry(texture)
+            .or_insert_with(|| CarInstanceSlotGl::new(gl, &mesh_vbos, ibo))
+            .upload(gl, matrices);
+    }
+
+    /// Uploads a single group without a texture key. This legacy path uses
+    /// one overwrite-only slot; use [`upload_group`](Self::upload_group) for
+    /// a body that can appear with more than one team texture.
+    pub fn upload(&mut self, gl: &glow::Context, matrices: &[Mat4]) {
+        self.upload_group(gl, DEFAULT_CAR_SLOT, matrices);
+    }
+
+    /// Instances staged by the legacy [`upload`](Self::upload) slot.
     pub fn instance_count(&self) -> usize {
-        self.n_instances.max(0) as usize
+        self.instance_count_for(DEFAULT_CAR_SLOT)
+    }
+
+    /// Instances staged for `texture`.
+    pub fn instance_count_for(&self, texture: &str) -> usize {
+        self.slots
+            .get(texture)
+            .map_or(0, |slot| slot.n_instances.max(0) as usize)
     }
 
     /// Deletes every GL object. Call on the GL thread before dropping.
     pub fn destroy(&self, gl: &glow::Context) {
         unsafe {
+            for slot in self.slots.values() {
+                slot.destroy(gl);
+            }
             for b in self.mesh_vbos {
                 gl.delete_buffer(b);
             }
-            gl.delete_buffer(self.inst_vbo);
             gl.delete_buffer(self.ibo);
-            gl.delete_vertex_array(self.vao);
         }
     }
 }
@@ -408,25 +472,41 @@ impl MainInstProgram {
         }
     }
 
-    /// Draws one uploaded group with its team texture. Leaves the program
-    /// bound (groups share it); caller unbinds when done. Groups with no
-    /// instances draw nothing (no GL calls).
-    pub fn draw_group(&self, gl: &glow::Context, model: &InstancedModelGl, texture: &TextureGl) {
-        if model.n_instances <= 0 {
+    /// Draws one uploaded group from its named instance slot. Leaves the
+    /// program bound (groups share it); caller unbinds when done. Missing or
+    /// empty slots draw nothing (no GL calls).
+    pub fn draw_group_for(
+        &self,
+        gl: &glow::Context,
+        model: &InstancedModelGl,
+        slot: &str,
+        texture: &TextureGl,
+    ) {
+        let Some(slot) = model.slots.get(slot) else {
+            return;
+        };
+        if slot.n_instances <= 0 {
             return;
         }
         unsafe {
             texture.bind(gl);
-            gl.bind_vertex_array(Some(model.vao));
+            gl.bind_vertex_array(Some(slot.vao));
             gl.draw_elements_instanced(
                 glow::TRIANGLES,
                 model.n_indices,
                 glow::UNSIGNED_INT,
                 0,
-                model.n_instances,
+                slot.n_instances,
             );
             gl.bind_vertex_array(None);
         }
+    }
+
+    /// Draws the legacy single-group slot with `texture`. Use
+    /// [`draw_group_for`](Self::draw_group_for) when a model has more than
+    /// one uploaded group.
+    pub fn draw_group(&self, gl: &glow::Context, model: &InstancedModelGl, texture: &TextureGl) {
+        self.draw_group_for(gl, model, DEFAULT_CAR_SLOT, texture);
     }
 
     /// Unbinds the program. Call after a draw batch.

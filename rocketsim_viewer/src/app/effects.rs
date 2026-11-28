@@ -1,3 +1,5 @@
+use std::sync::{Arc, Weak};
+
 use glam::Vec3A;
 use rocketsim_vis::proto::VisFrame;
 
@@ -16,11 +18,16 @@ pub(super) struct EffectState {
     last_ball_pos: Option<Vec3A>,
     last_car_positions: Vec<Vec3A>,
     last_fx_segments: Vec<Segment>,
+    frame: Weak<VisFrame>,
+    layers: EffectLayers,
+    segments: Arc<Vec<Segment>>,
 }
 
-pub(super) struct EffectUpdate {
-    pub(super) segments: Vec<Segment>,
-    pub(super) rewound: bool,
+#[derive(Default, PartialEq, Eq)]
+struct EffectLayers {
+    trail: bool,
+    ground: bool,
+    boost: bool,
 }
 
 impl Default for EffectState {
@@ -33,6 +40,9 @@ impl Default for EffectState {
             last_ball_pos: None,
             last_car_positions: Vec::new(),
             last_fx_segments: Vec::new(),
+            frame: Weak::new(),
+            layers: EffectLayers::default(),
+            segments: Arc::default(),
         }
     }
 }
@@ -42,7 +52,27 @@ impl EffectState {
         *self = Self::default();
     }
 
-    pub(super) fn update(&mut self, frame: &VisFrame, settings: &ViewerSettings) -> EffectUpdate {
+    pub(super) fn update(
+        &mut self,
+        frame: &Arc<VisFrame>,
+        settings: &ViewerSettings,
+    ) -> (Arc<Vec<Segment>>, bool) {
+        let layers = EffectLayers {
+            trail: settings.show_trail,
+            ground: settings.show_ground_line,
+            boost: settings.show_boost,
+        };
+        let new_frame = self.frame.as_ptr() != Arc::as_ptr(frame);
+        let rewound = new_frame && self.advance(frame);
+        if new_frame || self.layers != layers {
+            self.frame = Arc::downgrade(frame);
+            self.segments = Arc::new(self.build_segments(frame, &layers));
+            self.layers = layers;
+        }
+        (self.segments.clone(), rewound)
+    }
+
+    fn advance(&mut self, frame: &VisFrame) -> bool {
         let state = &frame.state;
         let tick_now = state.tick_count;
         let advance = session::tick_advance(self.last_tick, tick_now);
@@ -65,21 +95,9 @@ impl EffectState {
             self.ball_ribbon
                 .update(true, ball_pos, Vec3A::ZERO, frame.dt);
         }
-        let mut segments = if settings.show_trail {
-            self.ball_ribbon.segments(ball_pos)
-        } else {
-            Vec::new()
-        };
-        let floor_z = rocketsim::consts::arena::get_aabb(state.game_mode()).min.z;
-        if settings.show_ground_line {
-            segments.push(ground_line(ball_pos, floor_z));
+        for _ in 0..advance.steps {
+            self.last_fx_segments = self.car_fx.update(state, frame.dt);
         }
-        if advance.steps > 0 {
-            for _ in 0..advance.steps {
-                self.last_fx_segments = self.car_fx.update(state, frame.dt);
-            }
-        }
-        segments.extend(self.last_fx_segments.iter().cloned());
         for (index, (_, car)) in state.cars.iter().enumerate() {
             while self.boost_ribbons.len() <= index {
                 self.boost_ribbons
@@ -99,14 +117,73 @@ impl EffectState {
             for _ in 0..advance.steps {
                 self.boost_ribbons[index].update(car.is_boosting, emit_pos, emit_vel, frame.dt);
             }
-            if settings.show_boost {
-                segments.extend(self.boost_ribbons[index].segments(emit_pos));
+        }
+        self.last_car_positions.clear();
+        self.last_car_positions
+            .extend(state.cars.iter().map(|(_, car)| car.phys.pos));
+        advance.reset
+    }
+
+    fn build_segments(&self, frame: &VisFrame, layers: &EffectLayers) -> Vec<Segment> {
+        let state = &frame.state;
+        let ball_pos = state.ball.phys.pos;
+        let mut segments = if layers.trail {
+            self.ball_ribbon.segments(ball_pos)
+        } else {
+            Vec::new()
+        };
+        if layers.ground {
+            let floor_z = rocketsim::consts::arena::get_aabb(state.game_mode()).min.z;
+            segments.push(ground_line(ball_pos, floor_z));
+        }
+        segments.extend_from_slice(&self.last_fx_segments);
+        if layers.boost {
+            for (ribbon, (_, car)) in self.boost_ribbons.iter().zip(&state.cars) {
+                let emit_pos = car.phys.pos - car.phys.get_forward_dir() * 60.0;
+                segments.extend(ribbon.segments(emit_pos));
             }
         }
-        self.last_car_positions = state.cars.iter().map(|(_, car)| car.phys.pos).collect();
-        EffectUpdate {
-            segments,
-            rewound: advance.reset,
-        }
+        segments
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rocketsim::{ArenaState, GameMode};
+
+    use super::*;
+
+    #[test]
+    fn paused_effects_reuse_geometry_until_the_frame_or_layers_change() {
+        let frame = |tick, x| {
+            let mut state = ArenaState::new_empty(GameMode::Soccar);
+            state.tick_count = tick;
+            state.ball.phys.pos = Vec3A::new(x, 0.0, 300.0);
+            Arc::new(VisFrame {
+                state,
+                dt: 1.0 / 120.0,
+                debug_tick: tick,
+                scene: None,
+            })
+        };
+        let mut effects = EffectState::default();
+        let mut settings = ViewerSettings::default();
+        settings.show_trail = false;
+        settings.show_ground_line = true;
+        let first = frame(10, 0.0);
+        let (original, _) = effects.update(&first, &settings);
+        assert_eq!(original.len(), 1);
+        assert!(Arc::ptr_eq(&original, &effects.update(&first, &settings).0));
+
+        settings.show_ground_line = false;
+        assert!(effects.update(&first, &settings).0.is_empty());
+        settings.show_ground_line = true;
+        let (moved, rewound) = effects.update(&frame(10, 100.0), &settings);
+        assert!(!rewound);
+        assert_ne!(original[0].a.x, moved[0].a.x);
+
+        let earlier = frame(9, 0.0);
+        assert!(effects.update(&earlier, &settings).1);
+        assert!(!effects.update(&earlier, &settings).1);
     }
 }

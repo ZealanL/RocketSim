@@ -4,7 +4,9 @@
 //! edges. Standalone lines use round end caps in the fragment shader.
 //! Fully transparent segments do not count against the segment cap.
 
-use glam::Mat4;
+use std::sync::{Arc, Weak};
+
+use glam::{Mat4, Vec3A};
 use glow::HasContext;
 
 use crate::{
@@ -21,6 +23,14 @@ pub const MAX_LINES: usize = 1024;
 /// Floats per corner: world(3) + pa(3) + pb(3) + color(4) + width(1) + ribbon(1).
 const STRIDE_FLOATS: usize = LINE_VERTEX_FLOATS;
 
+#[derive(PartialEq)]
+struct LineView {
+    eye: Vec3A,
+    view: Mat4,
+    proj11: f32,
+    screen_h: f32,
+}
+
 /// Owned line pipeline. Create/upload/draw/destroy on the GL thread.
 pub struct LinesGl {
     prog: glow::Program,
@@ -32,6 +42,7 @@ pub struct LinesGl {
     /// Indices staged by the last [`upload`](Self::upload).
     n_drawn: i32,
     packing: LineBuffer,
+    shared_upload: Option<(Weak<Vec<Segment>>, LineView)>,
     /// Segments dropped by the [`MAX_LINES`] cap (overlay diagnostics).
     pub truncated: usize,
 }
@@ -85,8 +96,41 @@ impl LinesGl {
             ibo,
             n_drawn: 0,
             packing: LineBuffer::default(),
+            shared_upload: None,
             truncated: 0,
         }
+    }
+
+    pub(crate) fn upload_shared(
+        &mut self,
+        gl: &glow::Context,
+        segments: Option<&Arc<Vec<Segment>>>,
+        eye: Vec3A,
+        view: &Mat4,
+        proj11: f32,
+        screen_h: f32,
+    ) {
+        let Some(segments) = segments else {
+            self.shared_upload = None;
+            self.n_drawn = 0;
+            self.truncated = 0;
+            return;
+        };
+        let camera = LineView {
+            eye,
+            view: *view,
+            proj11,
+            screen_h,
+        };
+        if self
+            .shared_upload
+            .as_ref()
+            .is_some_and(|(last, view)| last.as_ptr() == Arc::as_ptr(segments) && *view == camera)
+        {
+            return;
+        }
+        self.upload(gl, segments, eye, view, proj11, screen_h);
+        self.shared_upload = Some((Arc::downgrade(segments), camera));
     }
 
     /// Expands + streams segments (skips invisible, truncates past
@@ -100,6 +144,7 @@ impl LinesGl {
         proj11: f32,
         screen_h: f32,
     ) {
+        self.shared_upload = None;
         self.packing
             .prepare(segs, eye, view, proj11, screen_h, MAX_LINES);
         self.truncated = self.packing.truncated;

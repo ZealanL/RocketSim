@@ -51,6 +51,51 @@ pub const PAD_PNG: &[u8] = include_bytes!("../textures/boost_pad.png");
 /// Bytes per instance matrix (mat4 of f32).
 pub const INSTANCE_BYTES: usize = 64;
 
+/// Pad instance uploads performed for one draw pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub struct PadUploadStats {
+    /// Variant instance buffers uploaded.
+    pub uploads: usize,
+    /// Instance bytes uploaded.
+    pub bytes: u64,
+    /// Variant buffers that kept their previous contents.
+    pub skipped: usize,
+}
+
+/// Per-variant comparison against the last uploaded instance lists.
+#[derive(Default)]
+struct PadUploadCache {
+    variants: [Vec<Mat4>; 4],
+}
+
+/// Work needed to bring the four variant buffers up to date.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PadUploadPlan {
+    changed: [bool; 4],
+    bytes: u64,
+}
+
+impl PadUploadCache {
+    /// Compares `instances` with the cached lists. Only changed non-empty
+    /// lists need a buffer upload. Camera changes invalidate the lists that
+    /// the frustum filter changed.
+    fn plan(&mut self, instances: &[Vec<Mat4>; 4]) -> PadUploadPlan {
+        let mut plan = PadUploadPlan::default();
+        for (index, matrices) in instances.iter().enumerate() {
+            if self.variants[index] == *matrices {
+                continue;
+            }
+            self.variants[index].clone_from(matrices);
+            plan.changed[index] = true;
+            if !matrices.is_empty() {
+                plan.bytes += (matrices.len() * INSTANCE_BYTES) as u64;
+            }
+        }
+        plan
+    }
+}
+
 /// One pad variant: static mesh VAO + streaming instance buffer.
 struct VariantGl {
     vao: glow::VertexArray,
@@ -166,6 +211,7 @@ pub struct PadsGl {
     u_proj: glow::UniformLocation,
     texture: TextureGl,
     variants: [VariantGl; 4],
+    upload_cache: PadUploadCache,
 }
 
 impl PadsGl {
@@ -192,14 +238,31 @@ impl PadsGl {
             u_proj,
             texture,
             variants,
+            upload_cache: PadUploadCache::default(),
         }
     }
 
     /// Streams per-variant matrices (see [`crate::geometry::pads::build_instances`]).
-    pub fn upload(&mut self, gl: &glow::Context, instances: &[Vec<Mat4>; 4]) {
-        for (variant, matrices) in self.variants.iter_mut().zip(instances.iter()) {
-            variant.upload(gl, matrices);
+    ///
+    /// Only variants whose filtered instance list changed upload. A repeated
+    /// snapshot with the same camera uploads no bytes. A camera change
+    /// invalidates exactly the variants whose frustum result changed.
+    pub fn upload(&mut self, gl: &glow::Context, instances: &[Vec<Mat4>; 4]) -> PadUploadStats {
+        let plan = self.upload_cache.plan(instances);
+        let mut stats = PadUploadStats {
+            bytes: plan.bytes,
+            ..PadUploadStats::default()
+        };
+        for (index, (variant, matrices)) in self.variants.iter_mut().zip(instances).enumerate() {
+            variant.n_instances = matrices.len() as i32;
+            if plan.changed[index] && !matrices.is_empty() {
+                variant.upload(gl, matrices);
+                stats.uploads += 1;
+            } else {
+                stats.skipped += 1;
+            }
         }
+        stats
     }
 
     /// Draws non-empty variants with (`view`, `proj`). State reset matches
@@ -257,5 +320,43 @@ impl PadsGl {
             self.texture.destroy(gl);
             gl.delete_program(self.prog);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+
+    use super::*;
+
+    fn matrix(x: f32) -> Mat4 {
+        Mat4::from_translation(Vec3::new(x, 0.0, 0.0))
+    }
+
+    #[test]
+    fn pad_upload_cache_skips_repeats_and_tracks_frustum_changes() {
+        let mut instances: [Vec<Mat4>; 4] = Default::default();
+        instances[0].push(matrix(1.0));
+        instances[1].push(matrix(2.0));
+        instances[3] = vec![matrix(3.0), matrix(4.0)];
+
+        let mut cache = PadUploadCache::default();
+        let first = cache.plan(&instances);
+        assert_eq!(first.changed, [true, true, false, true]);
+        assert_eq!(first.bytes, 4 * INSTANCE_BYTES as u64);
+
+        let repeated = cache.plan(&instances);
+        assert_eq!(repeated.changed, [false; 4]);
+        assert_eq!(repeated.bytes, 0);
+
+        // A camera change moves one pad into the frustum and another out.
+        instances[0].clear();
+        instances[1].push(matrix(5.0));
+        instances[2].push(matrix(6.0));
+        let moved = cache.plan(&instances);
+        assert_eq!(moved.changed, [true, true, true, false]);
+        assert_eq!(moved.bytes, 3 * INSTANCE_BYTES as u64);
+
+        assert_eq!(cache.plan(&instances).changed, [false; 4]);
     }
 }

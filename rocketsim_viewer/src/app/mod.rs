@@ -29,7 +29,7 @@ use ui_logic::{MenuPadCtx, menu_pad_action};
 use crate::{
     debug_metrics,
     effects::dropshot::DropshotTileCache,
-    geometry::{lines::Segment, mesh::ArenaMesh},
+    geometry::mesh::ArenaMesh,
     input::{Action, CustomActionRegistry, sources::clamp_deadzone, spectate},
     render::{
         debug::{DebugStats, overlay::OverlayCache},
@@ -100,7 +100,6 @@ struct ViewerApp {
     effects: EffectState,
     dropshot_tiles: DropshotTileCache,
     session: SessionState,
-    pending_segs: Arc<Mutex<Vec<Segment>>>,
     camera: CameraState,
     ctrl_seq: u64,
     driven_car: u32,
@@ -141,7 +140,6 @@ impl ViewerApp {
             effects: EffectState::default(),
             dropshot_tiles: DropshotTileCache::default(),
             session: SessionState::new(mesh),
-            pending_segs: Arc::new(Mutex::new(Vec::new())),
             camera: CameraState::new(init_mode),
             ctrl_seq: 0,
             driven_car: 0,
@@ -424,17 +422,13 @@ impl eframe::App for ViewerApp {
         if generation_changed {
             self.effects.reset_session();
             self.driven_car = 0;
-            if let Ok(mut segs) = self.pending_segs.lock() {
-                segs.clear();
-            }
             self.debug_overlay = OverlayCache::new();
         }
-        let (scene, mesh, last_draw_ms, pads_info, pending_segs, lines_info) = (
+        let (scene, mesh, last_draw_ms, pads_info, lines_info) = (
             self.scene.clone(),
             self.session.mesh.clone(),
             self.last_draw_ms.clone(),
             self.pads_info.clone(),
-            self.pending_segs.clone(),
             self.lines_info.clone(),
         );
         let (gpu_ms, measure_gpu) = (self.gpu_ms.clone(), self.measure_gpu);
@@ -459,13 +453,13 @@ impl eframe::App for ViewerApp {
                 .and_then(|frame| dropshot_tile_states(&frame.state)),
         );
 
-        if let Some(frame) = &client_frame {
-            let update = self.effects.update(frame, &self.settings);
-            if update.rewound {
+        let effect_segments = client_frame.as_ref().map(|frame| {
+            let (segments, rewound) = self.effects.update(frame, &self.settings);
+            if rewound {
                 self.camera.reset_after_rewind();
             }
-            *self.pending_segs.lock().expect("viewer segs poisoned") = update.segments;
-        }
+            segments
+        });
 
         let pose = self.camera.update(CameraFrameInput {
             state: client_frame.as_deref().map(|frame| &frame.state),
@@ -855,7 +849,7 @@ impl eframe::App for ViewerApp {
                         frame: client_frame.clone(),
                         debug: render_debug.clone(),
                         debug_visible: show_debug,
-                        pending_segments: pending_segs.clone(),
+                        effect_segments: effect_segments.clone(),
                         dropshot_mesh: dropshot_mesh.clone(),
                         camera_position: cam_pos,
                         camera_direction: cam_dir,

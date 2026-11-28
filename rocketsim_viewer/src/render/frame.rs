@@ -13,10 +13,7 @@ use crate::{
     geometry::{frustum::frustum_planes, lines::Segment, mesh::ArenaMesh, pads::build_instances},
     render::{
         debug::DebugStats,
-        main::{
-            BALL_MODEL, BALL_TEXTURE, PUCK_MODEL, car_model_name, car_texture_name,
-            group_car_draws, model_matrix,
-        },
+        main::{BALL_MODEL, BALL_TEXTURE, PUCK_MODEL, model_matrix},
         scene::SceneGl,
         view,
     },
@@ -32,7 +29,8 @@ pub struct PreparedRenderFrame {
     /// When false, the debug renderer keeps its GPU cache. Do not pass an
     /// empty scene to hide debug rendering.
     pub debug_visible: bool,
-    pub pending_segments: Arc<Mutex<Vec<Segment>>>,
+    /// Immutable world-space effects for this snapshot and display settings.
+    pub effect_segments: Option<Arc<Vec<Segment>>>,
     pub dropshot_mesh: Arc<DropshotTileMesh>,
     pub camera_position: glam::Vec3A,
     pub camera_direction: glam::Vec3A,
@@ -126,29 +124,8 @@ pub fn paint_callback(rect: egui::Rect, prepared: PreparedRenderFrame) -> egui::
                             )),
                     );
                 }
-                let mut placements = Vec::new();
-                for (info, state) in &frame.state.cars {
-                    if state.is_demoed {
-                        continue;
-                    }
-                    placements.push((
-                        car_model_name(&info.config),
-                        car_texture_name(info.team),
-                        model_matrix(Vec3::from(state.phys.pos), Mat3::from(state.phys.rot_mat)),
-                    ));
-                }
-                scene.prog_cars.set_view_proj(gl, &view_mat, &proj_mat);
-                for group in group_car_draws(&placements) {
-                    let model = scene
-                        .car_models
-                        .get_mut(group.model)
-                        .expect("bundled car model");
-                    model.upload(gl, &group.matrices);
-                    scene
-                        .prog_cars
-                        .draw_group(gl, model, &scene.textures[group.texture]);
-                }
-                scene.prog_cars.unbind(gl);
+                let _ = scene.sync_cars(gl, prepared.frame.as_ref());
+                scene.draw_cars(gl, &view_mat, &proj_mat);
             }
             scene.prog_main.unbind(gl);
             scene.debug.set_generation(gl, prepared.generation);
@@ -172,7 +149,7 @@ pub fn paint_callback(rect: egui::Rect, prepared: PreparedRenderFrame) -> egui::
                 }
                 _ => (empty, 0),
             };
-            scene.pads.upload(gl, &instances);
+            let _ = scene.pads.upload(gl, &instances);
             scene.pads.draw(gl, &view_mat, &proj_mat);
             scene
                 .arena
@@ -181,15 +158,9 @@ pub fn paint_callback(rect: egui::Rect, prepared: PreparedRenderFrame) -> egui::
             if let Ok(mut info) = prepared.pads_info.lock() {
                 *info = (instances.iter().map(|values| values.len()).sum(), culled);
             }
-            let segments = std::mem::take(
-                &mut *prepared
-                    .pending_segments
-                    .lock()
-                    .expect("viewer segments poisoned"),
-            );
-            scene.lines.upload(
+            scene.lines.upload_shared(
                 gl,
-                &segments,
+                prepared.effect_segments.as_ref(),
                 prepared.camera_position,
                 &view_mat,
                 proj_mat.y_axis.y,
