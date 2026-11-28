@@ -309,51 +309,53 @@ impl Ball {
         tick_count: u64,
         rb: &mut RigidBody,
     ) {
-        let car_forward = ue3::rotator_forward(car.state.phys.rot_mat.x_axis);
-        let rel_pos = quantize_tick_start_position(self.state.phys.pos)
-            - quantize_tick_start_position(car.state.phys.pos);
-        let rel_vel = self.state.phys.vel - car.state.phys.vel;
-
-        let rel_speed = rel_vel
-            .length()
-            .min(consts::ball::car_hit_impulse::MAX_DELTA_VEL_UU);
-
         // Prevent repeated extra impulses
         let can_accel = car
             .state
             .last_extra_hit_tick
             .is_none_or(|last_hit_tick| last_hit_tick + 1 < tick_count);
 
-        if rel_speed > 0.0 && can_accel {
-            let extra_z_scale = game_mode == GameMode::Hoops
-                && car.state.cache.is_on_ground
-                && car.state.phys.rot_mat.z_axis.z
-                    > consts::ball::car_hit_impulse::Z_SCALE_HOOPS_NORMAL_Z_THRESH;
-            let z_scale = if extra_z_scale {
-                consts::ball::car_hit_impulse::Z_SCALE_HOOPS_GROUND
-            } else {
-                consts::ball::car_hit_impulse::Z_SCALE_NORMAL
-            };
+        if can_accel {
+            let car_forward = ue3::rotator_forward(car.state.phys.rot_mat.x_axis);
+            let rel_pos = quantize_tick_start_position(self.state.phys.pos)
+                - quantize_tick_start_position(car.state.phys.pos);
+            let rel_vel = self.state.phys.vel - car.state.phys.vel;
 
-            // Match the engine safe-normal steps: normalize the relative
-            // position, scale Z, normalize again, then normalize the forward
-            // adjustment result.
-            let mut hit_dir = ue3_safe_normal(rel_pos);
-            hit_dir.z *= z_scale;
-            let mut hit_dir = ue3_safe_normal(hit_dir);
-            let forward_dir_adjustment = car_forward
-                * hit_dir.dot(car_forward)
-                * const { 1.0 - consts::ball::car_hit_impulse::FORWARD_SCALE };
-            hit_dir = ue3_safe_normal(hit_dir - forward_dir_adjustment);
+            let rel_speed = rel_vel
+                .length()
+                .min(consts::ball::car_hit_impulse::MAX_DELTA_VEL_UU);
 
-            let added_hit_impulse = hit_dir
-                * rel_speed
-                * consts::curves::BALL_CAR_EXTRA_IMPULSE_FACTOR.get_output(rel_speed)
-                * mutator_config.ball_hit_extra_force_scale;
-            // Apply the extra impulse after contact solving.
-            rb.add_impulse(Impulse::Linear(added_hit_impulse * UU_TO_BT), false, false);
+            if rel_speed > 0.0 {
+                let extra_z_scale = game_mode == GameMode::Hoops
+                    && car.state.cache.is_on_ground
+                    && car.state.phys.rot_mat.z_axis.z
+                        > consts::ball::car_hit_impulse::Z_SCALE_HOOPS_NORMAL_Z_THRESH;
+                let z_scale = if extra_z_scale {
+                    consts::ball::car_hit_impulse::Z_SCALE_HOOPS_GROUND
+                } else {
+                    consts::ball::car_hit_impulse::Z_SCALE_NORMAL
+                };
 
-            car.state.last_extra_hit_tick = Some(tick_count);
+                // Match the engine safe-normal steps: normalize the relative
+                // position, scale Z, normalize again, then normalize the forward
+                // adjustment result.
+                let mut hit_dir = ue3_safe_normal(rel_pos);
+                hit_dir.z *= z_scale;
+                let mut hit_dir = ue3_safe_normal(hit_dir);
+                let forward_dir_adjustment = car_forward
+                    * hit_dir.dot(car_forward)
+                    * const { 1.0 - consts::ball::car_hit_impulse::FORWARD_SCALE };
+                hit_dir = ue3_safe_normal(hit_dir - forward_dir_adjustment);
+
+                let added_hit_impulse = hit_dir
+                    * rel_speed
+                    * consts::curves::BALL_CAR_EXTRA_IMPULSE_FACTOR.get_output(rel_speed)
+                    * mutator_config.ball_hit_extra_force_scale;
+                // Apply the extra impulse after contact solving.
+                rb.add_impulse(Impulse::Linear(added_hit_impulse * UU_TO_BT), false, false);
+
+                car.state.last_extra_hit_tick = Some(tick_count);
+            }
         }
 
         match game_mode {
@@ -450,10 +452,6 @@ impl Ball {
         let team_idx = tile_total_index / dropshot::NUM_TILES_PER_TEAM;
         let tile_idx = tile_total_index % dropshot::NUM_TILES_PER_TEAM;
         let tile_state = tile_states.states[team_idx][tile_idx];
-        let tile_pos = get_tile_pos(
-            Team::try_from(u8::try_from(team_idx).unwrap()).unwrap(),
-            tile_idx,
-        );
 
         // No one has touched the ball yet
         if self.state.ds_info.y_target_dir == 0 {
@@ -475,6 +473,11 @@ impl Ball {
         if self.state.phys.vel.z > -dropshot::MIN_DOWNWARD_SPEED_TO_DAMAGE {
             return; // Not going fast enough downward
         }
+
+        let tile_pos = get_tile_pos(
+            Team::try_from(u8::try_from(team_idx).unwrap()).unwrap(),
+            tile_idx,
+        );
 
         if tile_pos.y.signum() != f32::from(self.state.ds_info.y_target_dir) {
             return; // Wrong side of the arena

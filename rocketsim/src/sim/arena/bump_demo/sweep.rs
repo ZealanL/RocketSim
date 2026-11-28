@@ -208,7 +208,8 @@ fn time_of_impact_poses(
     let mut contact = box_sweep_closest_points(&box_a, &ca0.affine(), &box_b, &cb0.affine())?;
 
     let mut distance = contact.distance + ALLOWED_PENETRATION;
-    if dot(rel, contact.normal) + max_ang <= FLOAT_EPSILON {
+    let mut projection = dot(rel, contact.normal) + max_ang;
+    if projection <= FLOAT_EPSILON {
         return None;
     }
 
@@ -217,11 +218,6 @@ fn time_of_impact_poses(
     let mut iter = 0u32;
 
     while distance > MIN_DISTANCE {
-        let projection = dot(rel, contact.normal) + max_ang;
-        if projection <= FLOAT_EPSILON {
-            return None;
-        }
-
         fraction = lambda + distance / projection;
         if fraction > 1.0 || fraction < 0.0 || fraction <= lambda {
             return None;
@@ -236,6 +232,13 @@ fn time_of_impact_poses(
         iter += 1;
         if iter > MAX_ITERATIONS {
             return None;
+        }
+
+        if distance > MIN_DISTANCE {
+            projection = dot(rel, contact.normal) + max_ang;
+            if projection <= FLOAT_EPSILON {
+                return None;
+            }
         }
 
         lambda = fraction;

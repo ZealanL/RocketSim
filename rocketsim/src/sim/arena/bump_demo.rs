@@ -144,18 +144,6 @@ impl Arena {
                 continue;
             }
 
-            // The game bumps only when the other car's hitbox center is in the
-            // bumper's 70 deg forward cone.
-            let bumper = is_within_forward_cone(
-                attacker_state,
-                &attacker.info.config,
-                victim_state,
-                &victim.info.config,
-                false,
-                consts::car::bump::YAW_LIMIT_DEG,
-                consts::car::bump::PITCH_LIMIT_DEG,
-            );
-
             // Demolitions are checked before the bump cooldown.
             let mut is_demo = match self.config.mutators.demo_mode {
                 DemoMode::OnContact => true,
@@ -172,13 +160,17 @@ impl Arena {
                 is_demo = attacker.team != victim.team;
             }
 
-            let contact_point = if is_swapped {
-                geometry.pos_world_on_b
-            } else {
-                geometry.pos_world_on_a
-            } * BT_TO_UU;
+            let event_point = || {
+                (if is_swapped {
+                    geometry.pos_world_on_b
+                } else {
+                    geometry.pos_world_on_a
+                }) * BT_TO_UU
+            };
 
             if is_demo {
+                let contact_point = event_point();
+
                 victim.demolish(self.config.mutators.respawn_delay);
                 victim.state.cache.demo_tick = self.tick_count;
                 victim.state.cache.demoer_idx = Some(attacker_idx);
@@ -204,6 +196,18 @@ impl Arena {
                 // In cooldown for this victim pair (None = all victims)
                 continue;
             }
+
+            // The game bumps only when the other car's hitbox center is in the
+            // bumper's 70 deg forward cone.
+            let bumper = is_within_forward_cone(
+                attacker_state,
+                &attacker.info.config,
+                victim_state,
+                &victim.info.config,
+                false,
+                consts::car::bump::YAW_LIMIT_DEG,
+                consts::car::bump::PITCH_LIMIT_DEG,
+            );
 
             if bumper {
                 use consts::curves;
@@ -233,6 +237,8 @@ impl Arena {
             attacker.state.bump_cooldown_victim = Some(victim_idx);
 
             if bumper {
+                let contact_point = event_point();
+
                 self.events.push(ArenaEvent::CarHitCar(CarHitCarEvent {
                     bumper_car_idx: attacker_idx,
                     victim_car_idx: victim_idx,
