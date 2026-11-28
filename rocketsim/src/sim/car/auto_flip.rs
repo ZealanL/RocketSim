@@ -2,9 +2,11 @@ use std::f64::consts::PI;
 
 use glam::{Mat3A, Vec3A};
 
-use super::base::Car;
+use super::{
+    base::Car,
+    tick::{CarTickConfig, TickRotation},
+};
 use crate::{
-    MutatorConfig,
     bullet::dynamics::rigid_body::{Impulse, RigidBody},
     consts::{TICK_TIME, UU_TO_BT, car as car_consts},
     shared::math::atan2f,
@@ -52,7 +54,8 @@ impl Car {
     pub(super) fn update_auto_flip(
         &mut self,
         rb: &mut RigidBody,
-        mutator_config: &MutatorConfig,
+        config: &CarTickConfig<'_>,
+        rotation: &mut TickRotation,
         starts: bool,
     ) {
         if starts {
@@ -77,11 +80,11 @@ impl Car {
 
             // Keep the mass conversion and inverse mass scaling separate.
             // Cancelling them changes rounding.
-            let (_, _, up) = ue3::quat_axes(rb.get_world_rot());
-            let mass = mutator_config.car_mass;
-            let impulse = ((up * -car_consts::autoflip::IMPULSE) * UU_TO_BT) * mass;
+            let up = rotation.axes().up;
+            let impulse =
+                ((up * -car_consts::autoflip::IMPULSE) * UU_TO_BT) * config.mutators.car_mass;
 
-            rb.add_impulse(Impulse::Linear(impulse * (1.0 / mass)), false, false);
+            rb.add_impulse(Impulse::Linear(impulse * config.inv_mass), false, false);
         }
 
         if self.state.is_auto_flipping {
@@ -89,7 +92,7 @@ impl Car {
                 self.state.is_auto_flipping = false;
                 self.state.auto_flip_timer = 0.0;
             } else {
-                let (forward, _, _) = ue3::quat_axes(rb.get_world_rot());
+                let forward = rotation.axes().forward;
                 let delta = auto_flip_delta(
                     rb,
                     self.state.cache.tick_start_basis,

@@ -12,14 +12,14 @@
 //! [`CarBodyConfig::three_wheels`](super::CarBodyConfig::three_wheels) so the
 //! normal car update does no extra work.
 
-use glam::{Mat3A, Quat, Vec3A};
+use glam::{Mat3A, Vec3A};
 
+use super::air_control::BodyAxes;
 #[cfg(feature = "native-math")]
 use crate::shared::ucrt_math::sinf;
 use crate::{
     bullet::dynamics::rigid_body::RigidBody,
     consts::{BT_TO_UU, TICK_TIME, car::three_wheel as tuning},
-    sim::ue3,
 };
 
 /// Sine for the seed. The native math build uses the engine sine form.
@@ -50,16 +50,19 @@ fn position_seed(pos_bt: Vec3A) -> f32 {
 ///
 /// The pair order is pitch, yaw, roll. Pitch turns about the right axis, yaw
 /// about the up axis, and roll about the forward axis.
-fn seeded_torque(pos_bt: Vec3A, rot: Quat, [pitch, yaw, roll]: [(f32, f32); 3]) -> Option<Vec3A> {
+fn seeded_torque(
+    pos_bt: Vec3A,
+    axes: BodyAxes,
+    [pitch, yaw, roll]: [(f32, f32); 3],
+) -> Option<Vec3A> {
     let seed = position_seed(pos_bt);
-    let (forward, right, up) = ue3::quat_axes(rot);
 
     let pitch_torque = seed_sin(seed * pitch.0) * pitch.1;
     let yaw_torque = seed_sin(seed * yaw.0) * yaw.1;
     let roll_torque = seed_sin(seed * roll.0) * roll.1;
 
     // Keep the grouping: the up and right terms combine first.
-    let torque = (up * yaw_torque + right * pitch_torque) + forward * roll_torque;
+    let torque = (axes.up * yaw_torque + axes.right * pitch_torque) + axes.forward * roll_torque;
 
     let significant = torque.x.abs() >= tuning::MIN_TORQUE
         || torque.y.abs() >= tuning::MIN_TORQUE
@@ -75,9 +78,8 @@ fn seeded_torque(pos_bt: Vec3A, rot: Quat, [pitch, yaw, roll]: [(f32, f32); 3]) 
 /// The world inverse inertia rows use the pre-quantization tick-start basis
 /// and the local inverse inertia, like the auto-flip torque path. The torque
 /// keeps the inertia round trip.
-pub(super) fn apply_jump_torque(rb: &mut RigidBody, tick_start_basis: Mat3A) {
-    let Some(torque) = seeded_torque(rb.get_world_pos(), rb.get_world_rot(), tuning::JUMP_TORQUE)
-    else {
+pub(super) fn apply_jump_torque(rb: &mut RigidBody, tick_start_basis: Mat3A, axes: BodyAxes) {
+    let Some(torque) = seeded_torque(rb.get_world_pos(), axes, tuning::JUMP_TORQUE) else {
         return;
     };
 
@@ -89,12 +91,8 @@ pub(super) fn apply_jump_torque(rb: &mut RigidBody, tick_start_basis: Mat3A) {
 ///
 /// The caller must call this only for a three-wheel body, only while it is
 /// airborne with no world contact, and only while it is boosting.
-pub(super) fn apply_air_torque(rb: &mut RigidBody) {
-    let Some(torque) = seeded_torque(
-        rb.get_world_pos(),
-        rb.get_world_rot(),
-        tuning::BOOST_AIR_TORQUE,
-    ) else {
+pub(super) fn apply_air_torque(rb: &mut RigidBody, axes: BodyAxes) {
+    let Some(torque) = seeded_torque(rb.get_world_pos(), axes, tuning::BOOST_AIR_TORQUE) else {
         return;
     };
 

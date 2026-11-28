@@ -38,7 +38,7 @@ use crate::{
     shared::Aabb,
     sim::{
         ArenaEvent, Ball, BallState, BoostPad, CarHitBallEvent, CarHitWorldEvent, CarLandedEvent,
-        UserInfoType, arena::ArenaEventList, quantize,
+        UserInfoType, arena::ArenaEventList, car::CarTickConfig, quantize,
     },
 };
 
@@ -789,13 +789,14 @@ impl Arena {
                 car.apply_flip_zdamp_prepass(&mut self.bullet_world);
             }
 
+            let car_config = CarTickConfig::new(&self.config.mutators);
             for car_idx in 0..self.cars.len() {
                 let was_on_ground = self.cars[car_idx].state.cache.is_on_ground;
                 self.cars[car_idx].pre_tick_update(
                     &mut self.bullet_world,
                     &mut self.rng,
                     self.config.game_mode,
-                    &self.config.mutators,
+                    &car_config,
                 );
                 if !was_on_ground && self.cars[car_idx].state.cache.is_on_ground {
                     self.events.push(ArenaEvent::CarLanded(CarLandedEvent {
