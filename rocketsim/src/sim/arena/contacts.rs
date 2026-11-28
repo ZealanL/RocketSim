@@ -39,6 +39,7 @@ impl Arena {
             );
             if let Some(normal) = combined {
                 self.cars[car_idx].state.cache.world_contact_normal = Some(normal);
+                self.cars[car_idx].state.cache.world_contact_normal_last = Some(normal);
             }
         }
     }

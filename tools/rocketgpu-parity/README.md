@@ -186,8 +186,8 @@ counts.
 
 ## Limits
 
-- The Rust public API cannot seed a cached world-contact normal. A scenario
-  must start with no world contact.
+- The scenarios start with no world contact. The car trace records the
+  contact flag and the last normal when that flag is false.
 - The Rust public API has no separate "known" flag for `last_extra_hit_tick`. A
   scenario must not set a tick without `has_last_extra_hit_tick`.
 - RocketGPU has no wheel-contact-normal input on this path. Both programs use

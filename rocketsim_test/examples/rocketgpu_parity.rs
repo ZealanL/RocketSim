@@ -563,16 +563,14 @@ fn write_car_record<W: Write>(
     for wheel in state.wheels_with_contact() {
         push_bool(&mut items, wheel.is_some());
     }
-    match state.world_contact_normal() {
-        Some(normal) => {
-            push_bool(&mut items, true);
-            push_vec3(&mut items, normal);
-        }
-        None => {
-            push_bool(&mut items, false);
-            push_vec3(&mut items, Vec3A::ZERO);
-        }
-    }
+    let current_world_contact_normal = state.world_contact_normal();
+    push_bool(&mut items, current_world_contact_normal.is_some());
+    push_vec3(
+        &mut items,
+        current_world_contact_normal
+            .or(state.last_world_contact_normal())
+            .unwrap_or(Vec3A::ZERO),
+    );
     push_controls(&mut items, state.prev_controls());
     write_record_io(out, tick, "car", index as i32, &items)
 }

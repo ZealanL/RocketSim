@@ -254,6 +254,8 @@ pub(crate) struct CarCache {
     pub wheels_with_contact: [Option<RaycastHitInfo>; 4],
     pub world_contact_normal: Option<Vec3A>,
     #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) world_contact_normal_last: Option<Vec3A>,
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) tick_start_basis: Mat3A,
     pub prev_controls: CarControls,
     /// Number of wheels with world contact on the previous tick.
@@ -287,6 +289,7 @@ impl Default for CarCache {
             is_on_ground: true,
             wheels_with_contact: [None; 4],
             world_contact_normal: None,
+            world_contact_normal_last: None,
             tick_start_basis: Mat3A::IDENTITY,
             prev_controls: CarControls::DEFAULT,
             world_wheels_prev: 0,
@@ -434,6 +437,7 @@ impl CarState {
             is_on_ground: true,
             wheels_with_contact: [None; 4],
             world_contact_normal: None,
+            world_contact_normal_last: None,
             tick_start_basis: Mat3A::IDENTITY,
             prev_controls: CarControls::DEFAULT,
             world_wheels_prev: 0,
@@ -583,6 +587,16 @@ impl CarState {
         self.cache.world_contact_normal
     }
 
+    /// Return the last usable world-contact normal.
+    ///
+    /// This value survives ticks without world contact. It returns `None`
+    /// before the first usable contact normal. It does not change the
+    /// per-tick [`Self::world_contact_normal`] result.
+    #[must_use]
+    pub const fn last_world_contact_normal(&self) -> Option<Vec3A> {
+        self.cache.world_contact_normal_last
+    }
+
     /// Return controls from the last simulation step.
     #[must_use]
     pub const fn prev_controls(&self) -> &CarControls {
@@ -607,6 +621,15 @@ impl CarState {
                 user_info: crate::UserInfoType::None,
             })
         });
+    }
+
+    /// Import the recorded per-tick world-contact normal for replay.
+    ///
+    /// `None` clears the current normal. The last usable normal is unchanged.
+    /// Use this with [`Self::set_contact_flags`] when the recording carries a
+    /// world-contact normal.
+    pub fn set_world_contact_normal(&mut self, normal: Option<Vec3A>) {
+        self.cache.world_contact_normal = normal;
     }
 
     /// Restore input history for full-state replay.
@@ -677,6 +700,7 @@ impl From<CarCore> for CarState {
                 is_on_ground: false,
                 wheels_with_contact: [None; 4],
                 world_contact_normal: None,
+                world_contact_normal_last: None,
                 tick_start_basis: Mat3A::IDENTITY,
                 prev_controls: core.controls,
                 world_wheels_prev: 0,

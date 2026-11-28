@@ -97,6 +97,8 @@ struct RestoreCounts {
     /// the step after it is blocked too. Exact one-step suppression is not
     /// representable at tick count 0 with the production gate.
     extra_hit_fresh_arena_overblock: usize,
+    /// Car resets that imported a recorded world-contact normal.
+    world_normal_restored: usize,
 }
 
 /// Init RocketSim collision meshes for this example tool.
@@ -348,6 +350,10 @@ impl V3Backend {
             counts.autoflip_unknown,
             counts.air_time_known,
             counts.since_jump_known,
+        );
+        println!(
+            "v3 recorded world-contact normal: {} car resets",
+            counts.world_normal_restored,
         );
         println!(
             "v3 derived pads: {}; resets {}; active writes {}, cooldown writes {}, unchanged {}",
@@ -760,6 +766,13 @@ impl ReplayBackend for V3Backend {
             self.arena.edit_car_state(car_id, |state| {
                 state
                     .set_contact_flags(car.is_on_ground, car.wheels.map(|wheel| wheel.has_contact));
+                state.set_world_contact_normal(car.phys.has_world_contact.then(|| {
+                    Vec3A::new(
+                        car.phys.world_contact_normal.x,
+                        car.phys.world_contact_normal.y,
+                        car.phys.world_contact_normal.z,
+                    )
+                }));
                 state.set_prev_controls(car.prev_controls.into());
                 state.phys = car.phys.into();
                 state.is_jumping = car.is_jumping;
@@ -798,6 +811,9 @@ impl ReplayBackend for V3Backend {
                         apply_car_replay_state(state, ext)
                     };
                     counts.car_rows += 1;
+                    if car.phys.has_world_contact {
+                        counts.world_normal_restored += 1;
+                    }
                     match report.autoflip {
                         AutoFlipApply::Inactive => counts.autoflip_inactive += 1,
                         AutoFlipApply::Timed { .. } => counts.autoflip_timed += 1,
