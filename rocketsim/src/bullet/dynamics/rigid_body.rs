@@ -605,13 +605,12 @@ impl RigidBody {
         }
     }
 
-    pub fn compute_impulse_denominator(&self, pos: Vec3A, normal: Vec3A) -> f32 {
-        let r0 = pos - self.get_world_trans().translation;
-        let c0 = r0.cross(normal);
+    pub fn compute_impulse_denominator_at_offset(&self, offset: Vec3A, normal: Vec3A) -> f32 {
+        let torque_axis = offset.cross(normal);
         let vec = self
             .inv_inertia_tensor_world
-            .transpose_mul_vec3a(c0)
-            .cross(r0);
+            .transpose_mul_vec3a(torque_axis)
+            .cross(offset);
 
         self.inv_mass + normal.dot(vec)
     }

@@ -216,26 +216,35 @@ impl VehicleRL {
             return;
         };
 
-        if wheel.extra_pushback > 0.0 {
-            let victim = &mut collision_world.bodies_mut()[info.ground_body_idx];
-            if victim.user_idx == UserInfoType::Car {
-                let full_pushback = wheel.extra_pushback * NUM_WHEELS as f32;
-                let victim_offset = info.contact_point - victim.get_world_trans().translation;
-                victim.add_impulse(
-                    Impulse::LinearRelPos(-info.contact_normal * full_pushback, victim_offset),
-                    true,
-                    false,
-                );
-            }
+        let car_pushback = wheel.extra_pushback > 0.0;
+        let ground_stick = !info.is_in_contact_with_world;
+        if !car_pushback && !ground_stick {
+            return;
+        }
+
+        // Both impulses act on the same body pose, so they share the offset.
+        let victim = &mut collision_world.bodies_mut()[info.ground_body_idx];
+        let applies_pushback = car_pushback && victim.user_idx == UserInfoType::Car;
+        if !applies_pushback && !ground_stick {
+            return;
+        }
+
+        let victim_offset = info.contact_point - victim.get_world_trans().translation;
+
+        if applies_pushback {
+            let full_pushback = wheel.extra_pushback * NUM_WHEELS as f32;
+            victim.add_impulse(
+                Impulse::LinearRelPos(-info.contact_normal * full_pushback, victim_offset),
+                true,
+                false,
+            );
         }
 
         // The ground-stick vector is the inverted contact normal for a
         // non-world hit. Derive it here so the wheel record does not store a copy.
-        if !info.is_in_contact_with_world {
-            let ground = &mut collision_world.bodies_mut()[info.ground_body_idx];
-            let ground_offset = info.contact_point - ground.get_world_trans().translation;
-            ground.add_impulse(
-                Impulse::LinearRelPos(-info.contact_normal, ground_offset),
+        if ground_stick {
+            victim.add_impulse(
+                Impulse::LinearRelPos(-info.contact_normal, victim_offset),
                 true,
                 false,
             );
@@ -287,6 +296,7 @@ impl VehicleRL {
         // front wheel ever carries a different angle, fall back to its
         // own axle with the original formula.
         let mut front_axle_cache: Option<(f32, Vec3A)> = None;
+        let mut contact_offsets = [Vec3A::ZERO; NUM_WHEELS];
         let mut num_wheels_in_contact = 0;
         for (i, (owned_opt, wheel)) in owned_hits.iter().zip(self.wheels.iter_mut()).enumerate() {
             let Some(owned) = owned_opt else {
@@ -326,7 +336,7 @@ impl VehicleRL {
                     rigid_body_idx: owned.body_idx,
                     rigid_body: hit_body,
                 };
-                wheel.apply_ray_cast(
+                contact_offsets[i] = wheel.apply_ray_cast(
                     chassis,
                     &chassis_trans,
                     axle_dir,
@@ -366,7 +376,7 @@ impl VehicleRL {
             chassis,
             &mut self.wheels,
             &chassis_trans,
-            chassis_translation,
+            &contact_offsets,
             time_step,
             friction_scale,
             three_wheels,
@@ -378,25 +388,29 @@ impl VehicleRL {
     /// Apply all suspension impulses first. Calculate all friction impulses
     /// from that chassis state before applying any of them. Visit the wheels
     /// in array order to preserve the floating-point sum.
+    ///
+    /// `contact_offsets` holds the contact point offset from the chassis
+    /// translation for each wheel.
     fn apply_wheel_impulses(
         chassis: &mut RigidBody,
         wheels: &mut [WheelInfo; NUM_WHEELS],
         chassis_trans: &Affine3A,
-        chassis_translation: Vec3A,
+        contact_offsets: &[Vec3A; NUM_WHEELS],
         time_step: f32,
         friction_scale: f32,
         three_wheels: bool,
     ) {
-        for wheel in wheels.iter_mut() {
-            wheel.update_suspension(chassis, chassis_translation, time_step);
+        for (wheel, &contact_offset) in wheels.iter_mut().zip(contact_offsets) {
+            wheel.update_suspension(chassis, contact_offset, time_step);
         }
 
-        for wheel in wheels.iter_mut() {
-            wheel.update_friction_impulse(chassis, time_step, friction_scale);
+        let dt_scale = time_step * friction_scale;
+        for (wheel, &contact_offset) in wheels.iter_mut().zip(contact_offsets) {
+            wheel.update_friction_impulse(chassis, contact_offset, time_step, dt_scale);
         }
 
-        for wheel in wheels {
-            wheel.apply_friction_impulses(chassis, chassis_trans, time_step, three_wheels);
+        for (wheel, &contact_offset) in wheels.iter().zip(contact_offsets) {
+            wheel.apply_friction_impulses(chassis, chassis_trans, contact_offset, three_wheels);
         }
     }
 }

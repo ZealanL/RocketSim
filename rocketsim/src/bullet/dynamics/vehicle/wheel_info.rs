@@ -4,7 +4,7 @@ use super::{NUM_WHEELS, raycaster::VehicleRaycasterResult};
 use crate::{
     bullet::dynamics::{
         constraint_solver::contact_constraint::{
-            resolve_single_bilateral_fake_ground, resolve_single_collision,
+            resolve_single_bilateral_fake_ground_at_offset, resolve_single_collision,
         },
         rigid_body::RigidBody,
     },
@@ -113,6 +113,10 @@ impl WheelInfo {
         self.raycast_info = None;
     }
 
+    /// Apply one wheel ray result to this wheel.
+    ///
+    /// Returns the contact point offset from the chassis translation. Reuse it
+    /// for the suspension and friction impulses in the same tick.
     pub fn apply_ray_cast(
         &mut self,
         chassis: &RigidBody,
@@ -121,7 +125,7 @@ impl WheelInfo {
         ray_results: VehicleRaycasterResult,
         time_step: f32,
         front: bool,
-    ) {
+    ) -> Vec3A {
         let contact_point = ray_results.hit_point_in_world;
         let contact_normal = ray_results.hit_normal_in_world;
         let is_in_contact_with_world = ray_results.rigid_body.is_static_obj();
@@ -141,8 +145,8 @@ impl WheelInfo {
         let suspension_travel = bullet_vehicle::MAX_SUSPENSION_TRAVEL * UU_TO_BT;
         let max_suspension_len = self.suspension_rest_length_1 + suspension_travel;
 
-        let rel_pos = contact_point - chassis_trans.translation;
-        self.vel_at_contact_point = chassis.get_vel_in_local_point(rel_pos);
+        let contact_offset = contact_point - chassis_trans.translation;
+        self.vel_at_contact_point = chassis.get_vel_in_local_point(contact_offset);
 
         let proj_vel = contact_normal.dot(self.vel_at_contact_point);
         let denom = contact_normal.dot(up);
@@ -166,9 +170,10 @@ impl WheelInfo {
 
                 let collision_result = resolve_single_collision(
                     chassis,
+                    contact_offset,
+                    self.vel_at_contact_point,
                     ray_results.rigid_body,
-                    ray_results.hit_point_in_world,
-                    ray_results.hit_normal_in_world,
+                    (contact_point, contact_normal),
                     time_step,
                     wheel_trace_dist_delta,
                 );
@@ -187,6 +192,8 @@ impl WheelInfo {
             clipped_inv_contact_dot_suspension,
             suspension_relative_vel,
         });
+
+        contact_offset
     }
 
     pub fn refresh_friction_curves(&mut self, chassis: &RigidBody, input: FrictionCurveInput) {
@@ -231,16 +238,15 @@ impl WheelInfo {
 
     /// Build the world-space friction impulse for one wheel.
     ///
-    /// The result includes the time step and the friction scale.
-    /// `apply_friction_impulses` adds it to the chassis. `friction_scale` is
-    /// the chassis mass divided by three.
+    /// `dt_scale` is the time step multiplied by the friction scale. The result
+    /// includes it. `apply_friction_impulses` adds it to the chassis.
     pub fn calc_friction_impulses(
         &mut self,
         chassis: &RigidBody,
         contact_normal: Vec3A,
-        contact_point: Vec3A,
+        contact_offset: Vec3A,
         time_step: f32,
-        friction_scale: f32,
+        dt_scale: f32,
     ) -> Vec3A {
         let axle_dir = self.axle_dir;
 
@@ -248,9 +254,9 @@ impl WheelInfo {
 
         // Lateral friction resolves against a fixed ground body, not the
         // body that the wheel ray hit.
-        let side_impulse = resolve_single_bilateral_fake_ground(chassis, contact_point, axle_dir);
+        let side_impulse =
+            resolve_single_bilateral_fake_ground_at_offset(chassis, contact_offset, axle_dir);
 
-        let dt_scale = time_step * friction_scale;
         let rolling_friction = if self.engine_force == 0.0 {
             if self.brake == 0.0 {
                 0.0
@@ -281,21 +287,21 @@ impl WheelInfo {
     pub fn update_friction_impulse(
         &mut self,
         chassis: &RigidBody,
+        contact_offset: Vec3A,
         time_step: f32,
-        friction_scale: f32,
+        dt_scale: f32,
     ) {
         let Some(raycast_info) = self.raycast_info.as_ref() else {
             return;
         };
 
         let contact_normal = raycast_info.contact_normal;
-        let contact_point = raycast_info.contact_point;
         let impulse = self.calc_friction_impulses(
             chassis,
             contact_normal,
-            contact_point,
+            contact_offset,
             time_step,
-            friction_scale,
+            dt_scale,
         );
 
         if let Some(raycast_info) = self.raycast_info.as_mut() {
@@ -303,10 +309,13 @@ impl WheelInfo {
         }
     }
 
+    /// Add this wheel's suspension impulse to the chassis.
+    ///
+    /// `contact_offset` is the contact point minus the chassis translation.
     pub fn update_suspension(
         &mut self,
         cb: &mut RigidBody,
-        chassis_translation: Vec3A,
+        contact_offset: Vec3A,
         delta_time: f32,
     ) {
         let Some(raycast_info) = self.raycast_info.as_ref() else {
@@ -330,10 +339,9 @@ impl WheelInfo {
             return;
         }
         let base_force_scale = wheels_suspension_force * delta_time + self.extra_pushback;
-        let contact_point_offset = raycast_info.contact_point - chassis_translation;
 
         let force = raycast_info.contact_normal * base_force_scale;
-        apply_wheel_impulse(cb, force, contact_point_offset);
+        apply_wheel_impulse(cb, force, contact_offset);
     }
 
     /// Apply the cached friction impulse to the chassis.
@@ -343,11 +351,13 @@ impl WheelInfo {
     /// moves the lever arm 4 uu down the suspension axis. A zero impulse is
     /// skipped because a vector add would change a signed zero in the chassis
     /// velocity.
+    ///
+    /// `contact_offset` is the contact point minus the chassis translation.
     pub fn apply_friction_impulses(
         &self,
         cb: &mut RigidBody,
         chassis_trans: &Affine3A,
-        _time_step: f32,
+        contact_offset: Vec3A,
         three_wheels: bool,
     ) {
         let Some(raycast_info) = self.raycast_info.as_ref() else {
@@ -360,9 +370,8 @@ impl WheelInfo {
         }
 
         let up = chassis_trans.matrix3.z_axis;
-        let wheel_contact_offset = raycast_info.contact_point - chassis_trans.translation;
-        let contact_up_dot = up.dot(wheel_contact_offset);
-        let mut wheel_rel_pos = wheel_contact_offset - up * contact_up_dot;
+        let contact_up_dot = up.dot(contact_offset);
+        let mut wheel_rel_pos = contact_offset - up * contact_up_dot;
         if three_wheels {
             wheel_rel_pos -= up * (4.0 * UU_TO_BT);
         }
