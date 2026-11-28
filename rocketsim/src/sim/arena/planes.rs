@@ -1,0 +1,67 @@
+//! Build the static plane shapes for the arena.
+
+use glam::{Affine3A, Mat3A, Vec3A};
+
+use crate::{
+    GameMode,
+    bullet::collision::shapes::static_plane_shape::{PlaneContactFrame, StaticPlaneShape},
+    consts::{
+        UU_TO_BT,
+        arena::{
+            SOCCAR_AXIS_ALIGNED_BASIS_ROWS, SOCCAR_CEILING_BASIS_ROWS,
+            SOCCAR_NEG_X_NORMAL_BASIS_ROWS, SOCCAR_POS_X_NORMAL_BASIS_ROWS,
+            SOCCAR_SIDE_WALL_ORIGIN_Z_UU,
+        },
+    },
+};
+
+/// Build an arena plane and return its origin in Bullet units.
+pub(super) fn arena_plane(
+    game_mode: GameMode,
+    mut pos_uu: Vec3A,
+    axis_normal: Vec3A,
+) -> (StaticPlaneShape, Vec3A) {
+    let contact_frame = if game_mode == GameMode::Soccar {
+        if axis_normal.x.abs() > 0.5 {
+            pos_uu.z = SOCCAR_SIDE_WALL_ORIGIN_Z_UU;
+        }
+
+        Some(soccar_plane_contact_frame(axis_normal, pos_uu * UU_TO_BT))
+    } else {
+        None
+    };
+
+    let pos_bt = pos_uu * UU_TO_BT;
+    let trans = Affine3A {
+        matrix3: Mat3A::IDENTITY,
+        translation: pos_bt,
+    };
+
+    // Bound the wall by its arena axis. Rounding in the sphere contact
+    // frame must not turn an axis-aligned wall into a world-wide pair.
+    (
+        StaticPlaneShape::new(trans, axis_normal, contact_frame),
+        pos_bt,
+    )
+}
+
+/// Build the Soccar plane contact frame for a plane normal and origin.
+///
+/// Select the fixed basis rows for the plane. Assemble the rows in X, Y, Z
+/// order. `origin_bt` is in Bullet units.
+fn soccar_plane_contact_frame(axis_normal: Vec3A, origin_bt: Vec3A) -> PlaneContactFrame {
+    let rows = if axis_normal.z < -0.5 {
+        SOCCAR_CEILING_BASIS_ROWS
+    } else if axis_normal.x > 0.5 {
+        SOCCAR_POS_X_NORMAL_BASIS_ROWS
+    } else if axis_normal.x < -0.5 {
+        SOCCAR_NEG_X_NORMAL_BASIS_ROWS
+    } else {
+        SOCCAR_AXIS_ALIGNED_BASIS_ROWS
+    };
+
+    PlaneContactFrame {
+        basis: Mat3A::from_rows(rows[0], rows[1], rows[2]),
+        origin: origin_bt,
+    }
+}

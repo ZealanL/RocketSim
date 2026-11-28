@@ -4,7 +4,9 @@ use super::{
     GjkResult, closest_point_input::ClosestPointInput, penetration::calc_pen_depth,
     solver::VoronoiSimplexSolver,
 };
-use crate::bullet::collision::shapes::collision_shape::CollisionShapes;
+use crate::bullet::collision::shapes::{
+    box_shape::BoxShape, collision_shape::CollisionShapes, sphere_shape::SphereShape,
+};
 
 const MAX_ITERATIONS: usize = 1000;
 const REL_ERROR2: f32 = 1.0e-6;
@@ -278,4 +280,130 @@ impl GjkPairDetector {
             squared_distance,
         }
     }
+}
+
+/// Sphere contact against a car hitbox. The normal points from the sphere
+/// toward the box.
+pub(crate) struct BallCarGjkContact {
+    pub normal: Vec3A,
+    pub point_on_ball: Vec3A,
+    pub distance: f32,
+}
+
+/// Find the GJK witness for a sphere against a box.
+/// Return `None` if the simplex does not produce a separated witness.
+pub(crate) fn ball_car_gjk_contact(
+    box_shape: &BoxShape,
+    box_trans: Affine3A,
+    sphere_shape: &SphereShape,
+    sphere_trans: Affine3A,
+    maximum_distance_squared: f32,
+) -> Option<BallCarGjkContact> {
+    const REL_ERROR2: f32 = 1.0e-6;
+    const MAX_ITERATIONS: usize = 1000;
+
+    let position_offset = (box_trans.translation + sphere_trans.translation) * 0.5;
+    let trans_a = Affine3A {
+        matrix3: box_trans.matrix3,
+        translation: box_trans.translation - position_offset,
+    };
+    let trans_b = Affine3A {
+        matrix3: sphere_trans.matrix3,
+        translation: sphere_trans.translation - position_offset,
+    };
+
+    let margin_a = box_shape.get_margin();
+    let margin_b = sphere_shape.get_margin();
+    let combined_margin = margin_a + margin_b;
+
+    let mut simplex = VoronoiSimplexSolver::new();
+    let mut axis = Vec3A::Y;
+    let mut squared_distance = 1.0e30f32;
+    let mut check_simplex = false;
+    let mut iterations = 0usize;
+
+    loop {
+        let axis_in_a = trans_a.matrix3.transpose_mul_vec3a(-axis);
+        let p_in_a = box_shape.local_get_supporting_vertex_without_margin(axis_in_a);
+        let p_world = trans_a.transform_point3a(p_in_a);
+        let q_world = trans_b.translation;
+        let w = p_world - q_world;
+        let delta = axis.dot(w);
+
+        if delta > 0.0 && delta * delta > squared_distance * maximum_distance_squared {
+            check_simplex = true;
+            break;
+        }
+        if simplex.in_simplex(w) {
+            check_simplex = true;
+            break;
+        }
+        let f0 = squared_distance - delta;
+        if f0 <= squared_distance * REL_ERROR2 {
+            check_simplex = true;
+            break;
+        }
+
+        simplex.add_vertex(w, p_world, q_world);
+        let mut new_axis = Vec3A::ZERO;
+        if !simplex.closest(&mut new_axis) {
+            check_simplex = true;
+            break;
+        }
+        if new_axis.length_squared() < REL_ERROR2 {
+            axis = new_axis;
+            check_simplex = true;
+            break;
+        }
+
+        let previous_squared_distance = squared_distance;
+        squared_distance = new_axis.length_squared();
+        if previous_squared_distance - squared_distance <= f32::EPSILON * previous_squared_distance
+        {
+            check_simplex = true;
+            break;
+        }
+
+        axis = new_axis;
+        iterations += 1;
+        if iterations > MAX_ITERATIONS {
+            return None;
+        }
+        if simplex.full_simplex() {
+            break;
+        }
+    }
+
+    if !check_simplex {
+        return None;
+    }
+
+    let len_sqr = axis.length_squared();
+    if len_sqr <= 0.0001 {
+        return None;
+    }
+    if len_sqr <= f32::EPSILON * f32::EPSILON {
+        return None;
+    }
+
+    let inv_len = 1.0 / len_sqr.sqrt();
+    let normal = axis * inv_len;
+    let s = squared_distance.sqrt();
+    if s <= 0.0 {
+        return None;
+    }
+
+    let point_on_ball = simplex.compute_points() + axis * (margin_b / s) + position_offset;
+    let distance = (1.0 / inv_len) - combined_margin;
+
+    let mut normal = normal;
+    if (box_trans.translation - sphere_trans.translation).dot(normal) < 0.0 {
+        normal = -normal;
+    }
+
+    Some(BallCarGjkContact {
+        normal,
+        point_on_ball,
+        distance,
+    })
 }

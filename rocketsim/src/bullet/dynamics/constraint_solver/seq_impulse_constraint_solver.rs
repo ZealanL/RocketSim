@@ -340,8 +340,9 @@ impl SeqImpulseConstraintSolver {
     }
 
     /// Emit one synthetic row plus its friction row per dynamic body.
-    /// Use plain means. Normalize the mean normal. Use a radial lever.
-    /// Use distance `0.0` from the evidence-backed template. Keep first-seen order.
+    /// A single sample keeps the summed normal and lever length. More samples
+    /// use the normalized sum and the mean lever length. Use a radial lever and
+    /// distance `0.0`. Keep first-seen order.
     fn emit_special_synthetics(&mut self, collision_objs: &[RigidBody], time_step: f32) {
         let num_bodies = self.tmp_special_accumulators.len();
         for i in 0..num_bodies {
@@ -358,10 +359,24 @@ impl SeqImpulseConstraintSolver {
     ) {
         debug_assert!(acc.count > 0);
         let num_samples = acc.count as f32;
-        let mean_normal = (acc.total_normal / num_samples).normalize_or_zero();
-        let mean_lever_len = acc.total_lever_len / num_samples;
-        let mean_friction = acc.total_friction / num_samples;
-        let mean_restitution = acc.total_restitution / num_samples;
+        let inv_count = 1.0 / num_samples;
+        // A single contact keeps the raw summed normal and lever length. Two or
+        // more contacts use the normalized sum and the mean lever length.
+        let mut normal = acc.total_normal;
+        let mut synthetic_distance = acc.total_lever_len;
+        if acc.count > 1 {
+            let l2 = normal.length_squared();
+            normal = if l2 >= f32::EPSILON * f32::EPSILON {
+                normal * (1.0 / l2.sqrt())
+            } else {
+                Vec3A::X
+            };
+            synthetic_distance *= inv_count;
+        }
+        let mean_normal = normal;
+        let mean_lever_len = synthetic_distance;
+        let mean_friction = inv_count * acc.total_friction;
+        let mean_restitution = inv_count * acc.total_restitution;
 
         let body = &collision_objs[acc.obj_idx];
         let solver_body_id_a = body.companion_id.unwrap();
@@ -622,7 +637,7 @@ impl SeqImpulseConstraintSolver {
             let was_sleeping = body.activation_state() == ActivationState::Sleeping;
             body.set_lin_vel(lin_vel);
             body.set_ang_vel(ang_vel);
-            if was_sleeping && (lin_vel != glam::Vec3A::ZERO || ang_vel != glam::Vec3A::ZERO) {
+            if was_sleeping && (lin_vel != Vec3A::ZERO || ang_vel != Vec3A::ZERO) {
                 body.set_activation_state(ActivationState::WantsDeactivation);
                 body.deactivation_time = 0.0;
             }

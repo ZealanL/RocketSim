@@ -4,7 +4,7 @@ use arrayvec::ArrayVec;
 use fastrand::Rng;
 use glam::{Affine3A, EulerRot, Mat3A, Vec3A};
 
-use super::{ArenaContactTracker, ArenaStepBuffers, ContactGeometry};
+use super::{ArenaContactTracker, ArenaStepBuffers, ContactGeometry, planes::arena_plane};
 use crate::{
     ARENA_COLLISION_SHAPES, ActivationState, ArenaConfig,
     ArenaEvent::{BallHitWorld, CarPickupBoost},
@@ -21,7 +21,7 @@ use crate::{
             narrowphase::{
                 manifold_point::ManifoldPoint, persistent_manifold::ContactAddedCallback,
             },
-            shapes::{collision_shape::CollisionShapes, static_plane_shape::StaticPlaneShape},
+            shapes::collision_shape::CollisionShapes,
         },
         dynamics::{
             discrete_dynamics_world::DiscreteDynamicsWorld,
@@ -319,15 +319,8 @@ impl Arena {
 
         let arena_aabb = consts::arena::get_aabb(game_mode);
 
-        let mut add_plane = |pos_uu: Vec3A, normal: Vec3A, mask: Option<u8>| {
-            debug_assert!(normal.is_normalized());
-            let pos_bt = pos_uu * UU_TO_BT;
-            let trans = Affine3A {
-                matrix3: Mat3A::IDENTITY,
-                translation: pos_bt,
-            };
-
-            let plane_shape = StaticPlaneShape::new(trans, normal);
+        let mut add_plane = |pos_uu, axis_normal, mask| {
+            let (plane_shape, pos_bt) = arena_plane(game_mode, pos_uu, axis_normal);
 
             Self::add_static_collision_shape(
                 bullet_world,
@@ -781,6 +774,7 @@ impl Arena {
                 ball::MAX_ANG_SPEED,
             );
             quantize::quantize(ball_rb);
+            ball_rb.update_inertia_tensor();
             self.ball.state.phys.vel = ball_rb.lin_vel * BT_TO_UU;
             self.ball.state.phys.ang_vel = ball_rb.ang_vel;
         }

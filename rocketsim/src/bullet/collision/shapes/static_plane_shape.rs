@@ -1,4 +1,4 @@
-use glam::{Affine3A, Vec3A, Vec4};
+use glam::{Affine3A, Mat3A, Vec3A, Vec4};
 
 use crate::{
     bullet::collision::dispatch::quad_ray_callbacks::{
@@ -8,11 +8,18 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
+pub struct PlaneContactFrame {
+    pub basis: Mat3A,
+    pub origin: Vec3A,
+}
+
+#[derive(Clone, Copy)]
 pub struct StaticPlaneShape {
     plane_normal: Vec3A,
     is_single_axis: bool,
     single_axis_idx: usize,
     single_axis_backwards: bool,
+    contact_frame: Option<PlaneContactFrame>,
     pub aabb_ident_cache: Aabb,
     pub aabb_cache: Aabb,
     #[cfg(debug_assertions)]
@@ -20,7 +27,11 @@ pub struct StaticPlaneShape {
 }
 
 impl StaticPlaneShape {
-    pub fn new(world_trans: Affine3A, plane_normal: Vec3A) -> Self {
+    pub fn new(
+        world_trans: Affine3A,
+        plane_normal: Vec3A,
+        contact_frame: Option<PlaneContactFrame>,
+    ) -> Self {
         debug_assert!(plane_normal.is_normalized());
 
         let [x, y, z]: [bool; 3] = plane_normal.abs().cmpge(Vec3A::splat(f32::EPSILON)).into();
@@ -39,6 +50,7 @@ impl StaticPlaneShape {
             is_single_axis,
             single_axis_idx,
             single_axis_backwards,
+            contact_frame,
             aabb_ident_cache: Aabb::ZERO,
             aabb_cache: Aabb::ZERO,
             #[cfg(debug_assertions)]
@@ -77,6 +89,10 @@ impl StaticPlaneShape {
 
     pub const fn get_plane_normal(&self) -> Vec3A {
         self.plane_normal
+    }
+
+    pub const fn contact_frame(&self) -> Option<PlaneContactFrame> {
+        self.contact_frame
     }
 
     pub fn perform_quad_raycast<T: QuadRayResultCallback>(

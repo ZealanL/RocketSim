@@ -2,7 +2,10 @@ use glam::Vec3A;
 
 use crate::bullet::{
     collision::{
-        narrowphase::persistent_manifold::{ContactAddedCallback, PersistentManifold},
+        narrowphase::{
+            gjk::ball_car_gjk_contact,
+            persistent_manifold::{ContactAddedCallback, PersistentManifold},
+        },
         shapes::{compound_shape::CompoundShape, sphere_shape::SphereShape},
     },
     dynamics::rigid_body::RigidBody,
@@ -75,23 +78,38 @@ pub fn process_collision<T: ContactAddedCallback>(
         return;
     }
 
-    let mut dist;
-    if dist_sq > f32::EPSILON {
-        dist = dist_sq.sqrt();
-        delta /= dist;
-    } else {
-        (dist, _, delta) = get_sphere_penetration(box_extents, sphere_from_local);
-        dist *= -1.0;
+    // Use the simplex witness when it gives a contact. The analytic path
+    // handles degenerate configurations.
+    let (normal_on_ball, point_on_ball, depth) = match ball_car_gjk_contact(
+        box_shape,
+        new_child_world_trans,
+        sphere_shape,
+        *sphere_trans,
+        contact_dist * contact_dist,
+    ) {
+        Some(contact) => (contact.normal, contact.point_on_ball, contact.distance),
+        None => {
+            let mut dist;
+            if dist_sq > f32::EPSILON {
+                dist = dist_sq.sqrt();
+                delta /= dist;
+            } else {
+                (dist, _, delta) = get_sphere_penetration(box_extents, sphere_from_local);
+                dist *= -1.0;
+            };
+
+            let normal_on_box = new_child_world_trans.transform_vector3a(delta);
+            let depth = dist - intersection_dist;
+
+            // The compound body is body0. The sphere body is body1. The normal on
+            // body1 points from the ball to the car. The world point on body1 is the
+            // ball surface point nearest the car.
+            let normal_on_ball = -normal_on_box;
+            let point_on_ball = sphere_trans.translation - normal_on_box * radius;
+            (normal_on_ball, point_on_ball, depth)
+        }
     };
 
-    let normal_on_box = new_child_world_trans.transform_vector3a(delta);
-    let depth = dist - intersection_dist;
-
-    // The compound body is body0. The sphere body is body1. The normal on
-    // body1 points from the ball to the car. The world point on body1 is the
-    // ball surface point nearest the car.
-    let normal_on_ball = -normal_on_box;
-    let point_on_ball = sphere_trans.translation - normal_on_box * radius;
     manifold.add_contact_point(
         obb_obj,
         sphere_obj,

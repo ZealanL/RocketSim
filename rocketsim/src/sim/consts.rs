@@ -119,6 +119,54 @@ pub mod arena {
             Vec3A::new(max_x, max_y, max_z),
         )
     }
+
+    /// Contact basis rows for the Soccar ceiling plane.
+    ///
+    /// Keep the small off-axis components for sphere contacts.
+    pub(crate) const SOCCAR_CEILING_BASIS_ROWS: [Vec3A; 3] = [
+        Vec3A::new(
+            -1.0,
+            f32::from_bits(0xb3bb_bd2e),
+            f32::from_bits(0xa809_adec),
+        ),
+        Vec3A::new(
+            f32::from_bits(0xb3bb_bd2e),
+            1.0,
+            f32::from_bits(0x33bb_bd2e),
+        ),
+        Vec3A::new(
+            f32::from_bits(0x9c00_0000),
+            f32::from_bits(0x33bb_bd2e),
+            -1.0,
+        ),
+    ];
+
+    /// Contact basis rows for the Soccar wall with an inward +X normal.
+    pub(crate) const SOCCAR_POS_X_NORMAL_BASIS_ROWS: [Vec3A; 3] =
+        [Vec3A::Z, Vec3A::Y, Vec3A::NEG_X];
+
+    /// Contact basis rows for the Soccar wall with an inward -X normal.
+    ///
+    /// Keep the small off-axis components for sphere contacts.
+    pub(crate) const SOCCAR_NEG_X_NORMAL_BASIS_ROWS: [Vec3A; 3] = [
+        Vec3A::new(
+            f32::from_bits(0x3440_0000),
+            f32::from_bits(0x9cc0_0000),
+            f32::from_bits(0xbf7f_ffff),
+        ),
+        Vec3A::new(f32::from_bits(0x2809_adec), 1.0, 0.0),
+        Vec3A::new(
+            f32::from_bits(0x3f7f_ffff),
+            f32::from_bits(0xa809_adeb),
+            f32::from_bits(0x3440_0000),
+        ),
+    ];
+
+    /// Identity contact basis rows for the Soccar floor.
+    pub(crate) const SOCCAR_AXIS_ALIGNED_BASIS_ROWS: [Vec3A; 3] = [Vec3A::X, Vec3A::Y, Vec3A::Z];
+
+    /// Origin height of the Soccar side wall planes, in uu.
+    pub(crate) const SOCCAR_SIDE_WALL_ORIGIN_Z_UU: f32 = 992.0;
 }
 
 /// Car mass, driving, jump/flip, boost, demo/bump, and spawn tuning.
@@ -426,7 +474,7 @@ pub mod ball {
     /// Ball radius in uu per mode (Snowday returns the puck radius).
     #[must_use]
     pub const fn get_radius(game_mode: GameMode) -> f32 {
-        pub const RADIUS_SOCCAR: f32 = 91.25;
+        pub const RADIUS_SOCCAR: f32 = 91.24999;
         pub const RADIUS_HOOPS: f32 = 96.3831;
         pub const RADIUS_DROPSHOT: f32 = 100.2565;
         match game_mode {
@@ -438,7 +486,7 @@ pub mod ball {
     }
 
     /// Ref: <https://www.reddit.com/r/RocketLeague/comments/bmje9l/comment/emxkwrl/?context=3>
-    pub const MASS_BT: f32 = 30.0; // Ball mass divided by 6
+    pub const MASS_BT: f32 = 30.000002; // Ball mass divided by 6
     /// Greater than ball radius because of arena mesh collision margin
     pub const REST_Z: f32 = 93.15;
     /// Ball can never exceed this angular velocity (radians/s)

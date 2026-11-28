@@ -32,6 +32,32 @@ pub(crate) struct Ball {
     pub ground_stick_applied: bool,
 }
 
+/// Round a position in uu to the tick-start position grid.
+///
+/// Body positions use this grid at the start of a tick, before contact
+/// solving. The ball-hit extra impulse must use the same quantized position
+/// for the ball and the car.
+#[inline]
+#[must_use]
+fn quantize_tick_start_position(pos: Vec3A) -> Vec3A {
+    let scale = consts::quantize::POS_SCALE;
+    (pos * scale + 0.5).floor() * (1.0 / scale)
+}
+
+/// Engine safe-normal: keep a unit vector, reject near-zero, scale otherwise.
+#[inline]
+#[must_use]
+fn ue3_safe_normal(v: Vec3A) -> Vec3A {
+    let len_sq = v.length_squared();
+    if len_sq == 1.0 {
+        return v;
+    }
+    if len_sq < 1e-8 {
+        return Vec3A::ZERO;
+    }
+    v * (1.0 / len_sq.sqrt())
+}
+
 impl Ball {
     pub(crate) fn make_ball_collision_shape(
         game_mode: GameMode,
@@ -259,7 +285,8 @@ impl Ball {
         rb: &mut RigidBody,
     ) {
         let car_forward = ue3::rotator_forward(car.state.phys.rot_mat.x_axis);
-        let rel_pos = self.state.phys.pos - car.state.phys.pos;
+        let rel_pos = quantize_tick_start_position(self.state.phys.pos)
+            - quantize_tick_start_position(car.state.phys.pos);
         let rel_vel = self.state.phys.vel - car.state.phys.vel;
 
         let rel_speed = rel_vel
@@ -283,11 +310,16 @@ impl Ball {
                 consts::ball::car_hit_impulse::Z_SCALE_NORMAL
             };
 
-            let mut hit_dir = (rel_pos * Vec3A::new(1.0, 1.0, z_scale)).normalize_or_zero();
+            // Match the engine safe-normal steps: normalize the relative
+            // position, scale Z, normalize again, then normalize the forward
+            // adjustment result.
+            let mut hit_dir = ue3_safe_normal(rel_pos);
+            hit_dir.z *= z_scale;
+            let mut hit_dir = ue3_safe_normal(hit_dir);
             let forward_dir_adjustment = car_forward
                 * hit_dir.dot(car_forward)
                 * const { 1.0 - consts::ball::car_hit_impulse::FORWARD_SCALE };
-            hit_dir = (hit_dir - forward_dir_adjustment).normalize_or_zero();
+            hit_dir = ue3_safe_normal(hit_dir - forward_dir_adjustment);
 
             let added_hit_impulse = hit_dir
                 * rel_speed

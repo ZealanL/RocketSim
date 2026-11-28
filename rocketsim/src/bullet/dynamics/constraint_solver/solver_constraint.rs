@@ -6,8 +6,10 @@ use crate::bullet::{
 };
 
 fn bullet_dot(vec0: Vec3A, vec1: Vec3A) -> f32 {
+    // Sum the three products from left to right. The other association changes
+    // the last bits of the solver rows and the final contact response.
     let result = vec0 * vec1;
-    result.x + (result.y + result.z)
+    (result.x + result.y) + result.z
 }
 
 #[derive(Clone, Copy, Default)]

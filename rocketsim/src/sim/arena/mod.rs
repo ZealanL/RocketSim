@@ -8,6 +8,7 @@ mod base;
 mod batch;
 mod bump_demo;
 mod contacts;
+mod planes;
 mod user_raycast;
 
 pub use arena_buffers::*;
