@@ -1,7 +1,29 @@
+use std::sync::Once;
+
 use glam::{Mat3A, Vec3A};
 use rocketsim::{
-    ActivationState, Arena, ArenaConfig, BallState, CarBodyConfig, GameMode, MutatorConfig, Team,
+    ActivationState, Arena, ArenaConfig, BallRotationMode, BallState, CarBodyConfig, GameMode,
+    MutatorConfig, Team,
 };
+
+fn ensure_collision_meshes() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        rocketsim::init(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../collision_meshes"),
+            true,
+        )
+        .unwrap();
+    });
+}
+
+fn max_abs_diff(a: Mat3A, b: Mat3A) -> f32 {
+    a.to_cols_array()
+        .iter()
+        .zip(b.to_cols_array())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max)
+}
 
 #[test]
 fn sleep_preserves_pose_and_explicit_wake_restores_motion() {
@@ -400,6 +422,87 @@ fn no_ball_rot_keeps_identity_without_removing_angular_velocity() {
         }
         assert_ne!(arena.get_car_state(car_idx).phys.rot_mat, Mat3A::IDENTITY);
     }
+}
+
+#[test]
+fn locked_ball_rotation_preserves_import_and_quantizes() {
+    let imported = Mat3A::from_rotation_z(0.7);
+    let mut arena = Arena::new_with_config(
+        ArenaConfig::new(GameMode::TheVoid).with_ball_rotation(BallRotationMode::Locked),
+    );
+
+    let mut state = BallState::DEFAULT;
+    state.phys.pos = Vec3A::new(0.0, 0.0, 1000.0);
+    state.phys.rot_mat = imported;
+    state.phys.ang_vel = Vec3A::new(1.0, 2.0, 3.0);
+    state.wake();
+    arena.set_ball_state(state);
+    assert_eq!(arena.get_ball_state().rot_mat, imported);
+
+    let mut reference = Arena::new(GameMode::TheVoid);
+    let mut reference_state = state;
+    reference_state.phys.ang_vel = Vec3A::ZERO;
+    reference.set_ball_state(reference_state);
+    reference.step_tick();
+    let quantized = reference.get_ball_state().rot_mat;
+    assert_ne!(quantized, imported);
+
+    arena.step_tick();
+    let first = *arena.get_ball_state();
+    assert!(
+        max_abs_diff(first.rot_mat, quantized) < 1.0e-5,
+        "the locked orientation must use the tick-start quantization"
+    );
+    assert_ne!(first.rot_mat, Mat3A::IDENTITY);
+    assert_ne!(first.ang_vel, Vec3A::ZERO);
+
+    arena.step_tick();
+    assert_eq!(arena.get_ball_state().rot_mat, first.rot_mat);
+}
+
+#[test]
+fn no_ball_rot_takes_precedence_over_locked_rotation() {
+    let mut arena = Arena::new_with_config(
+        ArenaConfig::new(GameMode::TheVoid)
+            .with_no_ball_rot(true)
+            .with_ball_rotation(BallRotationMode::Locked),
+    );
+
+    let mut ball = BallState::DEFAULT;
+    ball.phys.pos = Vec3A::new(0.0, 0.0, 1000.0);
+    ball.phys.rot_mat = Mat3A::from_rotation_z(0.7);
+    ball.phys.ang_vel = Vec3A::new(1.0, 2.0, 3.0);
+    ball.wake();
+    arena.set_ball_state(ball);
+
+    assert_eq!(arena.get_ball_state().rot_mat, Mat3A::IDENTITY);
+    arena.step_tick();
+    assert_eq!(arena.get_ball_state().rot_mat, Mat3A::IDENTITY);
+    assert_ne!(arena.get_ball_state().ang_vel, Vec3A::ZERO);
+}
+
+#[test]
+fn locked_ball_rotation_does_not_apply_to_snowday_puck() {
+    ensure_collision_meshes();
+    let mut arena = Arena::new_with_config(
+        ArenaConfig::new(GameMode::Snowday).with_ball_rotation(BallRotationMode::Locked),
+    );
+
+    let mut state = BallState::DEFAULT;
+    state.phys.pos = Vec3A::new(0.0, 0.0, 1000.0);
+    state.phys.rot_mat = Mat3A::from_rotation_z(0.7);
+    state.phys.ang_vel = Vec3A::new(1.0, 2.0, 3.0);
+    state.wake();
+    arena.set_ball_state(state);
+
+    arena.step_tick();
+    let first = arena.get_ball_state().rot_mat;
+    arena.step_tick();
+    let second = arena.get_ball_state().rot_mat;
+    assert_ne!(
+        first, second,
+        "the Snowday puck must keep integrating rotation"
+    );
 }
 
 #[test]

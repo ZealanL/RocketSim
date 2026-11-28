@@ -203,6 +203,7 @@ impl Arena {
             &mut bullet_world,
             &config.mutators,
             config.no_ball_rot,
+            config.ball_rotation,
         );
 
         let boost_pad_grid =

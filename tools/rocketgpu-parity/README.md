@@ -165,7 +165,8 @@ The scenario set covers:
 - A rotating car, air controls, and boost.
 - Over-speed linear and angular velocity.
 - Soccar ground coast, drive, boost, and jump.
-- `no_ball_rot=1` ball behavior.
+- `no_ball_rot=1` ball behavior. The Rust worker selects
+  `BallRotationMode::Locked` so that orientation quantization still applies.
 - Tiny controls that quantize to zero.
 - Psyclops (three-wheel) full stick with auto-flip.
 - A side-wall rebound and an off-center car hit on the ball.

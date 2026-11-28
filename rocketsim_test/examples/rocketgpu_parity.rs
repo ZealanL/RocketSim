@@ -18,8 +18,8 @@ use std::{
 };
 
 use rocketsim::{
-    Arena, ArenaConfig, BallState, CarBodyConfig, CarControls, CarCore, CarState, CarTuning,
-    GameMode, Mat3A, PhysState, Team, Vec3A,
+    Arena, ArenaConfig, BallRotationMode, BallState, CarBodyConfig, CarControls, CarCore, CarState,
+    CarTuning, GameMode, Mat3A, PhysState, Team, Vec3A,
 };
 
 const SCHEMA: &str = "\
@@ -634,7 +634,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 
     let config = ArenaConfig::new(scenario.mode)
-        .with_no_ball_rot(scenario.no_ball_rot)
+        .with_ball_rotation(if scenario.no_ball_rot {
+            BallRotationMode::Locked
+        } else {
+            BallRotationMode::Simulated
+        })
         .with_rng_seed(scenario.seed);
     let mut arena = Arena::new_with_config(config);
 
@@ -645,15 +649,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let ball_rot = if scenario.no_ball_rot {
-        Mat3A::IDENTITY
-    } else {
-        scenario.ball.rot
-    };
     let mut ball = BallState::DEFAULT;
     ball.phys = PhysState {
         pos: scenario.ball.pos,
-        rot_mat: ball_rot,
+        rot_mat: scenario.ball.rot,
         vel: scenario.ball.vel,
         ang_vel: scenario.ball.ang_vel,
     };

@@ -79,6 +79,9 @@ pub enum CollisionFlags {
     /// The world matrix is identity and its translation is zero.
     /// Transform setters maintain this bit. Signed zeros compare equal.
     IdentityTransform = (1 << 6),
+    /// Do not integrate rotation from angular velocity. Keep the current
+    /// world matrix and angular velocity. Transform setters accept rotations.
+    LockRotation = (1 << 7),
 }
 
 impl BitOrAssign<CollisionFlags> for u8 {
@@ -519,7 +522,9 @@ impl RigidBody {
         let mut trans = self.world_trans;
         let mut quat = self.world_quat;
 
-        if (self.collision_flags & CollisionFlags::NoAngularMotion) != 0 {
+        if (self.collision_flags & (CollisionFlags::NoAngularMotion | CollisionFlags::LockRotation))
+            != 0
+        {
             integrate_trans_no_rot(&mut trans.translation, self.lin_vel, time_step);
         } else {
             integrate_trans(&mut trans, &mut quat, self.lin_vel, self.ang_vel, time_step);

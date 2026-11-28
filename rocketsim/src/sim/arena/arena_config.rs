@@ -25,6 +25,20 @@ pub enum ArenaMemWeightMode {
     Light,
 }
 
+/// How the arena simulates the sphere ball's rotation.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BallRotationMode {
+    /// Integrate rotation from angular velocity. This is the default.
+    #[default]
+    Simulated,
+    /// Do not integrate rotation. Keep the supplied orientation.
+    ///
+    /// The tick-start quaternion quantization still applies. Angular velocity
+    /// stays active for contacts. This mode applies only to the sphere ball.
+    Locked,
+}
+
 /// Settings used to build an [`crate::Arena`].
 ///
 /// Start with [`ArenaConfig::new`] (or [`ArenaConfig::DEFAULT` for Soccar)
@@ -46,7 +60,13 @@ pub struct ArenaConfig {
     pub max_aabb_len: f32,
     /// Keep the sphere ball's rotation at identity. Ignore supplied rotations.
     /// Angular velocity still affects contacts. This does not apply to the puck.
+    /// This takes precedence over [`ArenaConfig::ball_rotation`].
     pub no_ball_rot: bool,
+    /// Ball rotation simulation mode.
+    ///
+    /// [`ArenaConfig::no_ball_rot`] takes precedence when it is true.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub ball_rotation: BallRotationMode,
     /// Use this boost-pad list instead of the mode's default layout.
     /// Pads are re-sorted to RLBot/RLGym order (Y, then X). Their XY
     /// acquisition circles must not overlap. Their radii are 208 uu for big
@@ -75,6 +95,7 @@ impl ArenaConfig {
         max_pos: Vec3A::new(5600., 6000., 2200.),
         max_aabb_len: 370.,
         no_ball_rot: false,
+        ball_rotation: BallRotationMode::Simulated,
         custom_boost_pads: None,
         rng_seed: None,
     };
@@ -125,9 +146,22 @@ impl ArenaConfig {
     }
 
     /// Keep the sphere ball's rotation at identity without removing angular velocity.
+    ///
+    /// This takes precedence over [`ArenaConfig::ball_rotation`].
     #[must_use]
     pub fn with_no_ball_rot(mut self, no_ball_rot: bool) -> Self {
         self.no_ball_rot = no_ball_rot;
+        self
+    }
+
+    /// Select how the sphere ball simulates rotation.
+    ///
+    /// [`BallRotationMode::Locked`] keeps the imported orientation and applies
+    /// the tick-start quaternion quantization. It does not remove angular
+    /// velocity. [`ArenaConfig::no_ball_rot`] takes precedence when it is true.
+    #[must_use]
+    pub fn with_ball_rotation(mut self, ball_rotation: BallRotationMode) -> Self {
+        self.ball_rotation = ball_rotation;
         self
     }
 

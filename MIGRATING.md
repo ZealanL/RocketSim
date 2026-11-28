@@ -72,6 +72,14 @@ identity or the custom demo respawn height. The viewer infers the preset from
 geometry on protocol 1 connections. Do not use an arena snapshot as a portable
 physics copy.
 
+### Lock ball rotation without forcing identity
+
+Use `ArenaConfig::with_ball_rotation(BallRotationMode::Locked)` to skip
+integration of the sphere ball's orientation. The arena still quantizes the
+orientation at tick start and uses angular velocity for contacts.
+`with_no_ball_rot(true)` still forces identity and takes precedence. Neither
+option applies to the Snowday puck.
+
 ### Read bot observations only when needed
 
 The default `rlbot` feature exposes `rocketsim::rlbot::v5`. It adds no

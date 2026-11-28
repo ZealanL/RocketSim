@@ -1,9 +1,9 @@
 use std::f32::consts::TAU;
 
-use glam::{Affine3A, Vec2, Vec3A};
+use glam::{Affine3A, Mat3A, Vec2, Vec3A};
 
 use crate::{
-    BallState, Car, GameMode, MutatorConfig, Team, TileDamageState, TileStates,
+    BallRotationMode, BallState, Car, GameMode, MutatorConfig, Team, TileDamageState, TileStates,
     bullet::{
         collision::{
             broadphase::CollisionFilterGroups,
@@ -30,6 +30,8 @@ pub(crate) struct Ball {
     pub state: BallState,
     pub rigid_body_idx: usize,
     pub ground_stick_applied: bool,
+    rotation_mode: BallRotationMode,
+    locked_rot_mat: Mat3A,
 }
 
 /// Round a position in uu to the tick-start position grid.
@@ -99,6 +101,7 @@ impl Ball {
         bullet_world: &mut DiscreteDynamicsWorld,
         mutator_config: &MutatorConfig,
         no_rot: bool,
+        ball_rotation: BallRotationMode,
     ) -> Self {
         let (collision_shape, local_inertia) =
             Self::make_ball_collision_shape(game_mode, mutator_config);
@@ -121,9 +124,19 @@ impl Ball {
         body.user_idx = UserInfoType::Ball;
         body.collision_flags |= CollisionFlags::CanSleep;
         body.collision_flags |= CollisionFlags::CustomMaterialCallback;
-        if no_rot && matches!(body.get_collision_shape(), CollisionShapes::Sphere(_)) {
-            body.collision_flags |= CollisionFlags::NoAngularMotion;
+        let sphere = matches!(body.get_collision_shape(), CollisionShapes::Sphere(_));
+        if sphere {
+            if no_rot {
+                body.collision_flags |= CollisionFlags::NoAngularMotion;
+            } else if ball_rotation == BallRotationMode::Locked {
+                body.collision_flags |= CollisionFlags::LockRotation;
+            }
         }
+        let rotation_mode = if sphere && !no_rot {
+            ball_rotation
+        } else {
+            BallRotationMode::Simulated
+        };
 
         let rigid_body_idx = bullet_world.add_rigid_body(
             body,
@@ -137,6 +150,8 @@ impl Ball {
             state: BallState::DEFAULT,
             rigid_body_idx,
             ground_stick_applied: false,
+            rotation_mode,
+            locked_rot_mat: Mat3A::IDENTITY,
         }
     }
 
@@ -166,6 +181,10 @@ impl Ball {
     }
 
     pub(crate) fn pre_tick_update(&mut self, rb: &mut RigidBody, game_mode: GameMode) {
+        if self.rotation_mode == BallRotationMode::Locked {
+            self.locked_rot_mat = rb.get_world_trans().matrix3;
+        }
+
         match game_mode {
             GameMode::Heatseeker => {
                 if self.state.hs_info.y_target_dir == 0 {
@@ -267,9 +286,15 @@ impl Ball {
         self.state.phys.vel = rb.lin_vel * BT_TO_UU;
         self.state.phys.ang_vel = rb.ang_vel;
 
-        let trans = *rb.get_world_trans();
+        let mut trans = *rb.get_world_trans();
         self.state.phys.pos = trans.translation * BT_TO_UU;
-        self.state.phys.rot_mat = trans.matrix3;
+        if self.rotation_mode == BallRotationMode::Locked {
+            trans.matrix3 = self.locked_rot_mat;
+            rb.set_world_trans(trans);
+            self.state.phys.rot_mat = self.locked_rot_mat;
+        } else {
+            self.state.phys.rot_mat = trans.matrix3;
+        }
         self.state.activation_state = rb.activation_state();
         self.state.deactivation_time = rb.deactivation_time;
 
