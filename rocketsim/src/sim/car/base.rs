@@ -812,9 +812,10 @@ impl Car {
             self.state.demo_respawn_timer = (self.state.demo_respawn_timer - TICK_TIME).max(0.0);
 
             if self.state.demo_respawn_timer == 0.0 {
+                // The new body gets this tick's input and a clear input history.
+                let controls = self.state.controls;
                 self.respawn(rb, rng, game_mode, mutator_config.car_spawn_boost_amount);
-                // The respawn tick is simulated. The body was disabled on the
-                // previous tick, so fall through to activate and update it.
+                self.state.controls = controls;
             } else {
                 rb.set_activation_state(ActivationState::DisableSimulation);
                 rb.collision_flags |= CollisionFlags::NoContactResponse as u8;
