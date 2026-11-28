@@ -71,6 +71,14 @@ disabled-strategies = ["quick-install"]
 pkg-fmt = "zip"
 """
         (viewer / "Cargo.toml").write_text(metadata, encoding="utf-8")
+        adapter = self.root / "rlbot-rocketsim"
+        adapter.mkdir()
+        (adapter / "Cargo.toml").write_text(
+            '[package]\nname = "rlbot-rocketsim"\nversion.workspace = true\n'
+            '[dependencies]\n'
+            'rocketsim = { path = "../rocketsim", version = "0.3.0" }\n',
+            encoding="utf-8",
+        )
         (self.root / "LICENSE").write_text("license", encoding="utf-8")
 
     def _binary_file_names(self, target):
@@ -117,6 +125,28 @@ pkg-fmt = "zip"
         path = self.root / "rocketsim_vis" / "Cargo.toml"
         path.write_text(path.read_text(encoding="utf-8").replace('version = "0.3.0"', 'version = "1.0.0"'), encoding="utf-8")
         with self.assertRaisesRegex(release.ReleaseError, "Dependency rocketsim version"):
+            release.check(self.root)
+
+    def test_check_rejects_adapter_dependency_version_mismatch(self):
+        path = self.root / "rlbot-rocketsim" / "Cargo.toml"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                'version = "0.3.0"', 'version = "1.0.0"'
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(release.ReleaseError, "Dependency rocketsim version"):
+            release.check(self.root)
+
+    def test_check_rejects_adapter_package_version_mismatch(self):
+        path = self.root / "rlbot-rocketsim" / "Cargo.toml"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "version.workspace = true", 'version = "9.9.9"'
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(release.ReleaseError, "Package version does not match"):
             release.check(self.root)
 
     def test_check_rejects_missing_release_or_extra_default_binaries(self):

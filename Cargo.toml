@@ -9,6 +9,14 @@ package.keywords = ["physics", "rocket-league", "simulation"]
 package.categories = ["game-development", "simulation"]
 resolver = "3"
 members = [
+  "rlbot-rocketsim",
+  "rocketsim",
+  "rocketsim_test",
+  "rocketsim_vis",
+  "rocketsim_viewer",
+]
+# Build the RLBot adapter only when selected or checking the whole workspace.
+default-members = [
   "rocketsim",
   "rocketsim_test",
   "rocketsim_vis",

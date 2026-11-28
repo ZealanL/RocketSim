@@ -1,0 +1,21 @@
+[package]
+name = "rlbot-rocketsim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Conversions and stateful enrichment between RLBot packets and RocketSim"
+readme = "README.md"
+repository.workspace = true
+license.workspace = true
+keywords = ["bots", "rlbot", "rocket-league", "rocketsim", "simulation"]
+categories.workspace = true
+exclude = ["AGENTS.md"]
+
+[dependencies]
+glam.workspace = true
+rlbot = { version = "0.7.0", default-features = false }
+rocketsim = { version = "0.4.0", path = "../rocketsim", default-features = false, features = ["rlbot"] }
+thiserror = "2.0.18"
+
+[lints.clippy]
+all = "warn"

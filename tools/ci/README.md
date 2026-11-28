@@ -15,14 +15,13 @@ The checks include:
 
 - Documentation tests and a headless viewer `--help` check.
 - Release metadata, archive-tool, and mesh-fixture tests.
-- Core source-package verification.
+- Core and RLBot adapter source-package verification.
 
 Linux tests run serially. The optional C++ comparison backend uses
 process-global state and can fail when its tests run concurrently.
 
 The viewer `--help` check uses `--profile test` to reuse compatible dependency
 artifacts from the test build. It does not need the optimized `dev` build.
-
 
 Workspace CI does not enable `rocketsim_test/v2`. This feature builds
 `rocketsim-rs` 0.37.0, which fails with GCC 11 on its `constexpr` pointer
@@ -31,6 +30,23 @@ accessors. Use GCC 13 to test the optional C++ backend.
 The jobs use the root `Cargo.lock` with `--locked`. Keep this file in Git.
 GitHub Actions dependencies are pinned to commit IDs. Update the IDs when you
 update the corresponding actions.
+
+## RLBot adapter package
+
+The `rlbot-rocketsim` adapter inherits the workspace version. Its `rocketsim`
+dependency must use that same version.
+
+CI checks both source packages together:
+
+```sh
+cargo package --locked -p rocketsim -p rlbot-rocketsim
+```
+
+The release metadata check rejects an adapter package or dependency version
+that differs from the workspace version.
+
+Publish the adapter after the matching `rocketsim` version is on crates.io. The
+current workflows do not publish it.
 
 ## Collision mesh fixtures
 
@@ -78,8 +94,8 @@ has a SHA-256 checksum file. The draft release also has a `SHA256SUMS` file.
 ## Create a release
 
 1. Update `workspace.package.version` in `Cargo.toml`.
-2. Update the internal dependency versions in `rocketsim_vis/Cargo.toml` and
-   `rocketsim_viewer/Cargo.toml`.
+2. Update the internal dependency versions in `rocketsim_vis/Cargo.toml`,
+   `rocketsim_viewer/Cargo.toml`, and `rlbot-rocketsim/Cargo.toml`.
 3. Update the root `Cargo.lock`. Commit the version and lockfile changes.
 4. Wait for CI to pass.
 5. Push a version tag that exactly matches the workspace version. For example:
@@ -122,6 +138,14 @@ The workflow does not publish crates or publish the draft automatically.
    ```sh
    cargo publish --locked -p rocketsim_viewer
    ```
+
+5. Publish the adapter after the matching `rocketsim` release is on crates.io:
+
+   ```sh
+   cargo publish --locked -p rlbot-rocketsim
+   ```
+
+   The workflows do not publish it now.
 
 The public GitHub assets must be available before users install the viewer
 with `cargo binstall`. Its metadata uses this URL pattern:

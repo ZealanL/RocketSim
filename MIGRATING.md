@@ -87,6 +87,9 @@ timeout can report `-1` one tick before a car returns to physics. The boost
 observation uses the configured spawn boost on that tick. The adapter does
 not supply an early respawn pose or encode RLBot packets.
 
+Use the separate [`rlbot-rocketsim`](rlbot-rocketsim/README.md) workspace
+crate for RLBot packet conversion and enrichment.
+
 ---
 
 ## From 0.2 to 0.3

@@ -45,8 +45,8 @@ jobs:
       - run: cargo clippy --locked -p rocketsim --all-targets --all-features -- -D warnings
       - run: python -m unittest discover -s tools/ci -v
       - run: python tools/ci/release.py check
-      - name: Verify the core source package
-        run: cargo package --locked -p rocketsim
+      - name: Verify the core and adapter source packages
+        run: cargo package --locked -p rocketsim -p rlbot-rocketsim
 
   msrv:
     name: Rust 1.95 minimum version

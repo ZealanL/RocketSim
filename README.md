@@ -15,11 +15,12 @@ car bodies, boost pads, and random seeds.
 | Task | Crate |
 | --- | --- |
 | Run a simulation without a window | [`rocketsim`](rocketsim/README.md) |
+| Convert between RLBot v5 packets and RocketSim state | [`rlbot-rocketsim`](rlbot-rocketsim/README.md) |
 | Connect your simulation to a viewer | [`rocketsim_vis`](rocketsim_vis/README.md) |
 | View an arena or drive a car | [`rocketsim_viewer`](rocketsim_viewer/README.md) |
 
-The viewer is optional. Simulation applications do not need the viewer's
-graphics dependencies.
+The viewer and RLBot adapter are optional. The core crate does not depend on
+graphics libraries or the RLBot client.
 
 ## Add RocketSim to your application
 

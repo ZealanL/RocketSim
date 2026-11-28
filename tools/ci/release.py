@@ -50,6 +50,7 @@ def package_version(root: Path) -> str:
     _manifest_version(root / "rocketsim_viewer" / "Cargo.toml", version)
     _manifest_version(root / "rocketsim" / "Cargo.toml", version)
     _manifest_version(root / "rocketsim_vis" / "Cargo.toml", version)
+    _manifest_version(root / "rlbot-rocketsim" / "Cargo.toml", version)
     return version
 
 
@@ -113,6 +114,9 @@ def check(root: Path, tag: str | None = None) -> str:
     _check_dependency(vis_manifest, "rocketsim", version, vis_path)
     _check_dependency(viewer_manifest, "rocketsim", version, viewer_path)
     _check_dependency(viewer_manifest, "rocketsim_vis", version, viewer_path)
+    adapter_path = root / "rlbot-rocketsim" / "Cargo.toml"
+    adapter_manifest = _load_toml(adapter_path)
+    _check_dependency(adapter_manifest, "rocketsim", version, adapter_path)
 
     metadata = viewer.get("metadata", {}).get("binstall", {})
     if metadata.get("pkg-url") != PKG_URL:

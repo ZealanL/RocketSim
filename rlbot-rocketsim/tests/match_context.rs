@@ -1,0 +1,369 @@
+mod support;
+
+use rlbot_rocketsim::{
+    EnrichmentError, GameStateEnricher, MatchContext, MatchContextError,
+    rlbot::flat::{
+        BoostPad, BoostPadState, BoxShape, CollisionShape, CustomBot, FieldInfo, GameMode,
+        GamePacket, MatchConfiguration, Physics, PlayerClass, PlayerConfiguration, PlayerInfo,
+        PlayerLoadout, SphereShape, Vector3,
+    },
+    rocketsim::CarBodyConfig,
+};
+
+fn match_config(car_id: u32) -> MatchConfiguration {
+    MatchConfiguration {
+        game_mode: GameMode::Soccar,
+        player_configurations: vec![PlayerConfiguration {
+            variety: PlayerClass::CustomBot(Box::new(CustomBot {
+                loadout: Some(Box::new(PlayerLoadout {
+                    car_id,
+                    ..PlayerLoadout::default()
+                })),
+                ..CustomBot::default()
+            })),
+            team: 0,
+            player_id: 7,
+        }],
+        ..MatchConfiguration::default()
+    }
+}
+
+fn field_info() -> FieldInfo {
+    FieldInfo {
+        boost_pads: vec![BoostPad {
+            location: Vector3 {
+                x: 100.0,
+                y: 200.0,
+                z: 70.0,
+            },
+            is_full_boost: true,
+        }],
+        ..FieldInfo::default()
+    }
+}
+
+fn standard_ball() -> rlbot_rocketsim::rlbot::flat::BallInfo {
+    rlbot_rocketsim::rlbot::flat::BallInfo {
+        physics: Physics::default(),
+        shape: CollisionShape::SphereShape(Box::new(SphereShape { diameter: 182.0 })),
+        charge_level: -1,
+        target_speed: 0.0,
+    }
+}
+
+fn dominus_player() -> PlayerInfo {
+    let config = CarBodyConfig::DOMINUS;
+    PlayerInfo {
+        physics: Physics {
+            location: Vector3 {
+                x: 10.0,
+                y: 20.0,
+                z: 30.0,
+            },
+            ..Physics::default()
+        },
+        hitbox: Box::new(BoxShape {
+            length: config.hitbox_size().x,
+            width: config.hitbox_size().y,
+            height: config.hitbox_size().z,
+        }),
+        hitbox_offset: Vector3 {
+            x: config.hitbox_pos_offset().x,
+            y: config.hitbox_pos_offset().y,
+            z: config.hitbox_pos_offset().z,
+        },
+        player_id: 7,
+        team: 0,
+        dodge_timeout: -1.0,
+        demolished_timeout: -1.0,
+        ..PlayerInfo::default()
+    }
+}
+
+fn valid_packet(frame: u32) -> GamePacket {
+    let mut packet = GamePacket::default();
+    packet.match_info.frame_num = frame;
+    packet.match_info.match_phase = rlbot_rocketsim::rlbot::flat::MatchPhase::Active;
+    packet.match_info.world_gravity_z = -650.0;
+    packet.players.push(dominus_player());
+    packet.balls.push(standard_ball());
+    packet.boost_pads.push(BoostPadState {
+        is_active: false,
+        timer: 4.25,
+    });
+    packet
+}
+
+fn populated_enricher() -> GameStateEnricher {
+    support::init_meshes();
+
+    let context = MatchContext::new(&match_config(29), &field_info()).unwrap();
+    let mut enricher = GameStateEnricher::from_match_context(context);
+    enricher.update(&valid_packet(1)).unwrap();
+    enricher.update(&valid_packet(2)).unwrap();
+    enricher
+}
+
+fn assert_matches_control_after_invalid_packet(mut invalid: GamePacket, expected: EnrichmentError) {
+    let mut enricher = populated_enricher();
+    let mut control = populated_enricher();
+
+    let before_arena = format!("{:?}", enricher.arena_state());
+    let before_ball = format!("{:?}", enricher.ball_state());
+    let before_car = format!("{:?}", enricher.car_state_by_player_id(7).unwrap());
+    let before_history = enricher.car_conversion_history_by_player_id(7).unwrap();
+    let before_tick = enricher.arena().tick_count();
+    let before_gravity = enricher.arena().get_config().mutators.gravity;
+    let before_pad = format!("{:?}", enricher.arena().get_boost_pad_state(0));
+
+    assert_eq!(enricher.update(&invalid), Err(expected));
+    assert_eq!(format!("{:?}", enricher.arena_state()), before_arena);
+    assert_eq!(format!("{:?}", enricher.ball_state()), before_ball);
+    assert_eq!(
+        format!("{:?}", enricher.car_state_by_player_id(7).unwrap()),
+        before_car
+    );
+    assert_eq!(
+        enricher.car_conversion_history_by_player_id(7).unwrap(),
+        before_history
+    );
+    assert_eq!(enricher.arena().tick_count(), before_tick);
+    assert_eq!(
+        enricher.arena().get_config().mutators.gravity,
+        before_gravity
+    );
+    assert_eq!(
+        format!("{:?}", enricher.arena().get_boost_pad_state(0)),
+        before_pad
+    );
+
+    invalid.match_info.frame_num = 3;
+    invalid.match_info.world_gravity_z = -650.0;
+    invalid.players = vec![dominus_player()];
+    invalid.balls = vec![standard_ball()];
+    invalid.boost_pads = vec![BoostPadState {
+        is_active: false,
+        timer: 4.25,
+    }];
+
+    let actual = enricher.update(&invalid).unwrap();
+    let expected = control.update(&invalid).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        format!("{:?}", enricher.arena_state()),
+        format!("{:?}", control.arena_state())
+    );
+    assert_eq!(
+        enricher.car_conversion_history_by_player_id(7),
+        control.car_conversion_history_by_player_id(7)
+    );
+}
+
+#[test]
+fn packet_error_with_rollback_gravity_change_and_departure_keeps_populated_enricher_unchanged() {
+    let mut invalid = valid_packet(1);
+    invalid.match_info.world_gravity_z = -500.0;
+    invalid.players.clear();
+    invalid.boost_pads.clear();
+
+    assert_matches_control_after_invalid_packet(
+        invalid,
+        EnrichmentError::MatchContext(MatchContextError::BoostPadCountMismatch {
+            packet: 0,
+            arena: 1,
+        }),
+    );
+}
+
+#[test]
+fn packet_error_after_rebuild_trigger_preserves_populated_state() {
+    let mut invalid = valid_packet(1);
+    invalid.match_info.world_gravity_z = -500.0;
+    invalid.players[0].team = 2;
+
+    assert_matches_control_after_invalid_packet(
+        invalid,
+        EnrichmentError::InvalidTeam {
+            player_index: 0,
+            team: 2,
+        },
+    );
+}
+
+#[test]
+fn builds_match_from_config_field_and_packet_data() {
+    support::init_meshes();
+
+    let context = MatchContext::new(&match_config(29), &field_info()).unwrap();
+    let mut enricher = GameStateEnricher::from_match_context(context);
+    let mut packet = GamePacket::default();
+    packet.match_info.frame_num = 1;
+    packet.players.push(dominus_player());
+    packet.boost_pads.push(BoostPadState {
+        is_active: false,
+        timer: 4.25,
+    });
+    let mut ball = standard_ball();
+    ball.physics.location = Vector3 {
+        x: 500.0,
+        y: -600.0,
+        z: 700.0,
+    };
+    packet.balls.push(ball);
+
+    enricher.update(&packet).unwrap();
+
+    assert_eq!(
+        enricher.arena().get_car_info(0).config,
+        CarBodyConfig::DOMINUS
+    );
+    assert_eq!(enricher.arena().get_car_info(0).idx, 0);
+    assert_eq!(enricher.ball_state().phys.pos.x, 500.0);
+    // RLBot's timer is elapsed since pickup; RocketSim's cooldown is time remaining.
+    assert!((enricher.arena().get_boost_pad_state(0).cooldown - 5.75).abs() < 1e-5);
+    assert_eq!(enricher.arena().get_boost_pad_config(0).pos.x, 100.0);
+}
+
+#[test]
+fn rejects_non_soccar_modes() {
+    for mode in [
+        GameMode::Rumble,
+        GameMode::Hoops,
+        GameMode::Dropshot,
+        GameMode::Snowday,
+        GameMode::Heatseeker,
+        GameMode::Gridiron,
+        GameMode::Knockout,
+    ] {
+        let mut config = match_config(29);
+        config.game_mode = mode;
+        assert_eq!(
+            MatchContext::new(&config, &field_info()).unwrap_err(),
+            MatchContextError::UnsupportedGameMode(mode)
+        );
+    }
+}
+
+#[test]
+fn rejects_duplicate_configured_player_ids() {
+    let mut config = match_config(29);
+    config
+        .player_configurations
+        .push(config.player_configurations[0].clone());
+
+    assert_eq!(
+        MatchContext::new(&config, &field_info()).unwrap_err(),
+        MatchContextError::DuplicatePlayerId { player_id: 7 }
+    );
+}
+
+#[test]
+fn requires_all_boost_pad_states() {
+    support::init_meshes();
+
+    let context = MatchContext::new(&match_config(29), &field_info()).unwrap();
+    let mut enricher = GameStateEnricher::from_match_context(context);
+    let mut packet = GamePacket::default();
+    packet.players.push(dominus_player());
+    packet.balls.push(standard_ball());
+
+    assert_eq!(
+        enricher.update(&packet),
+        Err(EnrichmentError::MatchContext(
+            MatchContextError::BoostPadCountMismatch {
+                packet: 0,
+                arena: 1,
+            }
+        ))
+    );
+}
+
+#[test]
+fn requires_exactly_one_ball() {
+    support::init_meshes();
+
+    let context = MatchContext::new(&match_config(29), &field_info()).unwrap();
+    let mut enricher = GameStateEnricher::from_match_context(context);
+    let mut packet = GamePacket::default();
+    packet.players.push(dominus_player());
+
+    assert_eq!(
+        enricher.update(&packet),
+        Err(EnrichmentError::BallCount { count: 0 })
+    );
+
+    packet.balls.push(standard_ball());
+    packet.balls.push(packet.balls[0].clone());
+
+    assert_eq!(
+        enricher.update(&packet),
+        Err(EnrichmentError::BallCount { count: 2 })
+    );
+}
+
+#[test]
+fn rejects_incompatible_ball_shape() {
+    support::init_meshes();
+
+    let context = MatchContext::new(&match_config(29), &field_info()).unwrap();
+    let mut enricher = GameStateEnricher::from_match_context(context);
+    let mut packet = GamePacket::default();
+    packet.players.push(dominus_player());
+    packet.balls.push(rlbot_rocketsim::rlbot::flat::BallInfo {
+        physics: Physics::default(),
+        shape: CollisionShape::BoxShape(Box::new(BoxShape {
+            length: 100.0,
+            width: 100.0,
+            height: 100.0,
+        })),
+        charge_level: -1,
+        target_speed: 0.0,
+    });
+
+    assert!(matches!(
+        enricher.update(&packet),
+        Err(EnrichmentError::BallShape {
+            shape: "box",
+            mode: rlbot_rocketsim::rocketsim::GameMode::Soccar,
+        })
+    ));
+    assert_eq!(enricher.arena().num_cars(), 0);
+}
+
+#[test]
+fn rejects_hitbox_that_disagrees_with_loadout() {
+    support::init_meshes();
+
+    let context = MatchContext::new(&match_config(29), &field_info()).unwrap();
+    let mut enricher = GameStateEnricher::from_match_context(context);
+    let mut player = dominus_player();
+    player.hitbox.length = CarBodyConfig::OCTANE.hitbox_size().x;
+    let mut packet = GamePacket::default();
+    packet.players.push(player);
+    packet.balls.push(standard_ball());
+    packet.boost_pads.push(BoostPadState {
+        is_active: true,
+        timer: 0.0,
+    });
+
+    assert_eq!(
+        enricher.update(&packet),
+        Err(EnrichmentError::MatchContext(
+            MatchContextError::HitboxMismatch {
+                player_index: 0,
+                player_id: 7,
+            }
+        ))
+    );
+}
+
+#[test]
+fn rejects_unknown_car_product_id() {
+    assert!(matches!(
+        MatchContext::new(&match_config(u32::MAX), &field_info()),
+        Err(MatchContextError::UnknownCarProductId {
+            player_id: 7,
+            product_id: u32::MAX,
+        })
+    ));
+}
