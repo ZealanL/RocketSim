@@ -1,6 +1,5 @@
 pub mod box_shape;
 pub mod bvh_triangle_mesh_shape;
-pub mod collision_margin;
 pub mod collision_shape;
 pub mod compound_shape;
 pub mod convex_hull_shape;
@@ -14,3 +13,5 @@ pub(super) mod triangle_info_map;
 pub mod triangle_mesh;
 mod triangle_mesh_shape;
 pub(super) mod triangle_shape;
+
+pub const CONVEX_DISTANCE_MARGIN: f32 = 0.04;

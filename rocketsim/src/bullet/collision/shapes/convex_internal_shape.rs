@@ -1,6 +1,6 @@
 use glam::Vec3A;
 
-use super::collision_margin::CONVEX_DISTANCE_MARGIN;
+use super::CONVEX_DISTANCE_MARGIN;
 
 #[derive(Clone, Copy)]
 pub struct ConvexInternalShape {
