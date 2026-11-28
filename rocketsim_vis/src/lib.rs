@@ -41,6 +41,13 @@
 //! Use neutral controls when no fresh input is available. Read action requests
 //! with [`ArenaVisExt::take_vis_actions`]. The application performs each action.
 //!
+//! # Read sender diagnostics
+//!
+//! Use [`ArenaVisExt::vis_diagnostics`] to read frame counters and the last
+//! sender error. See [`SenderDiagnostics`] for the counter semantics and the
+//! error lifetime. Use [`ArenaVisExt::clear_vis_last_error`] to clear a pending
+//! error after you handle it.
+//!
 //! # Name cars
 //!
 //! Use [`ArenaVisExt::set_vis_car_names`] to assign optional name tags. The
@@ -90,7 +97,7 @@ mod sync;
 pub use arena::ArenaVisExt;
 pub use launcher::{ViewerHandle, ensure_viewer_running, try_ensure_viewer_running};
 use rocketsim::GameMode;
-pub use transport::simulation::NetVis;
+pub use transport::simulation::{NetVis, SenderDiagnostics, SenderError, SenderErrorKind};
 
 /// Default numeric address for a viewer started by [`ArenaVisExt`].
 ///

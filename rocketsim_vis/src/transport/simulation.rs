@@ -35,6 +35,131 @@ use crate::{
     transport::OutgoingBuffer,
 };
 
+/// Cause of a sender error reported in [`SenderDiagnostics`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SenderErrorKind {
+    /// The sender could not open, read, or write the viewer connection.
+    Connection,
+    /// The sender could not encode a message for the wire.
+    Encode,
+}
+
+/// Last connection or encode error reported by a sender.
+///
+/// Read it from [`SenderDiagnostics::last_error`]. The message text is for
+/// display and logging. Do not parse it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SenderError {
+    /// Operation that failed.
+    pub kind: SenderErrorKind,
+    /// Detail about the failure.
+    pub message: String,
+}
+
+impl std::fmt::Display for SenderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SenderError {}
+
+/// Diagnostics for frame delivery and errors in one [`NetVis`] sender.
+///
+/// Read a copy with [`NetVis::diagnostics`] or
+/// [`crate::ArenaVisExt::vis_diagnostics`]. Counters start at zero when the
+/// sender is created and never decrease. Each value is loaded separately, so a
+/// simulation tick that runs during the read can change the result. Use
+/// [`Self::connected`] for the current connection state.
+///
+/// # Frame counters
+///
+/// Frames are latest-only. The sender keeps at most one pending frame.
+/// [`Vis::update`] publishes one frame for each simulation tick:
+///
+/// - [`Self::frames_published`] counts every call to [`Vis::update`].
+/// - [`Self::frames_coalesced`] counts a published frame that the sender
+///   replaced with a newer frame before it took the older frame for sending.
+///   This is intentional sampling. The newer frame has the newer state.
+/// - [`Self::frames_dropped`] counts a published frame that never became a frame
+///   message. [`Vis::update`] does not wait for the sender. A frame is dropped
+///   when the sender holds the pending frame during the call, or when an encode
+///   error cancels that frame.
+/// - [`Self::frames_sent`] counts complete frame messages written to a connected
+///   viewer. A reconnect sends the newest frame again, so this count can include
+///   a repeated frame.
+///
+/// If the connection ends while a frame message is only partly written, the
+/// sender does not count that frame as dropped. The next connection sends the
+/// newest available frame. A partly written frame can be superseded by a newer
+/// frame at that point. It then appears in no counter.
+///
+/// # Errors
+///
+/// [`Self::last_error`] holds the most recent error that stopped the sender
+/// connection. It stays until a newer error replaces it or you call
+/// [`NetVis::clear_last_error`]. It is a history value. Check
+/// [`Self::connected`] for the current state. A clean close by the viewer is
+/// not an error. A debug delta that fails to encode, but falls back to a full
+/// scene, is a warning on standard error and does not set this value.
+/// [`Self::connect_failures`] counts failed connection attempts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SenderDiagnostics {
+    /// The sender currently holds a viewer connection.
+    pub connected: bool,
+    /// Frames published by [`Vis::update`].
+    pub frames_published: u64,
+    /// Complete frame messages written to a connected viewer.
+    pub frames_sent: u64,
+    /// Published frames replaced by a newer frame before sending.
+    pub frames_coalesced: u64,
+    /// Published frames that never became a frame message.
+    pub frames_dropped: u64,
+    /// Connection attempts that failed.
+    pub connect_failures: u64,
+    /// Most recent connection or encode error that stopped the sender.
+    pub last_error: Option<SenderError>,
+}
+
+#[derive(Default)]
+struct SharedDiagnostics {
+    published: AtomicU64,
+    sent: AtomicU64,
+    coalesced: AtomicU64,
+    dropped: AtomicU64,
+    connect_failures: AtomicU64,
+    last_error: Mutex<Option<SenderError>>,
+}
+
+impl SharedDiagnostics {
+    fn snapshot(&self, connected: bool) -> SenderDiagnostics {
+        SenderDiagnostics {
+            connected,
+            frames_published: self.published.load(Ordering::Relaxed),
+            frames_sent: self.sent.load(Ordering::Relaxed),
+            frames_coalesced: self.coalesced.load(Ordering::Relaxed),
+            frames_dropped: self.dropped.load(Ordering::Relaxed),
+            connect_failures: self.connect_failures.load(Ordering::Relaxed),
+            last_error: self.last_error.lock().ok().and_then(|slot| slot.clone()),
+        }
+    }
+
+    fn record_error(&self, kind: SenderErrorKind, message: impl Into<String>) {
+        if let Ok(mut slot) = self.last_error.lock() {
+            *slot = Some(SenderError {
+                kind,
+                message: message.into(),
+            });
+        }
+    }
+
+    fn clear_error(&self) {
+        if let Ok(mut slot) = self.last_error.lock() {
+            *slot = None;
+        }
+    }
+}
+
 /// [`rocketsim::Vis`] implementation that streams `(ArenaState, dt)` to a
 /// viewer process listening on `addr` (e.g. `"127.0.0.1:39201"`).
 ///
@@ -59,6 +184,7 @@ pub struct NetVis {
     debug_tick: Arc<std::sync::atomic::AtomicU64>,
     address: String,
     connected: Arc<AtomicBool>,
+    diagnostics: Arc<SharedDiagnostics>,
     stop: Arc<AtomicBool>,
     sender: Option<JoinHandle<()>>,
     pub(crate) lease: Option<crate::launcher::ViewerLease>,
@@ -84,6 +210,7 @@ impl NetVis {
         let custom_presses = Arc::new(AtomicU64::new(0));
         let car_names = Arc::new(Mutex::new(CarNameDecl::empty()));
         let connected = Arc::new(AtomicBool::new(false));
+        let diagnostics = Arc::new(SharedDiagnostics::default());
 
         let scene = Arc::new(Mutex::new(None));
         let debug_tick = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -100,6 +227,7 @@ impl NetVis {
                 custom_presses: custom_presses.clone(),
                 car_names: car_names.clone(),
                 connected: connected.clone(),
+                diagnostics: diagnostics.clone(),
                 scene: scene.clone(),
                 retained: retained.clone(),
             };
@@ -118,6 +246,7 @@ impl NetVis {
             debug_tick,
             address,
             connected,
+            diagnostics,
             stop,
             sender: Some(sender),
             lease: None,
@@ -131,6 +260,24 @@ impl NetVis {
     /// Returns whether the sender currently holds a viewer connection.
     pub fn connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
+    }
+
+    /// Return a copy of the latest sender diagnostics.
+    ///
+    /// See [`SenderDiagnostics`] for the frame counters and error lifetime.
+    /// This method does not change any value. It can wait briefly while the
+    /// sender records an error. Publishing a physics tick does not use that lock.
+    pub fn diagnostics(&self) -> SenderDiagnostics {
+        self.diagnostics
+            .snapshot(self.connected.load(Ordering::Acquire))
+    }
+
+    /// Clear [`SenderDiagnostics::last_error`].
+    ///
+    /// The other diagnostics stay unchanged. A later connection or encode
+    /// error sets a new value. This method does not change the connection.
+    pub fn clear_last_error(&self) {
+        self.diagnostics.clear_error();
     }
     /// Returns the latest received control message if it arrived within the
     /// last 250 milliseconds. This does not consume the message.
@@ -251,13 +398,21 @@ impl Vis for NetVis {
             .debug_tick
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .wrapping_add(1);
+        self.diagnostics.published.fetch_add(1, Ordering::Relaxed);
         // Latest-only overwrite via try_lock: drop the tick rather than
         // stall the simulation when the sender holds the slot.
         if let Ok(mut slot) = self.slot.try_lock() {
+            // A stored frame was not sent yet. The new frame replaces it, so
+            // the reader gets newer state instead of the older frame.
+            if slot.is_some() {
+                self.diagnostics.coalesced.fetch_add(1, Ordering::Relaxed);
+            }
             let mut frame = VisFrame::new(arena_state.clone(), dt);
             frame.debug_tick = debug_tick;
 
             *slot = Some(frame);
+        } else {
+            self.diagnostics.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -271,6 +426,7 @@ struct SenderState {
     custom_presses: Arc<AtomicU64>,
     car_names: Arc<Mutex<CarNameDecl>>,
     connected: Arc<AtomicBool>,
+    diagnostics: Arc<SharedDiagnostics>,
     scene: Arc<Mutex<Option<SceneMetadata>>>,
     retained: DebugRenderer,
 }
@@ -297,7 +453,15 @@ fn sender_loop(addr: &str, shared: SenderState) {
                 shared.custom_presses.store(0, Ordering::Release);
                 // pump returned = connection lost; reconnect with backoff.
             }
-            Err(_) => {
+            Err(error) => {
+                shared
+                    .diagnostics
+                    .connect_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                shared.diagnostics.record_error(
+                    SenderErrorKind::Connection,
+                    format!("connect {addr}: {error}"),
+                );
                 sleep_interruptible(&shared.stop, backoff);
                 backoff = (backoff * 2).min(max_backoff);
                 continue;
@@ -332,14 +496,18 @@ fn sleep_interruptible(stop: &AtomicBool, d: Duration) {
 /// opens with a `Full`, so old deletes are never replayed. Keep the latest
 /// frame on the worker to send it to a new peer even while physics is paused.
 fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<VisFrame>) {
-    if stream.set_nonblocking(true).is_err() {
-        return;
-    }
-    let _ = stream.set_write_timeout(Some(crate::transport::socket::WRITE_STALL_TIMEOUT));
     let peer = stream
         .peer_addr()
         .map(|a| a.to_string())
         .unwrap_or_default();
+    if let Err(error) = stream.set_nonblocking(true) {
+        shared.diagnostics.record_error(
+            SenderErrorKind::Connection,
+            format!("cannot make the viewer socket nonblocking for {peer}: {error}"),
+        );
+        return;
+    }
+    let _ = stream.set_write_timeout(Some(crate::transport::socket::WRITE_STALL_TIMEOUT));
     let mut input = Vec::new();
     let mut chunk = [0u8; 2048];
     let mut metadata_sent = false;
@@ -355,6 +523,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
     let mut sent = SentDebug::default();
     let mut debug_queue = std::collections::VecDeque::<Vec<u8>>::new();
     let mut last_was_debug = false;
+    let mut queued_frame = false;
     loop {
         if shared.stop.load(Ordering::Acquire) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -371,9 +540,19 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                     if let Some(rev) = queued_names_rev.take() {
                         sent_names_rev = rev;
                     }
+                    if queued_frame {
+                        queued_frame = false;
+                        shared.diagnostics.sent.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 Ok(false) => {}
-                Err(_) => return,
+                Err(error) => {
+                    shared.diagnostics.record_error(
+                        SenderErrorKind::Connection,
+                        format!("write to {peer} failed: {error}"),
+                    );
+                    return;
+                }
             }
         }
         match stream.read(&mut chunk) {
@@ -398,18 +577,35 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                             eprintln!(
                                 "rocketsim_vis: closing invalid control stream from {peer}: {error}"
                             );
+                            shared.diagnostics.record_error(
+                                SenderErrorKind::Connection,
+                                format!("invalid control stream from {peer}: {error}"),
+                            );
                             return;
                         }
                     }
                 }
                 if input.len() > crate::proto::MAX_CONTROL_BYTES + 4 {
+                    shared.diagnostics.record_error(
+                        SenderErrorKind::Connection,
+                        format!(
+                            "control stream from {peer} exceeded {} bytes",
+                            crate::proto::MAX_CONTROL_BYTES + 4
+                        ),
+                    );
                     return;
                 }
             }
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return,
+            Err(error) => {
+                shared.diagnostics.record_error(
+                    SenderErrorKind::Connection,
+                    format!("read from {peer} failed: {error}"),
+                );
+                return;
+            }
         }
         if !output.is_empty() {
             std::thread::sleep(Duration::from_millis(1));
@@ -430,6 +626,10 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                 .unwrap_or_default();
             let bytes = encode_sim(&SimMsg::CustomActions(declared));
             if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
+                shared.diagnostics.record_error(
+                    SenderErrorKind::Encode,
+                    "custom action declaration exceeds the simulation message cap",
+                );
                 return;
             }
             output.queue(bytes);
@@ -446,6 +646,10 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                 .unwrap_or_default();
             let bytes = encode_sim(&SimMsg::CarNames(names));
             if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
+                shared.diagnostics.record_error(
+                    SenderErrorKind::Encode,
+                    "car name declaration exceeds the simulation message cap",
+                );
                 return;
             }
             output.queue(bytes);
@@ -474,6 +678,12 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                                 eprintln!(
                                     "rocketsim_vis: full debug scene could not be encoded; reconnecting without acknowledging it: {error}"
                                 );
+                                shared.diagnostics.record_error(
+                                    SenderErrorKind::Encode,
+                                    format!(
+                                        "debug delta and full scene encoding failed: {delta_error}; {error}"
+                                    ),
+                                );
                                 return;
                             }
                         }
@@ -481,6 +691,10 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                     Err(error) => {
                         eprintln!(
                             "rocketsim_vis: debug scene could not be encoded; reconnecting without acknowledging it: {error}"
+                        );
+                        shared.diagnostics.record_error(
+                            SenderErrorKind::Encode,
+                            format!("debug scene encoding failed: {error}"),
                         );
                         return;
                     }
@@ -491,6 +705,9 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                     eprintln!(
                         "rocketsim_vis: encoded debug scene produced no chunks; reconnecting without acknowledging it"
                     );
+                    shared
+                        .diagnostics
+                        .record_error(SenderErrorKind::Encode, "debug transfer produced no chunks");
                     return;
                 }
                 for msg in chunks {
@@ -506,18 +723,19 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
         let send_debug_next = !debug_queue.is_empty() && (!frame_pending || !last_was_debug);
         if send_debug_next && let Some(bytes) = debug_queue.pop_front() {
             if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
+                shared.diagnostics.record_error(
+                    SenderErrorKind::Encode,
+                    "debug chunk exceeds the simulation message cap",
+                );
                 return;
             }
             output.queue(bytes);
             last_was_debug = true;
             continue;
         }
-        let frame = shared
-            .slot
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .or_else(|| (!queued_first_frame).then(|| latest_frame.take()).flatten());
+        let stored = shared.slot.lock().ok().and_then(|mut slot| slot.take());
+        let frame_from_slot = stored.is_some();
+        let frame = stored.or_else(|| (!queued_first_frame).then(|| latest_frame.take()).flatten());
         match frame {
             Some(mut frame) => {
                 if metadata_sent {
@@ -528,9 +746,18 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                     frame.scene = Some(meta.clone());
                 }
                 queued_scene = frame.scene.is_some();
+                let tick = frame.state.tick_count;
                 let message = SimMsg::Frame(frame);
                 let bytes = encode_sim(&message);
                 if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
+                    // The frame left the slot but no message was queued or retained.
+                    if frame_from_slot {
+                        shared.diagnostics.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    shared.diagnostics.record_error(
+                        SenderErrorKind::Encode,
+                        format!("frame {tick} exceeds the simulation message cap"),
+                    );
                     return;
                 }
                 let SimMsg::Frame(mut frame) = message else {
@@ -539,12 +766,17 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                 frame.scene = None;
                 *latest_frame = Some(frame);
                 output.queue(bytes);
+                queued_frame = true;
                 queued_first_frame = true;
                 last_was_debug = false;
             }
             None => {
                 if let Some(bytes) = debug_queue.pop_front() {
                     if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
+                        shared.diagnostics.record_error(
+                            SenderErrorKind::Encode,
+                            "debug chunk exceeds the simulation message cap",
+                        );
                         return;
                     }
                     output.queue(bytes);
@@ -1091,5 +1323,77 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn frame_counters_separate_coalescing_from_locked_drops() {
+        use rocketsim::{Arena, GameMode, Vis};
+
+        // Stop the sender, so only this test thread touches the pending slot.
+        let mut vis = NetVis::connect("127.0.0.1:0");
+        vis.stop.store(true, Ordering::Relaxed);
+        vis.sender.take().unwrap().join().unwrap();
+        let state = Arena::new(GameMode::TheVoid).get_arena_state();
+
+        let slot = vis.slot.clone();
+        {
+            let _held = slot.lock().unwrap();
+            vis.update(&state, 1.0 / 120.0);
+        }
+        // The next tick fills the slot. Each later tick replaces it unsent.
+        for _ in 0..3 {
+            vis.update(&state, 1.0 / 120.0);
+        }
+
+        let diagnostics = vis.diagnostics();
+        assert!(!diagnostics.connected);
+        assert_eq!(diagnostics.frames_published, 4);
+        assert_eq!(diagnostics.frames_dropped, 1);
+        assert_eq!(diagnostics.frames_coalesced, 2);
+        assert_eq!(diagnostics.frames_sent, 0);
+        assert!(vis.slot.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn diagnostics_report_connection_errors_and_frame_delivery() {
+        use rocketsim::{Arena, GameMode, Vis};
+
+        // Reserve and release a port, so the first sender attempts are refused.
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let mut vis = NetVis::connect(&addr.to_string());
+
+        let error_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let diagnostics = vis.diagnostics();
+            if diagnostics.connect_failures > 0 {
+                let error = diagnostics.last_error.expect("connect error");
+                assert_eq!(error.kind, SenderErrorKind::Connection);
+                assert!(error.message.contains(&addr.to_string()));
+                break;
+            }
+            assert!(Instant::now() < error_deadline, "no connect error reported");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The sender recovers, but the error is history until it is cleared.
+        let viewer = ViewerListener::try_bind(&addr.to_string()).unwrap();
+        let state = Arena::new(GameMode::TheVoid).get_arena_state();
+        let send_deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            vis.update(&state, 1.0 / 120.0);
+            let diagnostics = vis.diagnostics();
+            if diagnostics.frames_sent > 0 {
+                assert!(diagnostics.last_error.is_some(), "error cleared too early");
+                assert!(diagnostics.frames_published >= diagnostics.frames_sent);
+                break;
+            }
+            assert!(Instant::now() < send_deadline, "no frame was delivered");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        vis.clear_last_error();
+        assert!(vis.diagnostics().last_error.is_none());
+        drop(viewer);
     }
 }

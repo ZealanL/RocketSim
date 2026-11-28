@@ -136,6 +136,19 @@ pub trait ArenaVisExt {
 
     /// Return whether the sender currently has a viewer connection.
     fn vis_connected(&self) -> bool;
+
+    /// Return sender diagnostics for the attached viewer.
+    ///
+    /// Return `None` when no [`NetVis`] is attached. See
+    /// [`SenderDiagnostics`](crate::SenderDiagnostics) for the frame counter
+    /// semantics, the error lifetime, and error clearing.
+    fn vis_diagnostics(&self) -> Option<crate::SenderDiagnostics>;
+
+    /// Clear the last connection or encode error for the attached viewer.
+    ///
+    /// Do nothing when no viewer is attached. The other diagnostics stay
+    /// unchanged. This method does not change the connection.
+    fn clear_vis_last_error(&self);
 }
 
 fn net_vis(arena: &Arena) -> Option<&NetVis> {
@@ -231,6 +244,16 @@ impl ArenaVisExt for Arena {
 
     fn vis_connected(&self) -> bool {
         net_vis(self).is_some_and(NetVis::connected)
+    }
+
+    fn vis_diagnostics(&self) -> Option<crate::SenderDiagnostics> {
+        net_vis(self).map(NetVis::diagnostics)
+    }
+
+    fn clear_vis_last_error(&self) {
+        if let Some(vis) = net_vis(self) {
+            vis.clear_last_error();
+        }
     }
 }
 

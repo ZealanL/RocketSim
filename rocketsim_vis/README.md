@@ -161,6 +161,54 @@ a dribble, and bit 2 a ball launch. Your application must implement those
 requests. See [`examples/drive.rs`](examples/drive.rs) for a complete loop that
 handles controls, actions, mutators, and timing.
 
+## Read sender diagnostics
+
+Use `arena.vis_diagnostics()` to read frame counters and the last sender error.
+It returns `None` when no viewer is attached:
+
+```rust
+use rocketsim_vis::ArenaVisExt;
+
+if let Some(diagnostics) = arena.vis_diagnostics() {
+    if let Some(error) = &diagnostics.last_error {
+        eprintln!("viewer sender error ({:?}): {error}", error.kind);
+    }
+    println!(
+        "published {} sent {} coalesced {} dropped {}",
+        diagnostics.frames_published,
+        diagnostics.frames_sent,
+        diagnostics.frames_coalesced,
+        diagnostics.frames_dropped,
+    );
+}
+```
+
+Frames are latest-only. A slow viewer misses intermediate frames by design.
+The counters have these meanings:
+
+- `frames_published` counts each simulation update that publishes a frame.
+- `frames_coalesced` counts a frame that the sender replaced with a newer
+  frame before it took the older frame for sending. The newer state is kept.
+  This is normal sampling.
+- `frames_dropped` counts a frame that never became a frame message. The
+  simulation does not wait for the sender. A frame is dropped when the sender
+  holds the pending frame during the update, or when an encode error cancels
+  the frame.
+- `frames_sent` counts frame messages fully written to a connected viewer. A
+  reconnect can send the newest frame again.
+
+If the connection ends while a frame is only partly written, it is not counted
+as dropped. The next connection sends the newest available frame. A partly
+written frame can be superseded by a newer frame at that point. It then appears
+in no counter.
+
+`last_error` holds the most recent connection or encode error that stopped
+the sender. It stays until a newer error replaces it or you call
+`arena.clear_vis_last_error()`. It is a history value, not current health. Use
+`vis_connected()` for the current connection. A clean close by the viewer is
+not an error. A debug delta that fails to encode, but falls back to a full
+scene, is a warning only.
+
 ## Custom actions
 
 Declare named actions with default keyboard keys. The viewer shows them in
