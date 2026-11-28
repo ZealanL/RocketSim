@@ -383,15 +383,23 @@ impl Car {
                 Vec3A::ZERO
             };
 
-            let retain = (Vec3A::ONE - scaled_inputs.abs()).with_z(1.0);
-            let damping = dirs
-                * (dirs.transpose_mul_vec3a(self.state.phys.ang_vel)
-                    * air_control::DAMPING
-                    * retain);
+            // Convert the damping coefficients before multiplying by angular
+            // speed. Scaling after the world-axis sum changes the rounding.
+            let ang_vel = self.state.phys.ang_vel;
+            let pitch_damp = (1.0 - scaled_inputs.x.abs())
+                * (right_dir.dot(ang_vel) * air_control::DAMPING_RAD.x);
+            let yaw_damp =
+                (1.0 - scaled_inputs.y.abs()) * (up_dir.dot(ang_vel) * air_control::DAMPING_RAD.y);
+            let roll_damp = forward_dir.dot(ang_vel) * air_control::DAMPING_RAD.z;
 
-            let rb_torque = (torque - damping) * air_control::TORQUE_APPLY_SCALE * TICK_TIME;
+            let damping = ((Vec3A::ZERO - right_dir * pitch_damp)
+                - up_dir * yaw_damp
+                - forward_dir * roll_damp)
+                * air_control::TORQUE_UNIT_SCALE;
+            let angular_delta =
+                torque * air_control::TORQUE_APPLY_SCALE * TICK_TIME + damping * TICK_TIME;
 
-            rb.add_impulse(Impulse::Angular(rb_torque), false, true);
+            rb.add_impulse(Impulse::Angular(angular_delta), false, true);
         }
 
         if allow_air {
