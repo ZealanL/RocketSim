@@ -7,11 +7,13 @@
 
 mod quaternion;
 
-use glam::{Quat, Vec3A};
+use std::f32::consts::PI;
+
+use glam::{Mat3A, Quat, Vec3A};
 use quaternion::quat_to_rotator;
 pub(crate) use quaternion::{axes as quat_axes, rotate as quat_rotate};
 
-use crate::shared::round_ties_even;
+use crate::{bullet::linear_math::game_set_rotation_scalar_columns, shared::round_ties_even};
 
 /// Cosine phase offset in rotator units.
 const QUARTER_TURN: i32 = 0x4000;
@@ -35,7 +37,7 @@ pub(crate) struct Rotator {
 #[must_use]
 pub(crate) fn sin_tab(j: i32) -> f32 {
     let j = j as f32;
-    let angle = ((j + j) * std::f32::consts::PI) * (1.0 / 16384.0);
+    let angle = ((j + j) * PI) * (1.0 / 16384.0);
     f64::from(angle).sin() as f32
 }
 
@@ -54,7 +56,7 @@ pub(crate) fn rotator_sin(angle: i32) -> f32 {
 #[inline]
 #[must_use]
 pub(crate) fn rotator_units(y: f32, x: f32) -> i32 {
-    let units = (y.atan2(x) * 32768.0) / std::f32::consts::PI;
+    let units = (y.atan2(x) * 32768.0) / PI;
     (round_ties_even(units + units + 0.5) as i32) >> 1
 }
 
@@ -66,8 +68,70 @@ pub(crate) fn rotator_units(y: f32, x: f32) -> i32 {
 #[inline]
 #[must_use]
 pub(crate) fn dodge_yaw_units(y: f32, x: f32) -> i32 {
-    let units = y.atan2(x) * (32768.0 / std::f32::consts::PI);
+    let units = y.atan2(x) * (32768.0 / PI);
     round_ties_even(units) as i32
+}
+
+/// Quaternion from an integer yaw rotator.
+fn quat_from_yaw_rotator(yaw: i32) -> Quat {
+    let sy = rotator_sin(yaw);
+    let cy = rotator_sin(yaw + QUARTER_TURN);
+    let cp = rotator_sin(QUARTER_TURN);
+    let m = [
+        [cy * cp, cp * sy, 0.0],
+        [-(cp * sy), cy * cp, -0.0],
+        [-0.0, 0.0, cp * cp],
+    ];
+    let tr = (m[1][1] + m[0][0]) + m[2][2];
+    if tr > 0.0 {
+        let inv_s = 1.0 / (tr + 1.0).sqrt();
+        let s = inv_s * 0.5;
+        Quat::from_xyzw(
+            (m[1][2] - m[2][1]) * s,
+            (m[2][0] - m[0][2]) * s,
+            (m[0][1] - m[1][0]) * s,
+            0.5 / inv_s,
+        )
+    } else {
+        let i = if m[0][0] < m[1][1] { 1 } else { 0 };
+        let i = if m[i][i] <= m[2][2] && m[2][2] != m[i][i] {
+            2
+        } else {
+            i
+        };
+        let j = if i == 2 { 0 } else { i + 1 };
+        let k = if j == 2 { 0 } else { j + 1 };
+        let inv_s = 1.0 / (((m[i][i] - m[j][j]) - m[k][k]) + 1.0).sqrt();
+        let s = inv_s * 0.5;
+        let mut v = [0.0f32; 3];
+        v[i] = 0.5 / inv_s;
+        v[j] = (m[i][j] + m[j][i]) * s;
+        v[k] = (m[i][k] + m[k][i]) * s;
+        Quat::from_xyzw(v[0], v[1], v[2], (m[j][k] - m[k][j]) * s)
+    }
+}
+
+/// Spawn basis from the engine rotator of the Blue-side yaw.
+///
+/// Names `yaw` in radians. Orange mirrors the yaw with a half turn.
+#[must_use]
+pub(crate) fn spawn_basis(yaw: f32, orange: bool) -> Mat3A {
+    let units = (yaw * (32768.0 / PI) + 0.5) as i32;
+    let q = quat_from_yaw_rotator(units);
+    let q = if orange {
+        let h = quat_from_yaw_rotator(0x8000);
+        let (hw, hx, hy, hz) = (h.w, h.x, h.y, h.z);
+        let (qw, qx, qy, qz) = (q.w, q.x, q.y, q.z);
+        Quat::from_xyzw(
+            ((hw * qx + hx * qw) + hy * qz) - hz * qy,
+            ((hw * qy + hy * qw) + hz * qx) - hx * qz,
+            ((hw * qz + hz * qw) + hx * qy) - hy * qx,
+            ((hw * qw - hx * qx) - hy * qy) - hz * qz,
+        )
+    } else {
+        q
+    };
+    game_set_rotation_scalar_columns(q)
 }
 
 /// Forward direction from a direction vector.

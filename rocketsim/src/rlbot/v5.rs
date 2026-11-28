@@ -35,7 +35,7 @@ pub const NO_DEMO_TIMEOUT: f32 = -1.0;
 /// Boost value that a newly spawned car reports.
 const NEW_CAR_BOOST: f32 = consts::car::boost::SPAWN_AMOUNT;
 
-/// Whole-number boost of a newly spawned car. The spawn boost is `33.333`.
+/// Whole-number boost of a newly spawned car. The spawn boost is `33.3`.
 const NEW_CAR_WHOLE_BOOST: i32 = 34;
 
 /// Observation of one car.

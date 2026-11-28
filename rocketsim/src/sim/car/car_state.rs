@@ -386,7 +386,8 @@ pub struct CarState {
     pub bump_cooldown_victim: Option<usize>,
     /// Last arena tick when this car added a ball-hit impulse.
     pub last_extra_hit_tick: Option<u64>,
-    /// True while demolished.
+    /// True while demolished. The exported pose and motion stay at the
+    /// demolition tick result.
     pub is_demoed: bool,
     /// Seconds until respawn when demolished.
     pub demo_respawn_timer: f32,

@@ -24,10 +24,14 @@
 mod native;
 
 #[cfg(feature = "native-math")]
-pub(crate) use native::{auto_flip_up, dodge_direction, quat_axes, quat_rotate, rotator_forward};
+pub(crate) use native::{
+    auto_flip_up, dodge_direction, quat_axes, quat_rotate, rotator_forward, spawn_basis,
+};
 
 #[cfg(not(feature = "native-math"))]
 mod fast;
 
 #[cfg(not(feature = "native-math"))]
-pub(crate) use fast::{auto_flip_up, dodge_direction, quat_axes, quat_rotate, rotator_forward};
+pub(crate) use fast::{
+    auto_flip_up, dodge_direction, quat_axes, quat_rotate, rotator_forward, spawn_basis,
+};

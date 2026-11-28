@@ -126,6 +126,11 @@ impl Car {
     ///
     /// The timer includes the demolition tick. The car is simulated again on
     /// the tick the timer reaches zero.
+    ///
+    /// A collision demolition during a tick still finishes that tick. The car
+    /// reports the solved position, linear velocity, and angular velocity of
+    /// the demolition tick. The rotation stays at the tick-start basis. Later
+    /// demo ticks keep that state.
     pub(crate) const fn demolish(&mut self, respawn_delay: f32) {
         self.state.is_demoed = true;
         self.state.demo_respawn_timer = respawn_delay + TICK_TIME;
@@ -151,27 +156,32 @@ impl Car {
         // The demo respawn height override applies only to a demolished car.
         // The first placement of a new car keeps the mode spawn height.
         let respawn_z = if self.state.is_demoed {
-            self.info
-                .config
-                .respawn_height_uu()
-                .unwrap_or(car_consts::spawn::RESPAWN_Z)
+            self.info.config.demo_respawn_height_uu()
         } else {
             car_consts::spawn::RESPAWN_Z
         };
 
         let phys = PhysState {
             pos: Vec3A::new(spawn_pos.x, spawn_pos.y * -self.team.get_y_dir(), respawn_z),
-            rot_mat: Mat3A::from_euler(
-                EulerRot::ZYX,
-                spawn_pos.yaw_ang + if self.team == Team::Blue { 0.0 } else { PI },
-                0.0,
-                0.0,
-            ),
+            rot_mat: if self.state.is_demoed {
+                // Demo respawns use the engine spawn rotator basis.
+                ue3::spawn_basis(spawn_pos.yaw_ang, self.team == Team::Orange)
+            } else {
+                // The first placement keeps the geometric yaw basis.
+                Mat3A::from_euler(
+                    EulerRot::ZYX,
+                    spawn_pos.yaw_ang + if self.team == Team::Orange { PI } else { 0.0 },
+                    0.0,
+                    0.0,
+                )
+            },
             vel: Vec3A::ZERO,
             ang_vel: Vec3A::ZERO,
         };
         let mut new_state = CarState::from(CarCore::grounded(phys, boost_amount));
-        new_state.cache.is_on_ground = true;
+        // The engine clears the ground state on a demo respawn. The first
+        // placement keeps the grounded spawn state.
+        new_state.cache.is_on_ground = !self.state.is_demoed;
 
         self.set_state(rb, &new_state);
 

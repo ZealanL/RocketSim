@@ -61,9 +61,9 @@ assert_eq!(custom.preset(), None);
 A preset identifies which body you selected. It does not guarantee stock
 geometry. A preset is not an arena index, physics `BodyId`, or viewer asset ID.
 The demo respawn height override does not change first placement or kickoff.
-Stock spawn heights are unchanged. A timed demo respawn applies the queued
-controls to the new body on its first active tick. It clears the old body's
-control and wheel history.
+A stock car uses its body-specific height after a demolition. A timed demo
+respawn clears the old body's control and wheel history. It applies the
+queued controls on the first active tick, before the car has wheel contact.
 
 Old JSON with no `preset` field uses the preset that uniquely matches its
 geometry, if there is one. Use `"preset": null` to mark a body as custom.

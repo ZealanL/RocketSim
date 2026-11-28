@@ -1429,6 +1429,9 @@ impl Arena {
     /// car-car collisions. The car auto-respawns via [`Arena::respawn_car`]
     /// logic once the timer expires; use [`Arena::respawn_car`] to force an
     /// immediate respawn instead of waiting.
+    ///
+    /// The exported pose and motion stay at the demolition tick result until
+    /// the respawn. A collision demolition still finishes its tick.
     pub fn demolish_car(&mut self, car_idx: usize) {
         self.cars[car_idx].demolish(self.config.mutators.respawn_delay);
     }

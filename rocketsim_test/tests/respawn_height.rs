@@ -30,7 +30,7 @@ fn demo_respawn_uses_override_and_first_placement_keeps_mode_height() {
 }
 
 #[test]
-fn stock_respawn_keeps_mode_height() {
+fn stock_demo_respawn_uses_body_height() {
     let mut arena = Arena::new(GameMode::TheVoid);
     let car = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
 
@@ -40,8 +40,5 @@ fn stock_respawn_keeps_mode_height() {
     assert!(arena.get_car_state(car).is_demoed);
 
     arena.respawn_car(car);
-    assert_eq!(
-        arena.get_car_state(car).phys.pos.z,
-        consts::car::spawn::RESPAWN_Z
-    );
+    assert_eq!(arena.get_car_state(car).phys.pos.z, 36.02);
 }

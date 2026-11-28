@@ -5,7 +5,9 @@
 //!
 //! All helpers assume a finite unit quaternion. Directions must be finite.
 
-use glam::{Mat3A, Quat, Vec3A};
+use std::f32::consts::PI;
+
+use glam::{EulerRot, Mat3A, Quat, Vec3A};
 
 /// Return the forward, right, and up columns of a unit quaternion.
 ///
@@ -22,6 +24,14 @@ pub(crate) fn quat_axes(q: Quat) -> (Vec3A, Vec3A, Vec3A) {
 #[must_use]
 pub(crate) fn quat_rotate(q: Quat, v: Vec3A) -> Vec3A {
     q * v
+}
+
+/// Spawn basis from a yaw in radians.
+///
+/// The fast backend keeps the geometric basis. Orange adds a half turn.
+#[must_use]
+pub(crate) fn spawn_basis(yaw: f32, orange: bool) -> Mat3A {
+    Mat3A::from_euler(EulerRot::ZYX, yaw + if orange { PI } else { 0.0 }, 0.0, 0.0)
 }
 
 /// Forward direction from a direction vector.

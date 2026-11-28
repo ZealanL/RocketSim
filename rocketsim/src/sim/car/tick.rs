@@ -12,7 +12,9 @@ use crate::{
     },
     consts::{BT_TO_UU, TICK_TIME, UU_TO_BT, car as car_consts},
     sim::{
-        quantize::{limit_and_quantize_car, limit_length, reproject_car_velocities, velocity_uu},
+        quantize::{
+            limit_and_quantize_car, limit_length, quantize, reproject_car_velocities, velocity_uu,
+        },
         ue3::quat_rotate,
     },
 };
@@ -24,8 +26,13 @@ struct FlipPhase {
 }
 
 impl Car {
-    /// Prepare a car before any wheel can apply an impulse to it.
+    /// Prepare an active car before any wheel can apply an impulse to it.
+    /// Keep a demolished car's exported state frozen.
     pub(crate) fn prepare_tick_start(&mut self, world: &mut DiscreteDynamicsWorld) {
+        if self.state.is_demoed {
+            return;
+        }
+
         let rb = &mut world.bodies_mut()[self.rigid_body_idx];
         self.state.cache.tick_start_basis = rb.get_world_trans().matrix3;
         limit_and_quantize_car(rb);
@@ -37,6 +44,13 @@ impl Car {
         if !self.state.is_auto_flipping {
             reproject_car_velocities(rb);
         }
+    }
+
+    fn prepare_respawned_tick_start(&mut self, rb: &mut RigidBody) {
+        // The arena prepared the active cars before this body respawned.
+        self.state.cache.tick_start_basis = rb.get_world_trans().matrix3;
+        quantize(rb);
+        self.copy_tick_start_motion(rb);
     }
 
     fn copy_tick_start_motion(&mut self, rb: &RigidBody) {
@@ -146,6 +160,8 @@ impl Car {
                 let controls = self.state.controls;
                 self.respawn(rb, rng, game_mode, mutator_config.car_spawn_boost_amount);
                 self.state.controls = controls;
+
+                self.prepare_respawned_tick_start(rb);
             } else {
                 rb.set_activation_state(ActivationState::DisableSimulation);
                 rb.collision_flags |= CollisionFlags::NoContactResponse as u8;
@@ -349,7 +365,11 @@ impl Car {
     pub(crate) fn finish_physics_tick(&mut self, rb: &mut RigidBody) {
         debug_assert_eq!(rb.world_array_idx, self.rigid_body_idx);
 
-        if self.state.is_demoed {
+        // A car demolished during this tick still finishes the tick, and its
+        // body is active here. Write the solved position and motion. A car
+        // that was already demolished had its body disabled at tick start.
+        // Keep its exported state at the demo tick result.
+        if self.state.is_demoed && !rb.is_active() {
             return;
         }
 

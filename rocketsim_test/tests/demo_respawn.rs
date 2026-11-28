@@ -90,7 +90,7 @@ fn respawn_tick_uses_queued_controls_and_resets_contact_history() {
     let respawned = arena.get_car_state(car);
     assert!(!respawned.is_demoed);
     assert_eq!(respawned.controls, controls);
-    assert!(respawned.is_jumping);
+    assert!(respawned.has_double_jumped);
     assert_eq!(respawned.jump_ticks, 1);
     assert!(respawned.phys.vel.z > 0.0);
     assert_eq!(respawned.num_wheels_in_contact(), 0);

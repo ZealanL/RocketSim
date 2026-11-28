@@ -176,7 +176,8 @@ pub mod car {
         pub const ACCEL_GROUND: f32 = 2975.0 / 3.0;
         /// uu/s for vel (airborne, paired with ground)
         pub const ACCEL_AIR: f32 = ACCEL_GROUND;
-        pub const SPAWN_AMOUNT: f32 = MAX / 3.0;
+        /// Spawn boost is a literal 33.3, not `MAX / 3`.
+        pub const SPAWN_AMOUNT: f32 = 33.3;
         /// Amount of boost recharged per second when recharging
         pub const RECHARGE_PER_SECOND: f32 = 10.0;
         /// Delay after the car stops boosting
@@ -381,6 +382,10 @@ pub mod car {
         }
 
         pub const RESPAWN_TIME: f32 = 3.0;
+
+        /// Demo spawn heights in uu, in stock hitbox order.
+        pub(crate) const BODY_RESPAWN_HEIGHTS_UU: [f32; 7] =
+            [36.02, 36.01, 38.84, 36.0, 37.53, 35.05, 36.0];
 
         /// Demo-respawn spots per mode (Blue side; Orange is mirrored 180°).
         #[must_use]

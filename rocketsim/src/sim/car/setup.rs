@@ -8,7 +8,7 @@ use crate::{
     consts::{
         BT_TO_UU, UU_TO_BT,
         bullet_vehicle::{AXLE_REST_HEIGHT_SCALE, MAX_SUSPENSION_TRAVEL},
-        car::{HITBOX_PADDING_UU, HITBOX_UNPADDED_SIZES_UU},
+        car::{HITBOX_PADDING_UU, HITBOX_UNPADDED_SIZES_UU, spawn},
     },
 };
 
@@ -26,6 +26,16 @@ impl CarBodyConfig {
         };
 
         CompoundShape::new(BoxShape::new(half), offset)
+    }
+
+    /// Resolve the demo spawn height without changing first placement.
+    pub(super) fn demo_respawn_height_uu(&self) -> f32 {
+        self.respawn_height_uu()
+            .or_else(|| {
+                self.preset_index()
+                    .map(|i| spawn::BODY_RESPAWN_HEIGHTS_UU[i])
+            })
+            .unwrap_or(spawn::RESPAWN_Z)
     }
 
     /// Build front and rear wheel setup in uu. The caller mirrors the Y offset.
