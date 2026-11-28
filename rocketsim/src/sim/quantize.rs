@@ -1,3 +1,5 @@
+use std::f32::consts::SQRT_2;
+
 use glam::{Quat, Vec3A};
 
 use crate::{
@@ -12,7 +14,7 @@ use crate::{
         car::{MAX_ANG_SPEED, MAX_SPEED},
         quantize,
     },
-    shared::round_ties_even,
+    shared::round_ties_even_vec3a,
 };
 
 /// An extension of `Vec3A::signum` that keeps zero-components as zero (regardless of sign bit).
@@ -72,13 +74,19 @@ fn truncate_scaled_velocity(scaled: Vec3A, inv_scale: f32) -> Vec3A {
     }
 }
 
-fn game_quat_quantize_component(c: f32) -> f32 {
-    const MAX: i32 = (1 << 18) - 1;
-    let max_f = MAX as f32;
-    let mut v = ((c * std::f32::consts::SQRT_2) * 0.5 + 0.5) * max_f;
-    v = (v + v) + 0.5;
-    let k = ((round_ties_even(v) as i32) >> 1).clamp(0, MAX);
-    let r = k as f32 / max_f - 0.5;
+const QUAT_COMPONENT_MAX: f32 = ((1 << 18) - 1) as f32;
+
+fn quantize_quat_components(components: Vec3A) -> Vec3A {
+    let v = ((components * SQRT_2) * 0.5 + 0.5) * QUAT_COMPONENT_MAX;
+    let rounded = round_ties_even_vec3a((v + v) + 0.5);
+
+    // For an integer, floor after halving gives the arithmetic right shift.
+    // Use positive zero for negative values and NaNs, as the cast and clamp do.
+    let halved = (rounded * 0.5).floor();
+    let k = Vec3A::select(halved.cmpgt(Vec3A::ZERO), halved, Vec3A::ZERO)
+        .min(Vec3A::splat(QUAT_COMPONENT_MAX));
+
+    let r = k / QUAT_COMPONENT_MAX - 0.5;
     (r + r) * 0.707_106_77
 }
 
@@ -101,11 +109,7 @@ fn game_rb_state_quantize_quat(q_in: Quat) -> Quat {
         }
     }
 
-    let d = [
-        game_quat_quantize_component(d_input[0]),
-        game_quat_quantize_component(d_input[1]),
-        game_quat_quantize_component(d_input[2]),
-    ];
+    let d = quantize_quat_components(Vec3A::from_array(d_input)).to_array();
 
     let rest = ((1.0 - d[0] * d[0]) - d[1] * d[1]) - d[2] * d[2];
 

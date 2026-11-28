@@ -1,5 +1,9 @@
 //! Steered axle direction for a front wheel.
 
+#[cfg(feature = "native-math")]
+use glam::Mat3A;
+#[cfg(not(feature = "native-math"))]
+use glam::Quat;
 use glam::Vec3A;
 
 #[cfg(feature = "native-math")]
@@ -21,6 +25,7 @@ use crate::shared::math::{cosf, sinf};
 pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle: f32) -> Vec3A {
     let up = car_up;
     let half_angle = steer_angle * 0.5;
+
     // Use the half angle directly when it is zero and the axis is non-zero.
     // The division then has a zero numerator and no zero divisor.
     let sin_scale = if half_angle == 0.0 && up.length_squared() > 0.0 {
@@ -28,6 +33,7 @@ pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle:
     } else {
         sinf(half_angle) / up.length()
     };
+
     let cos_half = if half_angle == 0.0 {
         1.0
     } else {
@@ -43,9 +49,11 @@ pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle:
     let xs = qx * s;
     let ys = qy * s;
     let zs = qz * s;
+
     let wx = qw * xs;
     let wy = qw * ys;
     let wz = qw * zs;
+
     let xx = qx * xs;
     let xy = qx * ys;
     let xz = qx * zs;
@@ -57,14 +65,7 @@ pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle:
     let col1 = Vec3A::new(xy - wz, 1.0 - (xx + zz), yz + wx);
     let col2 = Vec3A::new(xz + wy, yz - wx, 1.0 - (xx + yy));
 
-    // The reference multiplies the matrix by `-wheel_axle_ws`, and
-    // `wheel_axle_ws` is `-car_right`, so the operand is `car_right`.
-    let nr = car_right;
-    Vec3A::new(
-        col0.x * nr.x + col1.x * nr.y + col2.x * nr.z,
-        col0.y * nr.x + col1.y * nr.y + col2.y * nr.z,
-        col0.z * nr.x + col1.z * nr.y + col2.z * nr.z,
-    )
+    Mat3A::from_cols(col0, col1, col2) * car_right
 }
 
 /// Rotate the chassis right axis around its up axis with glam.
@@ -73,5 +74,5 @@ pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle:
 #[cfg(not(feature = "native-math"))]
 #[inline]
 pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle: f32) -> Vec3A {
-    glam::Quat::from_axis_angle(car_up.normalize().into(), steer_angle) * car_right
+    Quat::from_axis_angle(car_up.normalize().into(), steer_angle) * car_right
 }

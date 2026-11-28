@@ -37,12 +37,7 @@ pub(crate) fn slerp(q1: Quat, q2: Quat, t: f32) -> Quat {
     }
 
     let scale1 = if raw >= 0.0 { scale1 } else { -scale1 };
-    Quat::from_xyzw(
-        scale1 * q2.x + q1.x * scale0,
-        scale1 * q2.y + q1.y * scale0,
-        scale1 * q2.z + q1.z * scale0,
-        scale1 * q2.w + q1.w * scale0,
-    )
+    q2 * scale1 + q1 * scale0
 }
 
 /// Return the constant angular velocity that turns one basis into another.
@@ -111,11 +106,11 @@ pub(crate) fn angular_velocity(
     let angle = half + half;
 
     let len2 = (q.x * q.x + q.y * q.y) + q.z * q.z;
-    let mut axis = Vec3A::new(1.0, 0.0, 0.0);
+    let mut axis = Vec3A::X;
     if len2 >= 1.421_085_5e-14 {
         let inv = 1.0 / len2.sqrt();
         axis = Vec3A::new(inv * q.x, q.y * inv, inv * q.z);
     }
 
-    Vec3A::new(axis.x * angle, axis.y * angle, axis.z * angle)
+    axis * angle
 }

@@ -294,14 +294,8 @@ impl Car {
             dodge_torque.y *= pitch_scale;
             dodge_torque *= TICK_TIME;
 
-            let world_torque = Vec3A::new(
-                (dodge_torque.y * right_dir.x + dodge_torque.x * forward_dir.x)
-                    + dodge_torque.z * up_dir.x,
-                (dodge_torque.y * right_dir.y + dodge_torque.x * forward_dir.y)
-                    + dodge_torque.z * up_dir.y,
-                (dodge_torque.y * right_dir.z + dodge_torque.x * forward_dir.z)
-                    + dodge_torque.z * up_dir.z,
-            );
+            let world_torque = (dodge_torque.y * right_dir + dodge_torque.x * forward_dir)
+                + dodge_torque.z * up_dir;
 
             rb.add_impulse(Impulse::Angular(world_torque), false, true);
         }

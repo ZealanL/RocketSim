@@ -26,7 +26,7 @@ use crate::{
             game_quat_normalize_scalar, game_set_rotation_scalar_columns,
         },
     },
-    consts::UU_TO_BT,
+    consts::{BT_TO_UU, UU_TO_BT, car::HITBOX_PADDING_UU},
 };
 
 /// Extra overlap that the sweep allows, in Bullet units.
@@ -65,11 +65,7 @@ impl CarToiTransform {
     /// Move this pose by a constant linear and angular velocity over `dt`.
     fn integrate(self, lin: Vec3A, ang: Vec3A, dt: f32) -> Self {
         let mut out = self;
-        out.origin = Vec3A::new(
-            dt * lin.x + self.origin.x,
-            dt * lin.y + self.origin.y,
-            dt * lin.z + self.origin.z,
-        );
+        out.origin = dt * lin + self.origin;
 
         let mut q_mirror = Quat::IDENTITY;
         game_integrate_orientation_basis_columns(
@@ -81,6 +77,7 @@ impl CarToiTransform {
             dt,
             None,
         );
+
         out
     }
 }
@@ -101,11 +98,7 @@ fn start_transform(state: &CarState) -> CarToiTransform {
         fwd: columns.x_axis,
         right: columns.y_axis,
         up: columns.z_axis,
-        origin: Vec3A::new(
-            state.phys.pos.x * UU_TO_BT,
-            state.phys.pos.y * UU_TO_BT,
-            state.phys.pos.z * UU_TO_BT,
-        ),
+        origin: state.phys.pos * UU_TO_BT,
     }
 }
 
@@ -116,29 +109,22 @@ fn sweep_endpoints(
     tick_dt: f32,
 ) -> (CarToiTransform, CarToiTransform) {
     let start = start_transform(state);
-    let lin = Vec3A::new(vel.x * UU_TO_BT, vel.y * UU_TO_BT, vel.z * UU_TO_BT);
+    let lin = vel * UU_TO_BT;
     let ang = state.phys.ang_vel;
 
     (
-        start.integrate(
-            Vec3A::new(-lin.x, -lin.y, -lin.z),
-            Vec3A::new(-ang.x, -ang.y, -ang.z),
-            tick_dt,
-        ),
+        start.integrate(-lin, -ang, tick_dt),
         start.integrate(lin, ang, tick_dt),
     )
 }
 
 /// Move a car pose to the centre of its hitbox.
 fn hitbox_transform(transform: CarToiTransform, config: &CarBodyConfig) -> CarToiTransform {
-    let offset = Vec3A::new(
-        config.hitbox_pos_offset().x * UU_TO_BT,
-        config.hitbox_pos_offset().y * UU_TO_BT,
-        config.hitbox_pos_offset().z * UU_TO_BT,
-    );
+    let offset = config.hitbox_pos_offset() * UU_TO_BT;
 
     let mut out = transform;
     out.origin = transform.affine().transform_point3a(offset);
+
     out
 }
 
@@ -149,35 +135,20 @@ fn hitbox_transform(transform: CarToiTransform, config: &CarBodyConfig) -> CarTo
 /// Convert through uu to keep the operation order.
 /// `CarBodyConfig` does not store a separate published size.
 fn hitbox_half_extents_bt(config: &CarBodyConfig) -> Vec3A {
-    let size = config.hitbox_size();
-    let published = Vec3A::new(size.x - 2.5, size.y - 2.5, size.z - 2.5);
+    let unpadded = config.hitbox_size() - HITBOX_PADDING_UU;
+    let half_padding_bt = (HITBOX_PADDING_UU * 0.5) / BT_TO_UU;
+    let half_with_margin = (unpadded * UU_TO_BT) * 0.5 + half_padding_bt;
 
-    let half_with_margin = Vec3A::new(
-        (published.x * 0.02) * 0.5 + 0.025,
-        (published.y * 0.02) * 0.5 + 0.025,
-        (published.z * 0.02) * 0.5 + 0.025,
-    );
-
-    let size_uu = Vec3A::new(
-        (half_with_margin.x * 50.0) * 2.0,
-        (half_with_margin.y * 50.0) * 2.0,
-        (half_with_margin.z * 50.0) * 2.0,
-    );
-
-    Vec3A::new(
-        (size_uu.x * 0.5) * UU_TO_BT,
-        (size_uu.y * 0.5) * UU_TO_BT,
-        (size_uu.z * 0.5) * UU_TO_BT,
-    )
+    let size_uu = (half_with_margin * BT_TO_UU) * 2.0;
+    (size_uu * 0.5) * UU_TO_BT
 }
 
 /// Return the interpolated origin of the two sweep endpoints.
 fn interpolated_origin(from: CarToiTransform, to: CarToiTransform, fraction: f32) -> Vec3A {
-    Vec3A::new(
-        (to.origin.x * 50.0 - from.origin.x * 50.0) * fraction + from.origin.x * 50.0,
-        (to.origin.y * 50.0 - from.origin.y * 50.0) * fraction + from.origin.y * 50.0,
-        (to.origin.z * 50.0 - from.origin.z * 50.0) * fraction + from.origin.z * 50.0,
-    )
+    let from = from.origin * BT_TO_UU;
+    let to = to.origin * BT_TO_UU;
+
+    (to - from) * fraction + from
 }
 
 /// Return the interpolated rotation of the two sweep endpoints.

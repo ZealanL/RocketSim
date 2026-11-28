@@ -26,7 +26,7 @@ pub(crate) fn axes(q: Quat) -> (Vec3A, Vec3A, Vec3A) {
     (fwd, right, up)
 }
 
-/// Rotate `v` by the unit quaternion `q` with scalar arithmetic.
+/// Rotate `v` by the unit quaternion `q` without fusing arithmetic.
 #[inline]
 #[must_use]
 pub(crate) fn rotate(q: Quat, v: Vec3A) -> Vec3A {
@@ -38,11 +38,7 @@ pub(crate) fn rotate(q: Quat, v: Vec3A) -> Vec3A {
     let cx = v.z * q.y - v.y * q.z;
     let cy = v.x * q.z - v.z * q.x;
     let cz = v.y * q.x - v.x * q.y;
-    Vec3A::new(
-        (cx * w2 + d * v.x) + t * q.x,
-        (cy * w2 + d * v.y) + t * q.y,
-        (cz * w2 + d * v.z) + t * q.z,
-    )
+    (Vec3A::new(cx, cy, cz) * w2 + d * v) + t * Vec3A::new(q.x, q.y, q.z)
 }
 
 /// Convert a unit quaternion to pitch, yaw, and roll in rotator units.
