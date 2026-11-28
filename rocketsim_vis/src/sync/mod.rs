@@ -171,6 +171,15 @@ pub(crate) fn mark_debug_sent(sent: &mut SentDebug, pending: &DebugScene) {
     sent.transfer_id = sent.transfer_id.wrapping_add(1).max(1);
 }
 
+/// A decoded message whose upserts and wire limits have been checked.
+pub(crate) struct ValidatedDebugSync(DebugSyncMsg);
+
+impl ValidatedDebugSync {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, SyncError> {
+        Ok(Self(decode_debug_sync(bytes)?))
+    }
+}
+
 /// Assemble one retained-scene transfer from multiplexed socket chunks.
 #[derive(Default)]
 pub(crate) struct ChunkAssembler {
@@ -187,7 +196,10 @@ struct Transfer {
 
 impl ChunkAssembler {
     /// Add one chunk. Return a complete, validated transfer when all parts exist.
-    pub(crate) fn push(&mut self, chunk: DebugChunk) -> Result<Option<DebugSyncMsg>, SyncError> {
+    pub(crate) fn push(
+        &mut self,
+        chunk: DebugChunk,
+    ) -> Result<Option<ValidatedDebugSync>, SyncError> {
         chunk.validate_framing()?;
         let total = chunk.total as usize;
         let index = chunk.index as usize;
@@ -230,21 +242,19 @@ impl ChunkAssembler {
         for part in transfer.parts {
             bytes.extend_from_slice(&part.expect("all transfer parts exist"));
         }
-        decode_debug_sync(&bytes).map(Some).map_err(SyncError::from)
+        ValidatedDebugSync::decode(&bytes).map(Some)
     }
 }
 
-/// Apply a full scene or delta to a canonical scene.
+/// Apply a transfer to a previously accepted canonical scene.
 pub(crate) fn apply_sync(
     current: &DebugScene,
-    message: DebugSyncMsg,
+    message: ValidatedDebugSync,
 ) -> Result<DebugScene, SyncError> {
-    let next = match message {
-        DebugSyncMsg::Full(full) => apply_full(full)?,
-        DebugSyncMsg::Delta(delta) => apply_delta(current, delta)?,
-    };
-    next.validate().map_err(|_| SyncError::InvalidScene)?;
-    Ok(next)
+    match message.0 {
+        DebugSyncMsg::Full(full) => apply_full(full),
+        DebugSyncMsg::Delta(delta) => apply_delta(current, delta),
+    }
 }
 
 fn apply_full(full: DebugFull) -> Result<DebugScene, SyncError> {
@@ -266,11 +276,20 @@ fn apply_full(full: DebugFull) -> Result<DebugScene, SyncError> {
             .collect(),
         revision: full.rev.max(1),
     };
-    scene.validate().map_err(|_| SyncError::InvalidScene)?;
+    scene
+        .validate_limits()
+        .map_err(|_| SyncError::InvalidScene)?;
     Ok(scene)
 }
 
 fn apply_delta(current: &DebugScene, delta: DebugDelta) -> Result<DebugScene, SyncError> {
+    // Group metadata does not change the item count or the retained byte estimate.
+    let changes_contents = !delta.upsert_groups.is_empty()
+        || !delta.removed_groups.is_empty()
+        || !delta.upsert_meshes.is_empty()
+        || !delta.removed_meshes.is_empty()
+        || !delta.upsert_textures.is_empty()
+        || !delta.removed_textures.is_empty();
     let mut next = current.clone();
     for group in delta.upsert_groups {
         next.groups.insert(group.name.clone(), Arc::new(group));
@@ -280,7 +299,7 @@ fn apply_delta(current: &DebugScene, delta: DebugDelta) -> Result<DebugScene, Sy
             return Err(SyncError::MissingGroup(patch.name));
         };
         let mut group: DebugGroup = (**existing).clone();
-        apply_group_patch(&mut group, patch);
+        apply_group_patch(&mut group, patch)?;
         next.groups.insert(group.name.clone(), Arc::new(group));
     }
     for name in delta.removed_groups {
@@ -299,10 +318,20 @@ fn apply_delta(current: &DebugScene, delta: DebugDelta) -> Result<DebugScene, Sy
         next.textures.remove(&id);
     }
     next.revision = delta.rev.max(1);
+    if changes_contents {
+        next.validate_limits()
+            .map_err(|_| SyncError::InvalidScene)?;
+    }
     Ok(next)
 }
 
-fn apply_group_patch(group: &mut DebugGroup, patch: DebugGroupPatch) {
+fn apply_group_patch(group: &mut DebugGroup, patch: DebugGroupPatch) -> Result<(), SyncError> {
+    if patch.anchor.validate().is_err()
+        || patch.transform.validate().is_err()
+        || patch.lifetime.validate().is_err()
+    {
+        return Err(SyncError::InvalidScene);
+    }
     group.visible = patch.visible;
     group.anchor = patch.anchor;
     group.transform = patch.transform;
@@ -310,6 +339,7 @@ fn apply_group_patch(group: &mut DebugGroup, patch: DebugGroupPatch) {
     group.expires_tick = patch.expires_tick;
     group.expires_at_ms = patch.expires_at_ms;
     group.revision = patch.revision;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -317,11 +347,16 @@ mod tests {
     use super::*;
     use crate::{
         debug::{
-            Anchor, Color, DebugGroup, DebugItem, DepthMode, DrawList, GroupOptions, Lifetime,
+            Anchor, Color, DebugGroup, DebugItem, DepthMode, DrawList, GroupOptions,
+            GroupTransform, Lifetime, MAX_GROUPS, MAX_MESH_VERTICES, MeshResource, TextureResource,
             Width,
         },
         proto::SimMsg,
     };
+
+    fn received(message: &DebugSyncMsg) -> ValidatedDebugSync {
+        ValidatedDebugSync::decode(&crate::proto::encode_debug_sync(message).unwrap()).unwrap()
+    }
 
     fn group(name: &str) -> DebugGroup {
         let mut list = DrawList::new();
@@ -337,24 +372,110 @@ mod tests {
 
     #[test]
     fn full_and_delta_apply_atomically_with_removals() {
-        let base = DebugScene::empty();
+        let texture = |id| TextureResource::new(id, 1024, 1024, vec![0; 1024 * 1024 * 4]).unwrap();
+        let mut groups: Vec<_> = (0..MAX_GROUPS - 2)
+            .map(|index| group(&format!("group{index}")))
+            .collect();
+        groups.extend([group("keep"), group("remove")]);
         let full = DebugSyncMsg::Full(DebugFull {
-            groups: vec![group("keep"), group("remove")],
+            groups,
+            textures: vec![texture("old")],
             rev: 1,
             ..Default::default()
         });
-        let first = apply_sync(&base, full).unwrap();
+        let first = apply_sync(&DebugScene::empty(), received(&full)).unwrap();
+        for over_limit in [
+            DebugDelta {
+                upsert_groups: vec![group("new")],
+                ..Default::default()
+            },
+            DebugDelta {
+                upsert_textures: vec![texture("new")],
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(
+                apply_sync(&first, received(&DebugSyncMsg::Delta(over_limit))),
+                Err(SyncError::InvalidScene)
+            ));
+        }
+
         let delta = DebugSyncMsg::Delta(DebugDelta {
             upsert_groups: vec![group("new")],
             removed_groups: vec!["remove".into()],
+            upsert_textures: vec![texture("new")],
+            removed_textures: vec!["old".into()],
             rev: 2,
             ..Default::default()
         });
-        let next = apply_sync(&first, delta).unwrap();
+        let next = apply_sync(&first, received(&delta)).unwrap();
         assert!(next.groups.contains_key("keep"));
         assert!(next.groups.contains_key("new"));
         assert!(!next.groups.contains_key("remove"));
+        assert!(next.textures.contains_key("new"));
+        assert!(!next.textures.contains_key("old"));
         assert!(first.groups.contains_key("remove"));
+        assert!(first.textures.contains_key("old"));
+    }
+
+    #[test]
+    fn transform_patch_validates_metadata_and_shares_geometry() {
+        let mut list = DrawList::new();
+        list.instance(
+            "mesh",
+            [0.0; 3],
+            GroupTransform::identity().rotation,
+            [1.0; 3],
+            Color::WHITE,
+            None,
+            DepthMode::Test,
+        );
+        let full = DebugSyncMsg::Full(DebugFull {
+            groups: vec![DebugGroup::new("moving", list, GroupOptions::default()).unwrap()],
+            meshes: vec![
+                MeshResource::new(
+                    "mesh",
+                    vec![[0.0; 3]; MAX_MESH_VERTICES],
+                    vec![Color::WHITE; MAX_MESH_VERTICES],
+                    None,
+                    None,
+                    vec![0, 1, 2],
+                )
+                .unwrap(),
+            ],
+            rev: 1,
+            ..Default::default()
+        });
+        let first = apply_sync(&DebugScene::empty(), received(&full)).unwrap();
+        let patch = |position| {
+            DebugSyncMsg::Delta(DebugDelta {
+                group_patches: vec![DebugGroupPatch {
+                    name: "moving".into(),
+                    visible: true,
+                    anchor: Anchor::World,
+                    transform: GroupTransform::from_position(position),
+                    lifetime: Lifetime::Persistent,
+                    expires_tick: None,
+                    expires_at_ms: None,
+                    revision: 2,
+                }],
+                rev: 2,
+                ..Default::default()
+            })
+        };
+        assert!(matches!(
+            apply_sync(&first, received(&patch([f32::NAN, 0.0, 0.0]))),
+            Err(SyncError::InvalidScene)
+        ));
+        let position = [100.0, 0.0, 0.0];
+        let next = apply_sync(&first, received(&patch(position))).unwrap();
+        assert_eq!(first.groups["moving"].transform.position, [0.0; 3]);
+        assert_eq!(next.groups["moving"].transform.position, position);
+        assert!(Arc::ptr_eq(&first.meshes["mesh"], &next.meshes["mesh"]));
+        assert!(Arc::ptr_eq(
+            &first.groups["moving"].items,
+            &next.groups["moving"].items,
+        ));
     }
 
     #[test]
@@ -373,9 +494,7 @@ mod tests {
             rev: 1,
             ..Default::default()
         });
-        let bytes = crate::proto::encode_debug_sync(&message).unwrap();
-        let decoded = crate::proto::decode_debug_sync(&bytes).unwrap();
-        let scene = apply_sync(&DebugScene::empty(), decoded).unwrap();
+        let scene = apply_sync(&DebugScene::empty(), received(&message)).unwrap();
         let DebugItem::Line(line) = &scene.groups["link"].items[0] else {
             panic!("expected a line item");
         };
@@ -400,7 +519,10 @@ mod tests {
             };
             result = assembler.push(chunk).unwrap().or(result);
         }
-        assert!(matches!(result, Some(DebugSyncMsg::Full(_))));
+        assert!(matches!(
+            result,
+            Some(ValidatedDebugSync(DebugSyncMsg::Full(_)))
+        ));
     }
 
     #[test]
@@ -420,7 +542,7 @@ mod tests {
             ..Default::default()
         });
         assert!(matches!(
-            apply_sync(&DebugScene::empty(), delta),
+            apply_sync(&DebugScene::empty(), received(&delta)),
             Err(SyncError::MissingGroup(_))
         ));
     }

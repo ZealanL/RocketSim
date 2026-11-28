@@ -25,7 +25,10 @@ use crate::{
             vehicle::{NUM_WHEELS, VehicleRL, WheelInfo},
         },
     },
-    consts::{BT_TO_UU, TICK_TIME, UU_TO_BT, bullet_vehicle as vehicle_consts, car as car_consts},
+    consts::{
+        BT_TO_UU, TICK_TIME, UU_TO_BT, bullet_vehicle as vehicle_consts, car as car_consts,
+        uu_to_bt_round_trip_vec,
+    },
     shared::{round_ties_even, round_ties_even_vec3a},
     sim::{RaycastHitInfo, UserInfoType, car::car_info::CarInfo, ue3},
 };
@@ -146,9 +149,12 @@ impl Car {
     }
 
     /// - `respawn_delay` by default is `rocketsim::consts::DEMO_RESPAWN_TIME`
+    ///
+    /// The timer includes the demolition tick. The car is simulated again on
+    /// the tick the timer reaches zero.
     pub(crate) const fn demolish(&mut self, respawn_delay: f32) {
         self.state.is_demoed = true;
-        self.state.demo_respawn_timer = respawn_delay;
+        self.state.demo_respawn_timer = respawn_delay + TICK_TIME;
     }
 
     /// - `boost_amount` by default is `rocketsim::consts::BOOST_RESPAWN_AMOUNT`
@@ -271,7 +277,7 @@ impl Car {
         });
         rb.interp_world_trans = *rb.get_world_trans();
 
-        rb.lin_vel = self.state.phys.vel * UU_TO_BT;
+        rb.lin_vel = uu_to_bt_round_trip_vec(self.state.phys.vel);
         rb.ang_vel = self.state.phys.ang_vel;
         rb.clear_accum_vels();
         rb.update_inertia_tensor();
@@ -295,6 +301,16 @@ impl Car {
         let (forward_dir, right_dir, up_dir) = ue3::quat_axes(rb.get_world_rot());
         let allow_dodge = num_wheels_in_contact < 3;
         let allow_air = num_wheels_in_contact == 0;
+
+        // The three-wheel body uses a position-seeded angular acceleration
+        // while it is airborne and boosting with no world contact.
+        if self.config.three_wheels
+            && allow_air
+            && self.state.is_boosting
+            && self.state.cache.world_contact_normal.is_none()
+        {
+            super::three_wheel::apply_air_torque(rb);
+        }
 
         if self.state.is_flipping && allow_dodge && self.state.flip_rel_torque != Vec3A::ZERO {
             let rel_dodge_torque = self.state.flip_rel_torque;
@@ -433,6 +449,10 @@ impl Car {
         // Apply forces (only if still jumping)
         if self.state.is_jumping {
             if self.state.jump_ticks == 1 {
+                if self.config.three_wheels {
+                    super::three_wheel::apply_jump_torque(rb);
+                }
+
                 // First tick of jumping: apply the target immediate impulse
                 // grouping: ((jump_speed * mass) * up) * UU_TO_BT * inv_mass.
                 let jump_impulse =
@@ -569,6 +589,10 @@ impl Car {
                         rb.limit_vels(car_consts::MAX_SPEED * UU_TO_BT, car_consts::MAX_ANG_SPEED);
                     }
                 } else {
+                    if self.config.three_wheels {
+                        super::three_wheel::apply_jump_torque(rb);
+                    }
+
                     let (_, _, up_dir) = ue3::quat_axes(rb.get_world_rot());
                     let mass = mutator_config.car_mass;
                     let jump_impulse =
@@ -672,12 +696,20 @@ impl Car {
     }
 
     fn update_boost(&mut self, rb: &mut RigidBody, mutator_config: &MutatorConfig) {
+        // The target steps boost as a `0..1` amount and then writes
+        // `amount * 100`. Keep the same amount scale so the public `boost`
+        // bits match. Do not reorder the float operations.
+        let cost = (mutator_config.boost_used_per_second / 100.0) * TICK_TIME;
+        let recharge_per_tick = (mutator_config.recharge_boost_per_second / 100.0) * TICK_TIME;
+
         if self.state.is_boosting {
-            let cost = mutator_config.boost_used_per_second * TICK_TIME;
-            self.state.boost = (self.state.boost - cost).max(0.0);
+            let amount = (self.state.car_boost_amount() - cost).max(0.0);
+            self.state.set_car_boost_amount(amount);
+
             let depleted = self.state.boost == 0.0;
             let latch_expired = !self.state.controls.boost
                 && self.state.boosting_time >= car_consts::boost::MIN_TIME;
+
             if depleted || latch_expired {
                 self.state.is_boosting = false;
                 self.state.boosting_time = 0.0;
@@ -686,18 +718,21 @@ impl Car {
                 if mutator_config.recharge_boost_enabled
                     && self.state.time_since_boosted >= mutator_config.recharge_boost_delay
                 {
-                    self.state.boost += mutator_config.recharge_boost_per_second * TICK_TIME;
+                    let amount = self.state.car_boost_amount() + recharge_per_tick;
+                    self.state.set_car_boost_amount(amount);
                 }
             } else {
                 self.state.is_boosting = true;
                 self.state.boosting_time += TICK_TIME;
                 self.state.time_since_boosted = 0.0;
+
                 self.apply_boost_force(rb, mutator_config);
             }
         } else if self.state.controls.boost && self.state.boost > 0.0 {
             self.state.is_boosting = true;
             self.state.boosting_time += TICK_TIME;
             self.state.time_since_boosted = 0.0;
+
             self.apply_boost_force(rb, mutator_config);
         } else {
             self.state.is_boosting = false;
@@ -707,14 +742,26 @@ impl Car {
             if mutator_config.recharge_boost_enabled
                 && self.state.time_since_boosted >= mutator_config.recharge_boost_delay
             {
-                self.state.boost += mutator_config.recharge_boost_per_second * TICK_TIME;
+                let amount = self.state.car_boost_amount() + recharge_per_tick;
+                self.state.set_car_boost_amount(amount);
             }
         }
 
-        self.state.boost = self
-            .state
-            .boost
-            .clamp(0.0, mutator_config.car_max_boost_amount);
+        // The target rewrites the amount only when `boost` leaves the tank.
+        // A normal tick must keep the stored amount for the next step.
+        if self.state.boost < 0.0 || self.state.boost > mutator_config.car_max_boost_amount {
+            let amount = self
+                .state
+                .boost
+                .clamp(0.0, mutator_config.car_max_boost_amount)
+                / 100.0;
+            self.state.set_car_boost_amount(amount);
+
+            // Keep the documented tank cap when `max / 100` rounds upward.
+            if self.state.boost > mutator_config.car_max_boost_amount {
+                self.state.boost = mutator_config.car_max_boost_amount;
+            }
+        }
     }
 
     /// Apply ongoing-flip vertical damping before wheel updates.
@@ -750,19 +797,24 @@ impl Car {
         // One body lookup per tick: wheel impulses only change velocities,
         // never the body slot, so `rb` stays valid for the whole pre-tick.
         let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
+
         if self.state.is_demoed {
             self.state.demo_respawn_timer = (self.state.demo_respawn_timer - TICK_TIME).max(0.0);
+
             if self.state.demo_respawn_timer == 0.0 {
                 self.respawn(rb, rng, game_mode, mutator_config.car_spawn_boost_amount);
+                // The respawn tick is simulated. The body was disabled on the
+                // previous tick, so fall through to activate and update it.
+            } else {
+                rb.set_activation_state(ActivationState::DisableSimulation);
+                rb.collision_flags |= CollisionFlags::NoContactResponse as u8;
+                return;
             }
-
-            rb.set_activation_state(ActivationState::DisableSimulation);
-            rb.collision_flags |= CollisionFlags::NoContactResponse as u8;
-            return;
         }
 
         rb.force_activate();
         rb.collision_flags &= !(CollisionFlags::NoContactResponse as u8);
+
         self.state.controls = self.state.controls.clamp();
 
         // Controls do not change until the next tick. The drive, sticky,
@@ -785,6 +837,9 @@ impl Car {
             &mut cached_upwards_dir,
         );
 
+        // Capture the tick-start flip phase before landing clears it. The
+        // auto-flip press gate uses the phase the tick started with.
+        let tick_start_is_flipping = self.state.is_flipping;
         if self.state.cache.is_on_ground {
             if self.state.is_flipping {
                 self.state.flip_time = 0.0;
@@ -793,15 +848,22 @@ impl Car {
             self.state.is_flipping = false;
         }
 
+        // A press that starts or continues auto-flip recovery belongs to it.
+        // The press must not also start a jump or a double jump.
+        let (auto_flip_starts, auto_flip_takes_press) =
+            self.resolve_auto_flip_press(rb, jump_pressed, tick_start_is_flipping);
+        let jump_press = jump_pressed && !auto_flip_takes_press;
+
         let was_is_jumping = self.state.is_jumping;
-        self.update_jump(rb, mutator_config, jump_pressed);
-        self.update_auto_flip(rb, mutator_config, jump_pressed);
+        self.update_jump(rb, mutator_config, jump_press);
+        self.update_auto_flip(rb, mutator_config, auto_flip_starts);
+
         let prev_is_flipping = self.state.is_flipping;
         let prev_flip_time = self.state.flip_time;
         let flip_ended = self.update_double_jump_or_flip(
             rb,
             mutator_config,
-            jump_pressed,
+            jump_press,
             forward_speed_uu,
             was_is_jumping,
         );

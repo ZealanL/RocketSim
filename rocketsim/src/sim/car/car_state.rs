@@ -263,6 +263,15 @@ pub(crate) struct CarCache {
     /// Arena index of the car that demolished this car on `demo_tick`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub demoer_idx: Option<usize>,
+    /// Internal boost amount in `0..1` units.
+    ///
+    /// `boost` stays the public `0..100` value. This field keeps the extra
+    /// bits that a drain, recharge, or pickup needs for an exact repeat.
+    /// Reconcile it with [`CarState::car_boost_amount`]. A serde default of
+    /// `0.0` is safe: the reconcile falls back to `boost / 100` when the
+    /// product does not match `boost`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub(crate) boost_amount: f32,
 }
 
 #[cfg(feature = "serde")]
@@ -280,6 +289,7 @@ impl Default for CarCache {
             world_wheels_prev: 0,
             demo_tick: u64::MAX,
             demoer_idx: None,
+            boost_amount: CarCore::DEFAULT.boost / 100.0,
         }
     }
 }
@@ -424,6 +434,7 @@ impl CarState {
             world_wheels_prev: 0,
             demo_tick: u64::MAX,
             demoer_idx: None,
+            boost_amount: CarCore::DEFAULT.boost / 100.0,
         },
     };
 
@@ -480,6 +491,28 @@ impl CarState {
         self.is_boosting = tuning.is_boosting;
         self.air_time = tuning.air_time;
         self
+    }
+
+    /// Internal boost amount in `0..1` units.
+    ///
+    /// Returns the stored amount when it matches the public `boost` value.
+    /// Otherwise it returns `boost / 100`, so a caller that wrote `boost`
+    /// directly still gets the intended amount.
+    pub(crate) fn car_boost_amount(&self) -> f32 {
+        let amount = self.cache.boost_amount;
+        if amount * 100.0 == self.boost {
+            amount
+        } else {
+            self.boost / 100.0
+        }
+    }
+
+    /// Set the internal amount and derive the public `boost` value from it.
+    ///
+    /// This keeps `boost` in `0..100` for every step that uses the amount.
+    pub(crate) fn set_car_boost_amount(&mut self, amount: f32) {
+        self.cache.boost_amount = amount;
+        self.boost = amount * 100.0;
     }
 
     /// True on ground or airborne with a flip or double-jump available next tick.
@@ -642,6 +675,8 @@ impl From<CarCore> for CarState {
                 world_wheels_prev: 0,
                 demo_tick: u64::MAX,
                 demoer_idx: None,
+                // The import path starts the amount from the public boost.
+                boost_amount: core.boost / 100.0,
             },
         }
     }

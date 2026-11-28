@@ -123,7 +123,7 @@ fn wheel_world(
     config: CarBodyConfig,
     contacts: [Option<RaycastHitInfo>; 4],
 ) -> [Vec3A; 4] {
-    let pairs = [config.front_wheels, config.back_wheels];
+    let pairs = [config.front_wheels(), config.back_wheels()];
     let mut out = [Vec3A::ZERO; 4];
     for (pair_idx, pair) in pairs.iter().enumerate() {
         for side in 0..2 {
@@ -247,8 +247,9 @@ impl CarFx {
                         .extend(0.0)
                         .to_vec3a();
                     let side = fwd.cross(Vec3A::Z).normalize_or_zero();
-                    let bottom = car.pos + info.config.hitbox_pos_offset
-                        - Vec3A::new(0.0, 0.0, info.config.hitbox_size.z * 0.5);
+                    let config = info.config;
+                    let bottom = car.pos + config.hitbox_pos_offset()
+                        - Vec3A::new(0.0, 0.0, config.hitbox_size().z * 0.5);
                     self.rings.push(Ring {
                         center: bottom,
                         u: fwd,

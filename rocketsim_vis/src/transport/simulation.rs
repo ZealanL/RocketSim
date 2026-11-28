@@ -40,8 +40,9 @@ use crate::{
 ///
 /// Construct with [`NetVis::connect`], or attach it to an arena with
 /// [`crate::ArenaVisExt::set_net_vis_enabled`]. The sender retries after a
-/// disconnect. It sends only the newest pending frame. Dropping this value
-/// stops the sender thread.
+/// disconnect. It sends only the newest pending frame. A new connection also
+/// receives the latest frame if the simulation has not stepped again.
+/// Dropping this value stops the sender thread.
 pub struct NetVis {
     slot: Arc<Mutex<Option<VisFrame>>>,
     controls: Arc<Mutex<Option<(ControlMsg, std::time::Instant)>>>,
@@ -280,6 +281,7 @@ struct SenderState {
 fn sender_loop(addr: &str, shared: SenderState) {
     let mut backoff = Duration::from_millis(500);
     let max_backoff = Duration::from_secs(5);
+    let mut latest_frame = None;
     loop {
         if shared.stop.load(Ordering::Relaxed) {
             return;
@@ -289,7 +291,7 @@ fn sender_loop(addr: &str, shared: SenderState) {
                 backoff = Duration::from_millis(500);
                 let _ = stream.set_nodelay(true);
                 shared.connected.store(true, Ordering::Release);
-                pump(stream, &shared);
+                pump(stream, &shared, &mut latest_frame);
                 shared.connected.store(false, Ordering::Release);
                 if let Ok(mut c) = shared.controls.lock() {
                     *c = None;
@@ -330,8 +332,9 @@ fn sleep_interruptible(stop: &AtomicBool, d: Duration) {
 /// per-group deltas split into `16 KiB` chunks interleaved with frames so a
 /// large mesh upload never starves physics or controls. Serialization
 /// happens here (off the sim tick). A reconnect resets `SentDebug` and
-/// opens with a `Full`, so old deletes are never replayed.
-fn pump(mut stream: TcpStream, shared: &SenderState) {
+/// opens with a `Full`, so old deletes are never replayed. Keep the latest
+/// frame on the worker to send it to a new peer even while physics is paused.
+fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<VisFrame>) {
     if stream.set_nonblocking(true).is_err() {
         return;
     }
@@ -344,6 +347,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState) {
     let mut chunk = [0u8; 2048];
     let mut metadata_sent = false;
     let mut queued_scene = false;
+    let mut queued_first_frame = false;
     // Per-connection declaration state: the first loop sends the current set
     // and a later replacement is sent when its revision changes.
     let mut sent_custom_rev = 0u64;
@@ -504,7 +508,8 @@ fn pump(mut stream: TcpStream, shared: &SenderState) {
                 mark_debug_sent(&mut sent, &pending);
             }
         }
-        let frame_pending = shared.slot.lock().map(|s| s.is_some()).unwrap_or(false);
+        let frame_pending = (!queued_first_frame && latest_frame.is_some())
+            || shared.slot.lock().map(|s| s.is_some()).unwrap_or(false);
         // Alternate only when both kinds wait. After debug, send physics; after
         // physics, send debug. This keeps both streams moving under steady load.
         let send_debug_next = !debug_queue.is_empty() && (!frame_pending || !last_was_debug);
@@ -516,7 +521,12 @@ fn pump(mut stream: TcpStream, shared: &SenderState) {
             last_was_debug = true;
             continue;
         }
-        let frame = shared.slot.lock().map(|mut s| s.take()).unwrap_or(None);
+        let frame = shared
+            .slot
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .or_else(|| (!queued_first_frame).then(|| latest_frame.take()).flatten());
         match frame {
             Some(mut frame) => {
                 if metadata_sent {
@@ -527,11 +537,18 @@ fn pump(mut stream: TcpStream, shared: &SenderState) {
                     frame.scene = Some(meta.clone());
                 }
                 queued_scene = frame.scene.is_some();
-                let bytes = encode_sim(&SimMsg::Frame(frame));
+                let message = SimMsg::Frame(frame);
+                let bytes = encode_sim(&message);
                 if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
                     return;
                 }
+                let SimMsg::Frame(mut frame) = message else {
+                    unreachable!();
+                };
+                frame.scene = None;
+                *latest_frame = Some(frame);
                 output.queue(bytes);
+                queued_first_frame = true;
                 last_was_debug = false;
             }
             None => {
@@ -675,6 +692,78 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(6)).unwrap(), Some(2));
         drop(vis);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn viewer_reconnects_while_physics_is_paused() {
+        use rocketsim::{Arena, GameMode};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let vis = NetVis::connect(&listener.local_addr().unwrap().to_string());
+        let mut metadata = SceneMetadata::empty(GameMode::TheVoid);
+        metadata.ball_radius = 100.0;
+        vis.set_scene_metadata(metadata);
+        let mut arena = Arena::new(GameMode::TheVoid);
+        arena.step_tick();
+        // Seed the slot without racing the physics hook's intentional try_lock drop.
+        *vis.slot.lock().unwrap() = Some(VisFrame::new(arena.get_arena_state(), 1.0 / 120.0));
+
+        let renderer = vis.debug_renderer();
+        let mut draw = DrawList::new();
+        draw.point([0.0; 3], Color::RED, Width::pixels(3.0), DepthMode::Test);
+        renderer
+            .replace_group("paused", draw, GroupOptions::default())
+            .unwrap();
+
+        for connection in 1..=2 {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "no connection {connection}");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut received_frame = false;
+            let mut received_debug = false;
+            for _ in 0..2 {
+                let mut length = [0; 4];
+                stream.read_exact(&mut length).unwrap_or_else(|error| {
+                    panic!("missing frame or debug data on connection {connection}: {error}")
+                });
+                let size = u32::from_le_bytes(length) as usize;
+                assert!(size <= crate::proto::MAX_SIM_MSG_BYTES);
+                let mut bytes = vec![0; size + 4];
+                bytes[..4].copy_from_slice(&length);
+                stream.read_exact(&mut bytes[4..]).unwrap();
+                match decode_sim(&bytes).unwrap().unwrap().0 {
+                    SimMsg::Frame(frame) => {
+                        assert_eq!(frame.state.tick_count, 1);
+                        assert_eq!(frame.scene.unwrap().ball_radius, 100.0);
+                        received_frame = true;
+                    }
+                    SimMsg::DebugChunk(chunk) => {
+                        assert_eq!(chunk.total, 1);
+                        let groups = match crate::proto::decode_debug_sync(&chunk.bytes).unwrap() {
+                            DebugSyncMsg::Full(full) => full.groups,
+                            DebugSyncMsg::Delta(delta) if connection == 1 => delta.upsert_groups,
+                            _ => panic!("expected a full debug scene on reconnect"),
+                        };
+                        assert_eq!(groups[0].name, "paused");
+                        received_debug = true;
+                    }
+                    _ => panic!("expected a frame or debug chunk"),
+                }
+            }
+            assert!(received_frame && received_debug);
+        }
     }
 
     #[test]

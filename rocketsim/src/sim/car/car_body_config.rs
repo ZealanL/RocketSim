@@ -25,14 +25,16 @@ pub const HITBOX_OFFSETS: [Vec3A; 7] = [
     Vec3A::new(12.5, 0.0, 11.75),
     Vec3A::new(13.875_66, 0.0, 20.754_988),
     Vec3A::new(11.375_66, 0.0, 21.504_988),
-    Vec3A::new(13.8757, 0.0, 15.0),
+    Vec3A::new(13.875_66, 0.0, 15.004_99),
 ];
 
 pub const FRONT_WHEEL_RADS: [f32; 7] = [12.5, 12.0, 12.5, 13.5, 12.5, 15.0, 12.5];
 pub const BACK_WHEEL_RADS: [f32; 7] = [15.0, 13.5, 17.0, 15.0, 15.0, 15.0, 15.0];
 
-pub const FRONT_WHEEL_SUS_REST: [f32; 7] = [38.755, 33.95, 31.9242, 29.7, 38.755, 39.505, 33.0];
-pub const BACK_WHEEL_SUS_REST: [f32; 7] = [37.055, 33.85, 27.9242, 29.666, 37.055, 39.105, 31.3];
+pub const FRONT_WHEEL_SUS_REST: [f32; 7] =
+    [38.755, 33.95, 31.9242, 29.7, 38.755, 39.505, 33.004_99];
+pub const BACK_WHEEL_SUS_REST: [f32; 7] =
+    [37.055, 33.85, 27.9242, 29.666, 37.055, 39.105, 31.304_989];
 
 pub const FRONT_WHEELS_OFFSET: [Vec3A; 7] = [
     Vec3A::new(51.25, 25.90, 20.755),
@@ -41,7 +43,7 @@ pub const FRONT_WHEELS_OFFSET: [Vec3A; 7] = [
     Vec3A::new(51.50, 26.67, 11.75),
     Vec3A::new(51.25, 25.90, 20.755),
     Vec3A::new(51.25, 25.90, 21.505),
-    Vec3A::new(51.25, 5.000, 15.000),
+    Vec3A::new(51.25, 5.0, 15.004_99),
 ];
 
 pub const BACK_WHEELS_OFFSET: [Vec3A; 7] = [
@@ -51,7 +53,7 @@ pub const BACK_WHEELS_OFFSET: [Vec3A; 7] = [
     Vec3A::new(-35.75, 35.00, 11.75),
     Vec3A::new(-34.00, 29.50, 20.755),
     Vec3A::new(-33.75, 29.50, 21.505),
-    Vec3A::new(-33.75, 29.50, 15.000),
+    Vec3A::new(-34.25, 29.5, 15.004_99),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]

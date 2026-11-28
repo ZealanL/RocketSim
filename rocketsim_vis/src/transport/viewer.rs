@@ -64,10 +64,10 @@ use super::socket::OutgoingBuffer;
 use crate::{
     debug::{DebugScene, Lifetime},
     proto::{
-        CarNameDecl, ControlMsg, CustomActionDecl, DebugSyncMsg, MAX_CUSTOM_ACTIONS, SceneMetadata,
-        SimMsg, VisFrame, decode_sim, encode_control,
+        CarNameDecl, ControlMsg, CustomActionDecl, MAX_CUSTOM_ACTIONS, SceneMetadata, SimMsg,
+        VisFrame, decode_sim, encode_control,
     },
-    sync::{ChunkAssembler, SyncError, apply_sync},
+    sync::{ChunkAssembler, SyncError, ValidatedDebugSync, apply_sync},
 };
 
 /// Connection state for a viewer listener.
@@ -450,10 +450,19 @@ fn accept_loop(listener: TcpListener, session: &Mutex<ClientSession>, stop: &Ato
     }
 }
 
-fn apply_transfer(session: &Mutex<ClientSession>, message: DebugSyncMsg) -> Result<(), SyncError> {
+fn apply_transfer(
+    session: &Mutex<ClientSession>,
+    message: ValidatedDebugSync,
+) -> Result<(), SyncError> {
+    // Only this listener worker replaces the canonical scene.
+    let previous = session
+        .lock()
+        .map_err(|_| SyncError::Poisoned)?
+        .debug
+        .clone();
+    let next = Arc::new(apply_sync(&previous, message)?);
     let mut current = session.lock().map_err(|_| SyncError::Poisoned)?;
-    let next = apply_sync(&current.debug, message)?;
-    current.debug = Arc::new(next);
+    current.debug = next;
     current.debug_transfers = current.debug_transfers.wrapping_add(1);
     current.display_cache = None;
     Ok(())
@@ -600,7 +609,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::proto::encode_sim;
+    use crate::proto::{DebugSyncMsg, encode_debug_sync, encode_sim};
 
     #[test]
     fn display_cache_expires_by_time_and_keeps_canonical_scene() {
@@ -637,26 +646,24 @@ mod tests {
         assert!(session.debug.groups.contains_key("temporary"));
         assert!(Arc::ptr_eq(session.scene.as_ref().unwrap(), &scene));
 
-        let patched = apply_sync(
-            &session.debug,
-            DebugSyncMsg::Delta(crate::proto::DebugDelta {
-                group_patches: vec![crate::proto::DebugGroupPatch {
-                    name: "temporary".into(),
-                    visible: true,
-                    anchor: crate::debug::Anchor::World,
-                    transform: crate::debug::GroupTransform::identity(),
-                    lifetime: Lifetime::Seconds(1.0),
-                    expires_tick: None,
-                    expires_at_ms: Some(2100),
-                    revision: 2,
-                }],
-                rev: 8,
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-        session.debug = Arc::new(patched);
-        session.display_cache = None;
+        let patch = DebugSyncMsg::Delta(crate::proto::DebugDelta {
+            group_patches: vec![crate::proto::DebugGroupPatch {
+                name: "temporary".into(),
+                visible: true,
+                anchor: crate::debug::Anchor::World,
+                transform: crate::debug::GroupTransform::identity(),
+                lifetime: Lifetime::Seconds(1.0),
+                expires_tick: None,
+                expires_at_ms: Some(2100),
+                revision: 2,
+            }],
+            rev: 8,
+            ..Default::default()
+        });
+        let message = ValidatedDebugSync::decode(&encode_debug_sync(&patch).unwrap()).unwrap();
+        let shared = Mutex::new(session);
+        apply_transfer(&shared, message).unwrap();
+        let mut session = shared.into_inner().unwrap();
         let patched_view = display_debug_scene(&mut session, 1100);
         assert!(patched_view.groups.contains_key("temporary"));
         assert!(Arc::ptr_eq(&patched_view, &session.debug));

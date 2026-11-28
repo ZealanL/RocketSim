@@ -47,6 +47,45 @@ pub const TICK_TIME: f32 = 1.0 / TICK_RATE;
 /// The z-velocity added by gravity each second
 pub const GRAVITY_Z: f32 = -650.0;
 
+/// Convert an imported linear value from Unreal units to Bullet units.
+///
+/// The direct product can round away low bits, so that multiplying the
+/// result by [`BT_TO_UU`] does not return the input. If the direct product
+/// does not round-trip, this function tries the two nearest floats and
+/// returns the first one that does. If none round-trips, it returns the
+/// direct product.
+#[inline]
+#[must_use]
+pub(crate) fn uu_to_bt_round_trip(value: f32) -> f32 {
+    let bt = value * UU_TO_BT;
+    if bt * BT_TO_UU == value {
+        return bt;
+    }
+
+    let up = bt.next_up();
+    if up * BT_TO_UU == value {
+        return up;
+    }
+
+    let down = bt.next_down();
+    if down * BT_TO_UU == value {
+        return down;
+    }
+
+    bt
+}
+
+/// Apply [`uu_to_bt_round_trip`] to each component.
+#[inline]
+#[must_use]
+pub(crate) fn uu_to_bt_round_trip_vec(value: Vec3A) -> Vec3A {
+    Vec3A::new(
+        uu_to_bt_round_trip(value.x),
+        uu_to_bt_round_trip(value.y),
+        uu_to_bt_round_trip(value.z),
+    )
+}
+
 /// Arena collision, bounds, and goal volumes per game mode.
 pub mod arena {
     use glam::Vec3A;
@@ -225,10 +264,30 @@ pub mod car {
         pub const TORQUE_APPLY_SCALE: f32 = 2.0 * PI / (1 << 16) as f32 * 1000.0;
     }
 
+    pub(crate) mod three_wheel {
+        /// Position seed scale. Each coordinate rounds to 0.01 uu.
+        pub(crate) const SEED_SCALE: f32 = 100.0;
+        pub(crate) const SEED_INV_SCALE: f32 = 1.0 / SEED_SCALE;
+
+        /// Minimum absolute torque component that changes angular velocity.
+        pub(crate) const MIN_TORQUE: f32 = 1.0e-4;
+
+        /// Jump torque frequency and amplitude pairs in pitch, yaw, roll order.
+        pub(crate) const JUMP_TORQUE: [(f32, f32); 3] = [(1.0, 1.0); 3];
+
+        /// Air boost torque frequency and amplitude pairs in pitch, yaw, roll order.
+        pub(crate) const BOOST_AIR_TORQUE: [(f32, f32); 3] =
+            [(1.0e-4, 1.0), (2.0e-4, 1.0), (3.0e-4, 2.0)];
+    }
+
     pub mod autoflip {
         pub const IMPULSE: f32 = 200.0;
         pub const ANG_VEL_DELTA: f32 = 1000.0;
         pub const TIME: f32 = 0.4;
+
+        /// Auto-flip recovery duration for three-wheel cars, in seconds.
+        pub(crate) const THREE_WHEEL_TIME: f32 = 0.2;
+
         pub const NORM_Z_THRESH: f32 = 0.707;
         pub const ROLL_THRESH: f32 = 2.8;
         pub const UP_DOT_THRESH: f32 = -0.966;

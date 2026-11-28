@@ -271,8 +271,7 @@ impl DebugScene {
         n
     }
 
-    /// Validate counts, per-entry validation, and total budget.
-    pub fn validate(&self) -> DebugResult<()> {
+    pub(crate) fn validate_limits(&self) -> DebugResult<()> {
         if self.groups.len() > MAX_GROUPS {
             return Err(DebugError::TooManyGroups {
                 count: self.groups.len(),
@@ -291,19 +290,31 @@ impl DebugScene {
                 max: MAX_TEXTURES,
             });
         }
-        let mut total_items = 0usize;
-        for (name, group) in &self.groups {
-            if name != &group.name {
-                return Err(DebugError::InvalidName(group.name.clone()));
-            }
-            group.validate()?;
-            total_items = total_items.saturating_add(group.items.len());
-        }
+        let total_items = self.total_items();
         if total_items > super::types::MAX_TOTAL_ITEMS {
             return Err(DebugError::TooManyTotalItems {
                 count: total_items,
                 max: super::types::MAX_TOTAL_ITEMS,
             });
+        }
+        let bytes = self.estimated_bytes();
+        if bytes > MAX_DEBUG_BYTES {
+            return Err(DebugError::PayloadTooLarge {
+                bytes,
+                max: MAX_DEBUG_BYTES,
+            });
+        }
+        Ok(())
+    }
+
+    /// Validate counts, per-entry data, and total budget.
+    pub fn validate(&self) -> DebugResult<()> {
+        self.validate_limits()?;
+        for (name, group) in &self.groups {
+            if name != &group.name {
+                return Err(DebugError::InvalidName(group.name.clone()));
+            }
+            group.validate()?;
         }
         for (id, mesh) in &self.meshes {
             if id != &mesh.id {
@@ -316,13 +327,6 @@ impl DebugScene {
                 return Err(DebugError::InvalidName(tex.id.clone()));
             }
             tex.validate()?;
-        }
-        let bytes = self.estimated_bytes();
-        if bytes > MAX_DEBUG_BYTES {
-            return Err(DebugError::PayloadTooLarge {
-                bytes,
-                max: MAX_DEBUG_BYTES,
-            });
         }
         Ok(())
     }

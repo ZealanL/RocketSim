@@ -391,9 +391,20 @@ impl BoostPadGrid {
             return None;
         }
 
-        car_state.boost =
-            (car_state.boost + self.boost_amount[class]).min(mutator_config.car_max_boost_amount);
+        // The target gives pad boost as a `0..1` amount and clamps the tank
+        // in the same units. Convert the configured percent amount once.
+        let pad_amount = self.boost_amount[class] / 100.0;
+        let amount = (car_state.car_boost_amount() + pad_amount)
+            .min(mutator_config.car_max_boost_amount / 100.0);
+        car_state.set_car_boost_amount(amount);
+
+        // Keep the documented tank cap when `max / 100` rounds upward.
+        if car_state.boost > mutator_config.car_max_boost_amount {
+            car_state.boost = mutator_config.car_max_boost_amount;
+        }
+
         self.gave_boost_tick_counts[pad_idx] = tick_count as i64;
+
         Some(pad_idx)
     }
 }

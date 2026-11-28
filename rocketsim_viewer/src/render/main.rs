@@ -7,7 +7,7 @@
 
 use glam::{Mat3, Mat4, Vec3};
 use glow::HasContext;
-use rocketsim::{CarBodyConfig, Team};
+use rocketsim::{CarBodyConfig, CarBodyPreset, Team};
 
 use crate::{
     geometry::obj::ObjMesh,
@@ -94,18 +94,18 @@ pub const BALL_MODEL: &str = "ball";
 /// Procedural Snowday puck model.
 pub const PUCK_MODEL: &str = "puck";
 
-/// Maps a body config to its bundled OBJ. Only four bodies have customs;
-/// the rest fall back to octane (there are no `car_plank`/`car_hybrid`
-/// models — fallback is strictly better).
+/// Maps a body config's preset to its bundled OBJ. Only four bodies have
+/// customs; the rest fall back to octane (there are no
+/// `car_plank`/`car_hybrid` models — fallback is strictly better).
+///
+/// The mapping uses the stored preset identity. A tuning override keeps the
+/// preset, so a tuned Dominus still uses the Dominus model.
 pub fn car_model_name(config: &CarBodyConfig) -> &'static str {
-    if *config == CarBodyConfig::DOMINUS {
-        "car_dominus"
-    } else if *config == CarBodyConfig::BREAKOUT {
-        "car_breakout"
-    } else if *config == CarBodyConfig::MERC {
-        "car_merc"
-    } else {
-        "car_octane"
+    match config.preset() {
+        Some(CarBodyPreset::Dominus) => "car_dominus",
+        Some(CarBodyPreset::Breakout) => "car_breakout",
+        Some(CarBodyPreset::Merc) => "car_merc",
+        _ => "car_octane",
     }
 }
 
@@ -484,6 +484,19 @@ mod tests {
         assert_eq!(car_model_name(&CarBodyConfig::DOMINUS), "car_dominus");
         assert_eq!(car_model_name(&CarBodyConfig::BREAKOUT), "car_breakout");
         assert_eq!(car_model_name(&CarBodyConfig::MERC), "car_merc");
+        // A tuning override keeps the preset identity, so the model stays.
+        assert_eq!(
+            car_model_name(&CarBodyConfig::DOMINUS.with_dodge_deadzone(0.35)),
+            "car_dominus"
+        );
+        // A custom body without a preset falls back to the Octane model.
+        let custom = CarBodyConfig::custom(
+            CarBodyConfig::DOMINUS.hitbox_size(),
+            CarBodyConfig::DOMINUS.hitbox_pos_offset(),
+            CarBodyConfig::DOMINUS.front_wheels(),
+            CarBodyConfig::DOMINUS.back_wheels(),
+        );
+        assert_eq!(car_model_name(&custom), "car_octane");
         assert_eq!(car_texture_name(Team::Blue), "car_blue");
         assert_eq!(car_texture_name(Team::Orange), "car_orange");
     }

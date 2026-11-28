@@ -4,8 +4,7 @@
 //! The wrapper functions fall back to the platform sine or cosine outside the
 //! core range.
 //
-// Ported from the scalar helpers in `include/rocketgpu/detail/math.hpp` (MIT
-// License). Keep every operation in the same order.
+// Keep the operation order to preserve the rounding of the scalar functions.
 
 use super::{bits::abs_bits, common::ONE_SIXTH};
 
