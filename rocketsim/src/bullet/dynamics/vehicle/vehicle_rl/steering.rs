@@ -1,12 +1,7 @@
 //! Steered axle direction for a front wheel.
 
-#[cfg(feature = "native-math")]
-use glam::Mat3A;
-#[cfg(not(feature = "native-math"))]
-use glam::Quat;
-use glam::Vec3A;
+use glam::{Mat3A, Vec3A};
 
-#[cfg(feature = "native-math")]
 use crate::shared::math::{cosf, sinf};
 
 /// Right column of a steered wheel, in world space.
@@ -16,12 +11,10 @@ use crate::shared::math::{cosf, sinf};
 ///
 /// The helper builds a quaternion for `steer_angle` about `car_up`, converts
 /// it to a rotation matrix, and multiplies the matrix by `car_right`. The
-/// helper does not use a reciprocal square root. It uses the scalar scale
-/// `2 / |q|^2` instead.
+/// helper scales by the scalar value `2 / |q|^2`.
 ///
 /// `car_up` must be finite and nonzero. Normalize its contribution when
 /// constructing the quaternion. The caller supplies the chassis basis.
-#[cfg(feature = "native-math")]
 pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle: f32) -> Vec3A {
     let up = car_up;
     let half_angle = steer_angle * 0.5;
@@ -66,13 +59,4 @@ pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle:
     let col2 = Vec3A::new(xz + wy, yz - wx, 1.0 - (xx + yy));
 
     Mat3A::from_cols(col0, col1, col2) * car_right
-}
-
-/// Rotate the chassis right axis around its up axis with glam.
-///
-/// `car_up` must be finite and nonzero. `steer_angle` is in radians.
-#[cfg(not(feature = "native-math"))]
-#[inline]
-pub(super) fn steered_right_column(car_up: Vec3A, car_right: Vec3A, steer_angle: f32) -> Vec3A {
-    Quat::from_axis_angle(car_up.normalize().into(), steer_angle) * car_right
 }

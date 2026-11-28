@@ -72,17 +72,16 @@ Build the Rust worker:
 
 ```sh
 cargo build --locked --release -p rocketsim_test --example rocketgpu_parity \
-  --features rocketgpu-parity,native-math,box-triangle-gjk \
+  --features rocketgpu-parity,box-triangle-gjk \
   --target-dir target/rocketgpu-parity/rust-target
 ```
 
 The `rocketgpu-parity` marker feature enables the example and selects no
 simulation code. The runner adds this feature to its own Cargo command.
-For bit-level investigations, start with
-`--rust-features native-math,box-triangle-gjk`. This selects engine-style
-math and GJK/EPA for arena triangle contacts and demolition impact poses.
-Use `--rust-features native-math` to compare SAT with the same math backend.
-An empty feature list keeps RocketSim's defaults: platform math and SAT.
+Engine-style scalar math is unconditional. For bit-level investigations,
+start with `--rust-features box-triangle-gjk`. This selects GJK/EPA for arena
+triangle contacts and demolition impact poses. Omit `--rust-features` to
+compare with SAT, the default.
 
 ---
 
@@ -96,7 +95,7 @@ uv run --no-project tools/rocketgpu-parity/compare.py capture --force \
   --reference-source /path/to/RocketGPU \
   --reference-bin target/rocketgpu-parity/reference-build/rg_parity_reference \
   --rust-bin target/rocketgpu-parity/rust-target/release/examples/rocketgpu_parity \
-  --rust-features native-math,box-triangle-gjk \
+  --rust-features box-triangle-gjk \
   --mesh-dir /path/to/collision_meshes \
   --require-soccar \
   --out target/rocketgpu-parity/baseline
@@ -118,7 +117,7 @@ Compare a later build with the saved baseline:
 uv run --no-project tools/rocketgpu-parity/compare.py compare \
   --baseline target/rocketgpu-parity/baseline \
   --reference-source /path/to/RocketGPU \
-  --rust-features native-math,box-triangle-gjk \
+  --rust-features box-triangle-gjk \
   --mesh-dir /path/to/collision_meshes \
   --require-soccar \
   --out target/rocketgpu-parity/runs/gate

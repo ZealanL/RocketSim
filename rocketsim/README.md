@@ -111,7 +111,9 @@ The following values are approximate Linux RSS measurements on a Ryzen 9
 7940HS. After mesh initialization and worker startup, create 100 Soccar arenas
 with Octane cars and default mutators. Run 100 episodes of 120 ticks per
 arena with fixed generated controls on 16 workers, one per logical CPU.
-Use platform math (the default), SAT, and the `parallel` feature. Subtract
+The measurements used platform math, SAT, and the `parallel` feature.
+Platform math was the default at measurement time. Engine-style scalar math
+is now unconditional, so these numbers describe the earlier build. Subtract
 initial RSS from live RSS and divide by 100 while the arenas are still alive.
 The 1v1 workload uses two cars per arena. The 3v3 workload uses six.
 Use the median of three separate processes for each entry.
@@ -128,9 +130,11 @@ values directly with the earlier 1,000,000-tick measurement. The input sequence
 also differs. This memory probe does not measure simulation speed.
 
 The separate speed screen uses 512 arenas on 16 workers. It replays 32
-120-tick windows from each of the Nexto 1v1 and Wisp 3v3 recordings. Builds
-use `native-math`, SAT, and the `parallel` feature. Each entry is the median
-of three samples. Controls and the full per-tick batch join are timed.
+120-tick windows from each of the Nexto 1v1 and Wisp 3v3 recordings. The
+builds used the former `native-math` feature, SAT, and the `parallel` feature.
+The `native-math` feature is removed, so these numbers describe the earlier
+build. Each entry is the median of three samples. Controls and the full
+per-tick batch join are timed.
 Construction, restore, and result reads are not timed.
 
 | Mode | 1v1 thousand arena-ticks/s | 3v3 thousand arena-ticks/s |

@@ -8,8 +8,7 @@
 //! features. With that feature, distance queries use GJK/EPA. Both paths use
 //! the same motion, margins, advancement rules, and output interpolation.
 //!
-//! Without `native-math`, orientation math uses `glam` and platform functions.
-//! With `native-math`, orientation math uses the engine scalar functions.
+//! Orientation math uses the engine scalar functions.
 //! Values are in Bullet units during the sweep.
 
 mod scalar;

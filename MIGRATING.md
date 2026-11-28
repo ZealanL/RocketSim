@@ -13,6 +13,15 @@ Then apply the 0.3-to-0.4 changes.
 Use a different method for car placement, replay seeding, and exact
 continuation. Build car bodies with presets or `CarBodyConfig::custom`.
 
+### Remove the `native-math` feature
+
+Engine-style scalar math is now unconditional. Remove `native-math` from every
+Cargo feature list. Cargo rejects an unknown feature name.
+
+`box-triangle-gjk` remains optional. Keep it if you select GJK/EPA for arena
+triangle contacts and car/car demolition impact-pose queries. Without it, both
+queries use SAT.
+
 ### Choose the car state operation
 
 | 0.3 | 0.4 | Use it to |

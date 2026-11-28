@@ -268,8 +268,8 @@ class RustFeatureTests(unittest.TestCase):
             compare.cargo_features(), [compare.RUST_WORKER_FEATURE]
         )
         self.assertEqual(
-            compare.cargo_features(["native-math", compare.RUST_WORKER_FEATURE]),
-            [compare.RUST_WORKER_FEATURE, "native-math"],
+            compare.cargo_features(["box-triangle-gjk", compare.RUST_WORKER_FEATURE]),
+            [compare.RUST_WORKER_FEATURE, "box-triangle-gjk"],
         )
 
     def test_reference_pin_metadata_names_the_pinned_revision(self) -> None:
@@ -292,16 +292,16 @@ class RustFeatureTests(unittest.TestCase):
         cases = [
             (None, [], False, "declared-not-verified"),
             ("", [], False, "declared-not-verified"),
-            (" native-math ", ["native-math"], True, "built-with-selected-features"),
+            (" box-triangle-gjk ", ["box-triangle-gjk"], True, "built-with-selected-features"),
             (
-                "native-math,box-triangle-gjk",
-                ["native-math", "box-triangle-gjk"],
+                "box-triangle-gjk,parallel",
+                ["box-triangle-gjk", "parallel"],
                 True,
                 "built-with-selected-features",
             ),
             (
-                "native-math, native-math,,box-triangle-gjk",
-                ["native-math", "box-triangle-gjk"],
+                "box-triangle-gjk, box-triangle-gjk,,parallel",
+                ["box-triangle-gjk", "parallel"],
                 True,
                 "built-with-selected-features",
             ),

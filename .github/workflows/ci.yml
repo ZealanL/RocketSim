@@ -120,11 +120,8 @@ jobs:
       - name: Test workspace
         run: cargo test --locked --workspace --all-targets -- ${{ matrix.test-args }}
 
-      - name: Test core math and collision features
-        run: |
-          cargo test --locked -p rocketsim --lib --features native-math -- ${{ matrix.test-args }}
-          cargo test --locked -p rocketsim --lib --features box-triangle-gjk -- ${{ matrix.test-args }}
-          cargo test --locked -p rocketsim --lib --features native-math,box-triangle-gjk -- ${{ matrix.test-args }}
+      - name: Test the optional GJK collision path
+        run: cargo test --locked -p rocketsim --lib --features box-triangle-gjk -- ${{ matrix.test-args }}
 
       - run: cargo test --locked --workspace --doc
       - run: cargo run --locked --profile test -p rocketsim_viewer --bin rocketsim-viewer -- --help

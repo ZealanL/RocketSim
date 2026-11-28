@@ -1,5 +1,3 @@
-#![cfg(feature = "native-math")]
-
 use rocketsim::{
     Arena, ArenaConfig, CarBodyConfig, CarCore, GameMode, Mat3A, PhysState, Team, Vec3A,
 };

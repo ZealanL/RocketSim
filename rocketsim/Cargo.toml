@@ -30,8 +30,7 @@ default = ["rlbot"]
 rlbot = []
 # Use GJK for arena triangle contacts and car/car impact-pose queries.
 box-triangle-gjk = []
-# Use engine-style scalar math and UE3 rotator conversions.
-native-math = []
+
 # Step many arenas in parallel with Rayon. This feature is off by default.
 parallel = ["dep:rayon"]
 serde = ["dep:serde", "glam/serde"]

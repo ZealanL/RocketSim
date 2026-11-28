@@ -15,26 +15,11 @@
 use glam::{Mat3A, Vec3A};
 
 use super::air_control::BodyAxes;
-#[cfg(feature = "native-math")]
-use crate::shared::ucrt_math::sinf;
 use crate::{
     bullet::dynamics::rigid_body::RigidBody,
     consts::{BT_TO_UU, TICK_TIME, car::three_wheel as tuning},
+    shared::math::sinf,
 };
-
-/// Sine for the seed. The native math build uses the engine sine form.
-#[cfg(feature = "native-math")]
-#[inline]
-fn seed_sin(x: f32) -> f32 {
-    sinf(x)
-}
-
-/// Sine for the seed. The default build uses platform math.
-#[cfg(not(feature = "native-math"))]
-#[inline]
-fn seed_sin(x: f32) -> f32 {
-    x.sin()
-}
 
 /// Largest absolute position coordinate, rounded to 0.01 uu.
 ///
@@ -57,9 +42,9 @@ fn seeded_torque(
 ) -> Option<Vec3A> {
     let seed = position_seed(pos_bt);
 
-    let pitch_torque = seed_sin(seed * pitch.0) * pitch.1;
-    let yaw_torque = seed_sin(seed * yaw.0) * yaw.1;
-    let roll_torque = seed_sin(seed * roll.0) * roll.1;
+    let pitch_torque = sinf(seed * pitch.0) * pitch.1;
+    let yaw_torque = sinf(seed * yaw.0) * yaw.1;
+    let roll_torque = sinf(seed * roll.0) * roll.1;
 
     // Keep the grouping: the up and right terms combine first.
     let torque = (axes.up * yaw_torque + axes.right * pitch_torque) + axes.forward * roll_torque;

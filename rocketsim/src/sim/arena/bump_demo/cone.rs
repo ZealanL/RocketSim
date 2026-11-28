@@ -4,8 +4,8 @@
 //! It then measures two angles to the forward axis. The pitch test runs first.
 //! Each angle removes the other axis component with an asymmetrical scale.
 //!
-//! Without `native-math`, the test uses the body basis columns. With
-//! `native-math`, it uses the fixed rotator axes.
+//! The body axes come from the fixed rotator conversion of the body basis
+//! columns.
 
 mod basis;
 
@@ -41,7 +41,7 @@ fn normalize_for_cone(v: Vec3A) -> Vec3A {
 
 /// Return the body forward axis.
 ///
-/// Without `native-math`, this is `state.phys.rot_mat.x_axis`.
+/// This is the forward axis of the fixed rotator body basis.
 #[inline]
 #[must_use]
 pub(super) fn forward_axis(state: &CarState) -> Vec3A {
