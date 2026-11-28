@@ -154,6 +154,17 @@ cutaways, and debug visibility. The visibility check covers cached assets,
 updates and removal while hidden, and reconnect. The fixtures check
 framebuffer alpha and OpenGL errors.
 
+Run the trail and X-ray overlap test on Linux:
+
+```sh
+cargo test --locked -p rocketsim_viewer --features debug-bench \
+  --test line_xray_visibility
+```
+
+Translucent effect lines must not hide X-ray drawings. Opaque geometry must
+still hide the effect lines. Set `ROCKETSIM_XRAY_CAPTURE_DIR` to save the test
+images.
+
 ### Compare few and many debug groups
 
 Use this workload to measure the cost of independent retained groups. Both

@@ -123,6 +123,10 @@ impl LinesGl {
     }
 
     /// Draws staged quads (transparent — enables blending).
+    ///
+    /// Lines test the depth buffer but do not write it. Solid opaque geometry
+    /// still hides them. A translucent line must not hide retained X-ray items
+    /// or other translucent drawing that uses the same depth buffer.
     /// State reset matches the opaque passes, plus blend for alpha.
     /// Draws nothing when no segments were uploaded.
     pub fn draw(&self, gl: &glow::Context, view: &Mat4, proj: &Mat4) {
@@ -140,7 +144,7 @@ impl LinesGl {
                 glow::ONE,
                 glow::ONE_MINUS_SRC_ALPHA,
             );
-            gl.depth_mask(true);
+            gl.depth_mask(false);
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
             gl.use_program(Some(self.prog));
@@ -150,6 +154,8 @@ impl LinesGl {
             gl.draw_elements(glow::TRIANGLES, self.n_drawn, glow::UNSIGNED_INT, 0);
             gl.bind_vertex_array(None);
             gl.use_program(None);
+            // Restore the write mask for later opaque passes.
+            gl.depth_mask(true);
         }
     }
 
