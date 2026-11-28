@@ -1,9 +1,11 @@
 use glam::Affine3A;
 
 use super::{
-    collision_obj_wrapper::RigidBodyWrapper, compound_collision_alg, convex_concave_collision_alg,
-    convex_plane_collision_alg, obb_obb_collision_alg, sphere_concave_collision_alg,
-    sphere_obb_collision_alg,
+    collision_obj_wrapper::RigidBodyWrapper,
+    compound_collision_alg, convex_concave_collision_alg, convex_plane_collision_alg,
+    obb_obb_collision_alg::{self, CompoundPairBounds},
+    sphere_concave_collision_alg,
+    sphere_obb_collision_alg::{self, SphereCompoundBounds},
 };
 use crate::{
     bullet::{
@@ -54,6 +56,14 @@ impl Default for CompoundChildBounds {
             world_trans: Affine3A::IDENTITY,
         }
     }
+}
+
+/// Raw body AABBs and the gate child transform for one dispatch pair.
+#[derive(Clone, Copy)]
+struct CachedCollisionBounds {
+    a: Aabb,
+    b: Aabb,
+    child_world_trans: Option<Affine3A>,
 }
 
 /// Generation-stamped cache entry for the current dispatch.
@@ -293,7 +303,11 @@ impl CollisionDispatcher {
         }
     }
 
-    pub(crate) fn prepare_dispatch_bounds(&mut self, body_count: usize) {
+    /// Start a new raw body AABB generation for one dispatch.
+    ///
+    /// Only the dispatch path calls this, before it writes the raw AABBs.
+    /// `update_aabbs` alone does not touch this cache.
+    pub(crate) fn begin_dispatch_bounds(&mut self, body_count: usize) {
         self.bounds_generation = self.bounds_generation.wrapping_add(1);
         if self.bounds_generation == INVALID_GENERATION {
             // Reserved stamp wrapped. Drop every slot so no old entry can
@@ -309,6 +323,14 @@ impl CollisionDispatcher {
             .resize(body_count, Cached::invalid(Aabb::ZERO));
         self.compound_child_bounds
             .resize(body_count, Cached::invalid(CompoundChildBounds::default()));
+    }
+
+    /// Store the raw world AABB that the current dispatch update computed.
+    pub(crate) fn set_raw_body_aabb(&mut self, body_idx: usize, aabb: Aabb) {
+        self.raw_body_aabbs[body_idx] = Cached {
+            generation: self.bounds_generation,
+            value: aabb,
+        };
     }
 
     fn cached_raw_body_aabb(&mut self, body_idx: usize, body: &RigidBody) -> Aabb {
@@ -436,12 +458,13 @@ impl CollisionDispatcher {
         contact_added_callback: &'a mut T,
         out: &mut Option<PersistentManifold>,
     ) {
-        Self::process_collision_inner(col_obj_a, col_obj_b, contact_added_callback, out);
+        Self::process_collision_inner(col_obj_a, col_obj_b, || None, contact_added_callback, out);
     }
 
     fn process_collision_inner<T: ContactAddedCallback>(
         col_obj_a: &RigidBody,
         col_obj_b: &RigidBody,
+        bounds: impl FnOnce() -> Option<CachedCollisionBounds>,
         contact_added_callback: &mut T,
         out: &mut Option<PersistentManifold>,
     ) {
@@ -505,6 +528,11 @@ impl CollisionDispatcher {
                     sphere,
                     col_obj_b,
                     compound,
+                    bounds().map(|bounds| SphereCompoundBounds {
+                        sphere: bounds.a,
+                        compound: bounds.b,
+                        child_world_trans: bounds.child_world_trans,
+                    }),
                     contact_added_callback,
                     out,
                 ),
@@ -545,6 +573,11 @@ impl CollisionDispatcher {
                     sphere,
                     col_obj_a,
                     compound_a,
+                    bounds().map(|bounds| SphereCompoundBounds {
+                        sphere: bounds.b,
+                        compound: bounds.a,
+                        child_world_trans: bounds.child_world_trans,
+                    }),
                     contact_added_callback,
                     out,
                 ),
@@ -553,6 +586,10 @@ impl CollisionDispatcher {
                     compound_a,
                     col_obj_b,
                     compound_b,
+                    bounds().map(|bounds| CompoundPairBounds {
+                        a: bounds.a,
+                        b: bounds.b,
+                    }),
                     contact_added_callback,
                     out,
                 ),
@@ -772,7 +809,26 @@ impl CollisionDispatcher {
                     &mut fresh,
                 );
             }
-            _ => Self::process_collision_inner(rb0, rb1, contact_added_callback, &mut fresh),
+            _ => {
+                let bounds = || {
+                    if !USE_CACHED_BOUNDS {
+                        return None;
+                    }
+
+                    let child_world_trans = compound_idx.map(|idx| {
+                        let cached = self.compound_child_bounds[idx];
+                        debug_assert_eq!(cached.generation, self.bounds_generation);
+                        cached.value.world_trans
+                    });
+                    Some(CachedCollisionBounds {
+                        a: self.cached_raw_body_aabb(rb0_idx, rb0),
+                        b: self.cached_raw_body_aabb(rb1_idx, rb1),
+                        child_world_trans,
+                    })
+                };
+
+                Self::process_collision_inner(rb0, rb1, bounds, contact_added_callback, &mut fresh);
+            }
         }
 
         // Share the persistent manifold with the solver by index instead
@@ -849,6 +905,10 @@ impl CollisionDispatcher {
         self.active_manifolds.push(active_idx);
     }
 
+    /// Dispatch the retained pairs for one generation.
+    ///
+    /// The caller must start the generation with `begin_dispatch_bounds` and
+    /// write the raw body AABBs first.
     pub fn dispatch_all_collision_pairs<T: ContactAddedCallback>(
         &mut self,
         collision_objs: &[RigidBody],

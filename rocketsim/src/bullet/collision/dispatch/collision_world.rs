@@ -84,7 +84,13 @@ impl CollisionWorld {
     }
 
     /// Update the proxy AABB for each body in `dynamic_body_idcs`.
+    ///
+    /// This does not write the dispatch raw AABB cache.
     pub fn update_aabbs(&mut self, dynamic_body_idcs: &[usize]) {
+        self.update_aabbs_impl::<false>(dynamic_body_idcs);
+    }
+
+    fn update_aabbs_impl<const SEED_DISPATCH_CACHE: bool>(&mut self, dynamic_body_idcs: &[usize]) {
         const CBT: Vec3A = Vec3A::splat(CONTACT_BREAKING_THRESHOLD);
 
         let Self {
@@ -106,10 +112,14 @@ impl CollisionWorld {
                 "dynamic body index {i} points at a static body"
             );
 
-            let mut aabb = col_obj
+            let raw_aabb = col_obj
                 .get_collision_shape()
                 .get_aabb(col_obj.get_world_trans());
+            if SEED_DISPATCH_CACHE {
+                dispatcher1.set_raw_body_aabb(i, raw_aabb);
+            }
 
+            let mut aabb = raw_aabb;
             aabb.min -= CBT;
             aabb.max += CBT;
 
@@ -140,7 +150,9 @@ impl CollisionWorld {
         contact_added_callback: &mut T,
         dynamic_body_idcs: &[usize],
     ) {
-        self.update_aabbs(dynamic_body_idcs);
+        self.dispatcher1
+            .begin_dispatch_bounds(self.collision_objs.len());
+        self.update_aabbs_impl::<true>(dynamic_body_idcs);
 
         self.dispatcher1.dispatch_all_collision_pairs(
             &self.collision_objs,

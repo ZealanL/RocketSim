@@ -1,16 +1,27 @@
-use glam::Vec3A;
+use glam::{Affine3A, Vec3A};
 
-use crate::bullet::{
-    collision::{
-        narrowphase::{
-            gjk::ball_car_gjk_contact,
-            persistent_manifold::{ContactAddedCallback, PersistentManifold},
+use crate::{
+    bullet::{
+        collision::{
+            narrowphase::{
+                gjk::ball_car_gjk_contact,
+                persistent_manifold::{ContactAddedCallback, PersistentManifold},
+            },
+            shapes::{compound_shape::CompoundShape, sphere_shape::SphereShape},
         },
-        shapes::{compound_shape::CompoundShape, sphere_shape::SphereShape},
+        dynamics::rigid_body::RigidBody,
+        linear_math::AffineExt,
     },
-    dynamics::rigid_body::RigidBody,
-    linear_math::AffineExt,
+    shared::Aabb,
 };
+
+/// Raw body AABBs and the optional child transform for the sphere-compound pass.
+#[derive(Clone, Copy)]
+pub(crate) struct SphereCompoundBounds {
+    pub sphere: Aabb,
+    pub compound: Aabb,
+    pub child_world_trans: Option<Affine3A>,
+}
 
 fn get_sphere_penetration(box_extents: Vec3A, sphere_from_local: Vec3A) -> (f32, Vec3A, Vec3A) {
     let mut min_dist = box_extents.x - sphere_from_local.x;
@@ -42,23 +53,39 @@ pub fn process_collision<T: ContactAddedCallback>(
     sphere_shape: &SphereShape,
     obb_obj: &RigidBody,
     obb_shape: &CompoundShape,
+    cached: Option<SphereCompoundBounds>,
     contact_added_callback: &mut T,
     out: &mut Option<PersistentManifold>,
 ) {
     debug_assert!(out.is_none());
-    let sphere_trans = sphere_obj.get_world_trans();
-    let aabb_1 = sphere_shape.get_aabb(sphere_trans.translation);
 
-    let org_trans = obb_obj.get_world_trans();
-    let aabb_2 = obb_shape.get_aabb(org_trans);
+    let bounds = match cached {
+        Some(bounds) => bounds,
+        None => {
+            let sphere_trans = sphere_obj.get_world_trans();
+            let sphere_aabb = sphere_shape.get_aabb(sphere_trans.translation);
+            let obb_aabb = obb_shape.get_aabb(obb_obj.get_world_trans());
+            SphereCompoundBounds {
+                sphere: sphere_aabb,
+                compound: obb_aabb,
+                child_world_trans: None,
+            }
+        }
+    };
 
-    if !aabb_1.intersects(&aabb_2) {
+    if !bounds.sphere.intersects(&bounds.compound) {
         return;
     }
 
-    let child_trans = &obb_shape.child_trans;
-    let new_child_world_trans = org_trans * child_trans;
-
+    let sphere_trans = sphere_obj.get_world_trans();
+    let new_child_world_trans = match bounds.child_world_trans {
+        Some(child_world_trans) => child_world_trans,
+        None => {
+            let obb_trans = obb_obj.get_world_trans();
+            let child_trans = &obb_shape.child_trans;
+            obb_trans * child_trans
+        }
+    };
     let box_shape = &obb_shape.child_shape;
     let box_extents = box_shape.get_half_extents();
 

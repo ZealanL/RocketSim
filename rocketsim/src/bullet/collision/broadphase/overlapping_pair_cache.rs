@@ -150,8 +150,8 @@ impl OverlappingPairCache {
 
     /// Dispatch the retained pairs in array order.
     ///
-    /// Pair add and removal already happened during `setAabb`. There is no
-    /// stale sweep here.
+    /// The dispatch path starts the raw AABB generation before this call.
+    /// Pair add and removal already happened during `setAabb`.
     pub fn process_all_overlapping_pairs<T: ContactAddedCallback>(
         &mut self,
         collision_objs: &[RigidBody],
@@ -159,7 +159,6 @@ impl OverlappingPairCache {
         handles: &[BroadphaseProxy],
         contact_added_callback: &mut T,
     ) {
-        dispatcher.prepare_dispatch_bounds(collision_objs.len());
         for pair in &self.overlapping_pair_array {
             dispatcher.near_callback_with_cached_bounds(
                 collision_objs,
