@@ -2,20 +2,30 @@ use glam::Vec3A;
 
 use crate::{
     shared::LinearPieceCurve,
-    sim::consts::{UU_TO_BT, curves},
+    sim::consts::{
+        car::{HITBOX_PADDING_UU, HITBOX_UNPADDED_SIZES_UU},
+        curves,
+    },
 };
 
-/// Full hitbox sizes in uu for the 7 presets
-/// (Octane, Dominus, Plank, Breakout, Hybrid, Merc, Psyclops).
-pub const HITBOX_SIZES: [Vec3A; 7] = [
-    Vec3A::new(120.507_38, 86.699_41, 38.659_073), // OCTANE
-    Vec3A::new(130.426_79, 85.779_95, 33.8),       // DOMINUS
-    Vec3A::new(131.319_78, 87.170_364, 31.894_402), // PLANK
-    Vec3A::new(133.992_36, 83.021, 32.8),          // BREAKOUT
-    Vec3A::new(129.519_2, 84.687_87, 36.659_073),  // HYBRID
-    Vec3A::new(123.220_23, 79.210_31, 44.159_073), // MERC
-    Vec3A::new(120.641_01, 86.833_405, 38.793_1),  // PSYCLOPS
-];
+/// Full hitbox sizes in uu, including collision padding.
+/// The order is Octane, Dominus, Plank, Breakout, Hybrid, Merc, Psyclops.
+pub const HITBOX_SIZES: [Vec3A; 7] = {
+    let mut sizes = HITBOX_UNPADDED_SIZES_UU;
+    let mut index = 0;
+
+    while index < sizes.len() {
+        let [x, y, z] = sizes[index].to_array();
+        sizes[index] = Vec3A::new(
+            x + HITBOX_PADDING_UU,
+            y + HITBOX_PADDING_UU,
+            z + HITBOX_PADDING_UU,
+        );
+        index += 1;
+    }
+
+    sizes
+};
 
 /// Hitbox center offsets in uu (same preset order as [`HITBOX_SIZES`]).
 pub const HITBOX_OFFSETS: [Vec3A; 7] = [
@@ -109,7 +119,6 @@ impl CarBodyPreset {
     ];
 
     /// True for the three-wheel Psyclops body.
-    #[cfg(any(feature = "serde", test))]
     const fn three_wheels(self) -> bool {
         matches!(self, Self::Psyclops)
     }
@@ -377,22 +386,17 @@ impl CarBodyConfig {
         self
     }
 
-    /// Return the wheel-ray minimum hit distance in `BT` squared.
-    ///
-    /// The hitbox height is in uu. The value is squared after conversion to BT.
-    /// Wheel rays reject only smaller squared distances. Equal distances pass.
-    pub(super) fn wheel_ray_min_hit_dist_sq(&self) -> f32 {
-        let min_hit_dist = (self.hitbox_size.z * 0.5 - 2.25) * UU_TO_BT;
-        min_hit_dist * min_hit_dist
-    }
-
     /// Infer a preset when the geometry matches exactly one preset.
     ///
     /// This ignores the dodge deadzone, the steering curves, and the stored
     /// preset. It returns `None` when no preset matches or when more than one
     /// preset matches.
-    #[cfg(any(feature = "serde", test))]
-    fn infer_preset(&self) -> Option<CarBodyPreset> {
+    pub(crate) fn infer_preset(&self) -> Option<CarBodyPreset> {
+        self.preset_index().map(|idx| CarBodyPreset::ALL[idx])
+    }
+
+    /// Index of the one preset whose geometry matches this body exactly.
+    pub(super) fn preset_index(&self) -> Option<usize> {
         let mut found = None;
         let mut idx = 0;
         while idx < CarBodyPreset::ALL.len() {
@@ -402,7 +406,7 @@ impl CarBodyConfig {
                 if found.is_some() {
                     return None;
                 }
-                found = Some(preset);
+                found = Some(idx);
             }
             idx += 1;
         }
@@ -410,7 +414,6 @@ impl CarBodyConfig {
     }
 
     /// Compare only the fields that describe the body geometry.
-    #[cfg(any(feature = "serde", test))]
     fn same_geometry(&self, other: &Self) -> bool {
         self.hitbox_size == other.hitbox_size
             && self.hitbox_pos_offset == other.hitbox_pos_offset

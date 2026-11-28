@@ -123,9 +123,26 @@ pub mod arena {
 
 /// Car mass, driving, jump/flip, boost, demo/bump, and spawn tuning.
 pub mod car {
+    use glam::Vec3A;
+
     use super::PhysicsCoefs;
 
     pub const MASS_BT: f32 = 180.0;
+
+    /// Increase in each full hitbox dimension, in uu.
+    pub(crate) const HITBOX_PADDING_UU: f32 = 2.5;
+
+    /// Full hitbox sizes before padding, in uu.
+    /// The order is Octane, Dominus, Plank, Breakout, Hybrid, Merc, Psyclops.
+    pub(crate) const HITBOX_UNPADDED_SIZES_UU: [Vec3A; 7] = [
+        Vec3A::new(118.007_38, 84.199_41, 36.159_073),
+        Vec3A::new(127.926_78, 83.279_95, 31.3),
+        Vec3A::new(128.819_78, 84.670_364, 29.394_402),
+        Vec3A::new(131.492_36, 80.521, 30.3),
+        Vec3A::new(127.019_19, 82.187_87, 34.159_073),
+        Vec3A::new(120.720_23, 76.710_31, 41.659_073),
+        Vec3A::new(118.007_38, 84.199_41, 36.159_073),
+    ];
 
     pub const BASE_COEFS: PhysicsCoefs = PhysicsCoefs {
         friction: 0.3,
@@ -490,6 +507,8 @@ pub mod bullet_vehicle {
     pub const WHEELS_DAMPING_COMPRESSION: f32 = 25.0;
     pub const WHEELS_DAMPING_RELAXATION: f32 = 40.0;
     pub const MAX_SUSPENSION_TRAVEL: f32 = 12.0;
+    /// Stock axle rest height uses a hundredth-of-a-uu grid.
+    pub(crate) const AXLE_REST_HEIGHT_SCALE: f32 = 100.0;
     pub const SUSPENSION_SUBTRACTION: f32 = 0.05;
 }
 

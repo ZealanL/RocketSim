@@ -21,10 +21,7 @@ use crate::{
             narrowphase::{
                 manifold_point::ManifoldPoint, persistent_manifold::ContactAddedCallback,
             },
-            shapes::{
-                box_shape::BoxShape, collision_shape::CollisionShapes,
-                compound_shape::CompoundShape, static_plane_shape::StaticPlaneShape,
-            },
+            shapes::{collision_shape::CollisionShapes, static_plane_shape::StaticPlaneShape},
         },
         dynamics::{
             discrete_dynamics_world::DiscreteDynamicsWorld,
@@ -1061,15 +1058,11 @@ impl Arena {
 
         if car_mass_changed {
             for car in &mut self.cars {
-                let config = car.info.config;
-                let child = BoxShape::new(config.hitbox_size() * UU_TO_BT * 0.5);
-                let inertia = child.calculate_local_intertia(mutators.car_mass);
-                let offset = Affine3A {
-                    matrix3: Mat3A::IDENTITY,
-                    translation: config.hitbox_pos_offset() * UU_TO_BT,
-                };
-
-                let shape = CollisionShapes::Compound(CompoundShape::new(child, offset));
+                let hitbox = car.info.config.collision_shape();
+                let inertia = hitbox
+                    .child_shape
+                    .calculate_local_intertia(mutators.car_mass);
+                let shape = CollisionShapes::Compound(hitbox);
                 self.bullet_world.update_body_properties(
                     car.rigid_body_idx,
                     RigidBodyUpdateInfo {
@@ -1766,14 +1759,9 @@ impl Arena {
         };
 
         let (query_shape, query_aabb) = if let Some(config) = car_config {
-            let box_shape = BoxShape::new(config.hitbox_size() * UU_TO_BT * 0.5);
-            let hitbox_offset = Affine3A {
-                matrix3: Mat3A::IDENTITY,
-                translation: config.hitbox_pos_offset() * UU_TO_BT,
-            };
-            let compound_shape = CompoundShape::new(box_shape, hitbox_offset);
-            let aabb = compound_shape.get_aabb(&world_trans);
-            (CollisionShapes::Compound(compound_shape), aabb)
+            let hitbox = config.collision_shape();
+            let aabb = hitbox.get_aabb(&world_trans);
+            (CollisionShapes::Compound(hitbox), aabb)
         } else {
             let (shape, _) = Ball::make_ball_collision_shape(game_mode, &self.config.mutators);
             let aabb = shape.get_aabb(&world_trans);

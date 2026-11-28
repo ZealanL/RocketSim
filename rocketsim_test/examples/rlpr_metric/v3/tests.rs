@@ -64,8 +64,7 @@ fn octane_header_stays_octane() {
 
 #[test]
 fn closest_presets_stay_distinct() {
-    // Psyclops is Octane + 0.134 uu on every size axis: with a 0.01 uu
-    // tolerance it must match Psyclops, never Octane.
+    // Psyclops and Octane share a size. The offset distinguishes the presets.
     let half = HITBOX_SIZES[6] * 0.5;
     let min = (HITBOX_OFFSETS[6] - half) / BT_TO_UU;
     let max = (HITBOX_OFFSETS[6] + half) / BT_TO_UU;

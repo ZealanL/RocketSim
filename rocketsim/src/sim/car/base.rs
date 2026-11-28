@@ -10,23 +10,14 @@ use super::car_controls::{quantize_axis_input, quantize_axis_inputs};
 use crate::{
     CarBodyConfig, CarControls, CarCore, CarState, GameMode, MutatorConfig, PhysState, Team,
     bullet::{
-        collision::{
-            broadphase::CollisionFilterGroups,
-            shapes::{
-                box_shape::BoxShape, collision_shape::CollisionShapes,
-                compound_shape::CompoundShape,
-            },
-        },
+        collision::{broadphase::CollisionFilterGroups, shapes::collision_shape::CollisionShapes},
         dynamics::{
             discrete_dynamics_world::DiscreteDynamicsWorld,
             rigid_body::{CollisionFlags, Impulse, RigidBody, RigidBodyConstructionInfo},
             vehicle::{NUM_WHEELS, VehicleRL, WheelInfo},
         },
     },
-    consts::{
-        TICK_TIME, UU_TO_BT, bullet_vehicle as vehicle_consts, car as car_consts,
-        uu_to_bt_round_trip_vec,
-    },
+    consts::{TICK_TIME, UU_TO_BT, car as car_consts, uu_to_bt_round_trip_vec},
     shared::{round_ties_even, round_ties_even_vec3a},
     sim::{UserInfoType, car::car_info::CarInfo, ue3},
 };
@@ -69,17 +60,12 @@ impl Car {
         mutator_config: &MutatorConfig,
         config: CarBodyConfig,
     ) -> Self {
-        let child_hitbox_shape = BoxShape::new(config.hitbox_size() * UU_TO_BT * 0.5);
-        let local_inertia = child_hitbox_shape.calculate_local_intertia(mutator_config.car_mass);
+        let hitbox = config.collision_shape();
+        let local_inertia = hitbox
+            .child_shape
+            .calculate_local_intertia(mutator_config.car_mass);
         let min_hit_dist_sq = config.wheel_ray_min_hit_dist_sq();
-
-        let hitbox_offset = Affine3A {
-            matrix3: Mat3A::IDENTITY,
-            translation: config.hitbox_pos_offset() * UU_TO_BT,
-        };
-        let compound_shape = CompoundShape::new(child_hitbox_shape, hitbox_offset);
-
-        let collision_shape = CollisionShapes::Compound(compound_shape);
+        let collision_shape = CollisionShapes::Compound(hitbox);
         let mut rb_info = RigidBodyConstructionInfo::new(mutator_config.car_mass, collision_shape);
         rb_info.friction = car_consts::BASE_COEFS.friction;
         rb_info.restitution = car_consts::BASE_COEFS.restitution;
@@ -102,29 +88,19 @@ impl Car {
             config.back_wheels().connection_point_offset.x * UU_TO_BT,
         );
 
+        let wheel_pairs = config.wheel_setup();
         let mut wheels = [WheelInfo::DEFAULT; NUM_WHEELS];
         for (i, wheel) in wheels.iter_mut().enumerate() {
-            let front = i < 2;
-            let left = i % 2 == 0;
-
-            let wheel_config = if front {
-                config.front_wheels()
-            } else {
-                config.back_wheels()
-            };
-
-            let mut wheel_ray_start_offset = wheel_config.connection_point_offset;
-            if left {
-                wheel_ray_start_offset.y *= -1.0;
+            let pair = wheel_pairs[i / 2];
+            let mut connection = pair.connection_point_offset;
+            if i.is_multiple_of(2) {
+                connection.y = -connection.y;
             }
 
-            let suspension_rest_length =
-                wheel_config.suspension_rest_length - vehicle_consts::MAX_SUSPENSION_TRAVEL;
-
             wheel.set_params(
-                wheel_ray_start_offset * UU_TO_BT,
-                suspension_rest_length * UU_TO_BT,
-                wheel_config.wheel_radius * UU_TO_BT,
+                connection * UU_TO_BT,
+                pair.suspension_rest_length * UU_TO_BT,
+                pair.wheel_radius * UU_TO_BT,
                 strengths[i],
             );
         }
