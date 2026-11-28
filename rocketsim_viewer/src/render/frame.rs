@@ -32,6 +32,7 @@ pub struct PreparedRenderFrame {
     pub camera_position: glam::Vec3A,
     pub camera_direction: glam::Vec3A,
     pub camera_fov: f32,
+    /// Include the roof. Its outside faces are still culled.
     pub enclosed: bool,
     pub rebuild_arena: bool,
     pub generation_changed: bool,

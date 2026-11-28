@@ -77,9 +77,6 @@ impl SessionState {
         if let Some(metadata) = scene_metadata.as_ref().filter(|_| metadata_changed) {
             self.mesh = Arc::new(ArenaMesh::from_meshes(metadata.game_mode, &metadata.meshes));
             self.update_mesh_stats();
-            camera.bounds_for_scene = camera
-                .bounds
-                .get_for_meshes(metadata.game_mode, &metadata.meshes);
             camera.last_metadata = Some(metadata.clone());
         }
 
@@ -100,10 +97,8 @@ impl SessionState {
                 .as_ref()
                 .filter(|metadata| metadata.game_mode == mode)
             {
-                camera.bounds_for_scene = camera.bounds.get_for_meshes(mode, &metadata.meshes);
                 camera.last_metadata = Some(metadata.clone());
             } else {
-                camera.bounds_for_scene = None;
                 camera.last_metadata = None;
             }
             mode_changed = true;

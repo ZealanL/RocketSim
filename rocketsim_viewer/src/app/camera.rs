@@ -7,8 +7,7 @@ use rocketsim_vis::proto::SceneMetadata;
 use super::input_state::{freecam_dolly_delta, look_delta};
 use crate::{
     camera::{
-        ArenaBounds, ArenaBoundsCache, AutoCam, CameraConfig, CameraMan, CarCamSmoothing,
-        DirectorState, DirectorTarget, FreeCam,
+        AutoCam, CameraConfig, CameraMan, CarCamSmoothing, DirectorState, DirectorTarget, FreeCam,
     },
     input::{Action, ActionMap, ActionValue, Evaluator, InputSnapshot},
     render::view,
@@ -144,8 +143,6 @@ pub(super) struct CameraState {
     pub(super) mode: CamMode,
     pub(super) manager: Option<CameraMan>,
     director: DirectorRig,
-    pub(super) bounds: ArenaBoundsCache,
-    pub(super) bounds_for_scene: Option<Arc<ArenaBounds>>,
     pub(super) last_metadata: Option<Arc<SceneMetadata>>,
     pub(super) auto_cam: Option<AutoCam>,
     pub(super) freecam: FreeCam,
@@ -161,8 +158,6 @@ impl CameraState {
             init_mode,
             manager: None,
             director: DirectorRig::new(),
-            bounds: ArenaBoundsCache::new(),
-            bounds_for_scene: None,
             last_metadata: None,
             auto_cam: None,
             freecam: FreeCam::new(),
@@ -177,8 +172,6 @@ impl CameraState {
         self.auto_cam = None;
         self.director = DirectorRig::new();
         self.freecam = FreeCam::new();
-        self.bounds.reset();
-        self.bounds_for_scene = None;
         self.last_metadata = None;
         self.last_followed = 0;
         self.swivel_yaw = 0.0;
@@ -277,12 +270,6 @@ impl CameraState {
                     &mut dir,
                     dt,
                 );
-                if let (Some(hull), Some((_, car))) =
-                    (self.bounds_for_scene.as_ref(), state.cars.get(index))
-                {
-                    let focus = car.pos + Vec3A::new(0.0, 0.0, settings.camera.car_cam.height);
-                    (pos, dir) = hull.contain_follow(focus, state.ball.pos, true, pos, dir);
-                }
                 (
                     pos,
                     dir,
@@ -299,11 +286,6 @@ impl CameraState {
                 if input.mode_changed {
                     self.update_for_mode(state.game_mode());
                 }
-                let bounds = if input.metadata_mode == Some(state.game_mode()) {
-                    self.bounds_for_scene.clone()
-                } else {
-                    None
-                };
                 if self.manager.is_none() {
                     let mut manager = CameraMan::new(state.game_mode(), CameraConfig::default());
                     match self.init_mode {
@@ -440,21 +422,6 @@ impl CameraState {
                         if let Some(camera) = manager.car_cam() {
                             self.last_followed = camera.car_idx;
                         }
-                        if let (Some(hull), Some(camera)) = (bounds.as_ref(), manager.car_cam())
-                            && let Some((_, car)) = state.cars.get(camera.car_idx)
-                            && !car.is_demoed
-                        {
-                            let focus = car.pos
-                                + Vec3A::new(0.0, 0.0, input.settings.camera.car_cam.height);
-                            let (position, direction) = hull.contain_follow(
-                                focus,
-                                state.ball.pos,
-                                camera.face_ball,
-                                manager.cur_pos(),
-                                manager.cur_dir(),
-                            );
-                            manager.override_pose(position, direction);
-                        }
                         let label = match (manager.car_cam(), &self.auto_cam) {
                             (None, _) => "wide view".to_string(),
                             (Some(camera), None) => format!(
@@ -549,13 +516,7 @@ impl CameraState {
                         } else {
                             1.0
                         };
-                        self.freecam.fly_bounded(
-                            forward,
-                            right,
-                            up,
-                            input.dt * speed,
-                            bounds.as_deref(),
-                        );
+                        self.freecam.fly(forward, right, up, input.dt * speed);
                         if input.focused && !input.menu_open && !input.action_suppressed {
                             let dolly = freecam_dolly_delta(
                                 input.action_map,
@@ -569,7 +530,7 @@ impl CameraState {
                                 ),
                                 input.pointer_busy,
                             );
-                            self.freecam.dolly_bounded(dolly, bounds.as_deref());
+                            self.freecam.dolly(dolly);
                         }
                         let (position, direction) = self.freecam.pos_dir();
                         (
@@ -852,5 +813,64 @@ mod tests {
         );
         let (yaw, pitch) = follow_look_targets(&values);
         assert!(apply_follow_look(Vec3A::X, yaw, pitch).z < 0.0);
+    }
+
+    #[test]
+    fn freecam_crosses_the_side_wall_without_hull_containment() {
+        let arena = ArenaState::new_empty(GameMode::Soccar);
+        let settings = ViewerSettings::default();
+        let mut action_values = HashMap::new();
+        action_values.insert(
+            Action::FreeForward,
+            ActionValue {
+                value: 1.0,
+                pressed: true,
+                just_pressed: true,
+                just_released: false,
+            },
+        );
+        let action_map = ActionMap::default();
+        let evaluator = Evaluator::default();
+        let input_snapshot = InputSnapshot::new();
+        let mut camera = CameraState::new(StartMode::Free);
+        let metadata = SceneMetadata {
+            meshes: vec![rocketsim_vis::proto::MeshData {
+                vertices: vec![
+                    [4096.0, -1000.0, 0.0],
+                    [4096.0, 1000.0, 1000.0],
+                    [4096.0, 1000.0, 0.0],
+                ],
+                indices: vec![0, 1, 2],
+            }],
+            ..SceneMetadata::empty(GameMode::Soccar)
+        };
+        let frame = rocketsim_vis::proto::VisFrame::new(arena, 1.0 / 120.0);
+        let mut session = crate::app::session_state::SessionState::new(Arc::new(
+            crate::geometry::mesh::ArenaMesh::placeholder(GameMode::Soccar),
+        ));
+        let mut scene = Some(Arc::new(metadata));
+        let scene_update = session.update_scene(1, Some(&frame), &mut scene, &mut camera);
+        // Start just inside the streamed wall, looking straight at it.
+        camera.freecam = FreeCam::with_pose(Vec3A::new(3800.0, 0.0, 500.0), 0.0, 0.0);
+        let pose = camera.update(CameraFrameInput {
+            state: Some(&frame.state),
+            metadata_mode: scene.as_ref().map(|metadata| metadata.game_mode),
+            mode_changed: scene_update.mode_changed,
+            settings: &settings,
+            action_values: &action_values,
+            action_map: &action_map,
+            evaluator: &evaluator,
+            input_snapshot: &input_snapshot,
+            dt: 0.5,
+            focused: true,
+            menu_open: false,
+            action_suppressed: false,
+            pointer_busy: false,
+        });
+        assert!(
+            pose.position.x > 4096.0,
+            "free camera must cross the side wall: {:?}",
+            pose.position
+        );
     }
 }

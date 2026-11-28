@@ -108,9 +108,9 @@ fn merge_two(a: &ArenaPart, b: &ArenaPart) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec2>, 
     (verts, normals, uvs, indices)
 }
 
-/// Owned GL objects for the arena. Shell, field, and low planes share one
-/// opaque draw. The roof draws for interior views. Hoops end walls hide their
-/// outside faces for cutaway views. The Hoops net has a separate alpha pass.
+/// Owned GL objects for the arena. Opaque triangles face the playing area.
+/// Back-face culling hides their outside faces. The Hoops net has a separate
+/// double-sided alpha pass.
 pub struct ArenaGl {
     prog: glow::Program,
     u_model: glow::UniformLocation,
@@ -184,10 +184,9 @@ impl ArenaGl {
         }
     }
 
-    /// Draws the opaque cutaway, the roof when `enclosed`, and Hoops end walls.
+    /// Draw the opaque arena from its inside faces. Set `enclosed` to include
+    /// the roof, which still disappears when viewed from above.
     /// Call [`Self::draw_net`] after actors and pads. Viewport uses GL pixels.
-    /// Resets all shared GL state first (egui painter state leaks: every
-    /// draw owns its state).
     pub fn draw(
         &self,
         gl: &glow::Context,
@@ -198,7 +197,10 @@ impl ArenaGl {
         enclosed: bool,
     ) {
         unsafe {
-            gl.disable(glow::CULL_FACE);
+            // `view_proj` maps inward-wound triangles to CCW from inside.
+            gl.enable(glow::CULL_FACE);
+            gl.front_face(glow::CCW);
+            gl.cull_face(glow::BACK);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(viewport_px.0, viewport_px.1, viewport_px.2, viewport_px.3);
             gl.disable(glow::BLEND);
@@ -221,11 +223,6 @@ impl ArenaGl {
                 gl.draw_elements(glow::TRIANGLES, self.roof.n_indices, glow::UNSIGNED_INT, 0);
             }
             if self.end_walls.n_indices != 0 {
-                // Keep the exterior wide view open. From inside, both end walls
-                // are opaque and write depth just like the rest of the arena.
-                gl.enable(glow::CULL_FACE);
-                gl.front_face(glow::CCW);
-                gl.cull_face(glow::BACK);
                 gl.bind_vertex_array(Some(self.end_walls.vao));
                 gl.draw_elements(
                     glow::TRIANGLES,
@@ -233,9 +230,9 @@ impl ArenaGl {
                     glow::UNSIGNED_INT,
                     0,
                 );
-                gl.disable(glow::CULL_FACE);
             }
 
+            gl.disable(glow::CULL_FACE);
             gl.bind_vertex_array(None);
             gl.use_program(None);
         }

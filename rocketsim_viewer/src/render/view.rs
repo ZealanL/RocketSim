@@ -2,9 +2,8 @@
 //!
 //! FOV settings are horizontal (RL convention), converted at projection
 //! time. The X-flip is load-bearing: glam's LH look-at with Z-up maps
-//! world +X to screen LEFT, so the view flips X once, globally (screen
-//! right is +X everywhere, no per-model fixes; culling stays OFF so the
-//! winding flip is harmless).
+//! world +X to screen left. Flip X in the view so +X appears on the right
+//! when looking toward +Y. Inward arena faces project to CCW from inside.
 
 use glam::{
     Mat4, Vec3,
@@ -30,7 +29,7 @@ pub fn view_proj(eye: Vec3, target: Vec3, hfov_deg: f32, aspect: f32) -> (Mat4, 
 }
 
 /// Fixed open-bowl pose: high at the -Y end, looking across the field.
-/// The lid is hidden for this view, so the bowl reads as a stadium.
+/// The roof is viewed from above, so its back faces are culled.
 pub fn arena_pose() -> (Vec3, Vec3, f32) {
     (
         Vec3::new(0.0, -7000.0, 5000.0),

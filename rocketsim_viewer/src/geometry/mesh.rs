@@ -5,7 +5,7 @@
 //! weld on exact float-bit `(position, uv)` keys: hulls share exact
 //! corner values, so no epsilon is needed.
 
-use glam::{EulerRot, Mat3, Mat4, Vec2, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 use rocketsim::{Arena, CollisionMeshFile, GameMode, consts::BT_TO_UU};
 use rustc_hash::FxHashMap;
 
@@ -62,12 +62,15 @@ impl SoupMesh {
 
     /// Axis-aligned quad in the XY plane at height `z` (normal +Z, UVs 0..1).
     fn quad(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> Self {
-        let corners = [
+        Self::quad_corners([
             Vec3::new(x0, y0, z),
             Vec3::new(x1, y0, z),
             Vec3::new(x1, y1, z),
             Vec3::new(x0, y1, z),
-        ];
+        ])
+    }
+
+    fn quad_corners(corners: [Vec3; 4]) -> Self {
         let corner_uvs = [
             Vec2::new(0.0, 0.0),
             Vec2::new(1.0, 0.0),
@@ -161,8 +164,8 @@ impl ArenaPart {
 
 /// Indexed arena visual for a game mode: open bowl (shell), ceiling lid,
 /// playing-surface cap, and backdrop planes weld (and draw) separately.
-/// Side and roof backdrops sit 5uu outside the mesh extent. Hoops end walls
-/// sit just outside the physics bounds so the rim does not move the walls.
+/// Backdrop quads face inward and stop at the arena bounds. Side and roof
+/// backdrops sit 5 uu outside the mesh. Hoops end walls use the physics bounds.
 pub struct ArenaMesh {
     /// Mode this mesh was built for (drives scene rebuilds on switches).
     pub mode: GameMode,
@@ -314,30 +317,25 @@ impl ArenaMesh {
                 (mnx, mxx, mny, mxy, mxz)
             }
         };
-        let plane = SoupMesh::big_plane();
+        // Keep the backdrop quads within the cutaway silhouette.
+        let (x0, x1) = (mesh_min_x - gap, mesh_max_x + gap);
+        let (y0, y1) = (mesh_min_y - gap, mesh_max_y + gap);
+        let (z0, z1) = (aabb.min.z - gap, mesh_max_z.max(aabb.min.z) + gap);
+        let p = Vec3::new;
         let floor = if game_mode == GameMode::Dropshot {
             SoupMesh {
                 verts: Vec::new(),
                 uvs: Vec::new(),
             }
         } else {
-            plane.transformed(
-                Vec3::new(0.0, 0.0, aabb.min.z - gap),
-                Mat3::from_euler(EulerRot::ZYX, 0.0, 0.0, 0.0),
-            )
+            SoupMesh::quad(x0, x1, y0, y1, z0)
         };
-        let ceiling = plane.transformed(
-            Vec3::new(0.0, 0.0, mesh_max_z + gap),
-            Mat3::from_euler(EulerRot::ZYX, 0.0, 0.0, std::f32::consts::PI),
-        );
-        let wall_neg_x = plane.transformed(
-            Vec3::new(mesh_min_x - gap, 0.0, aabb.center().z),
-            Mat3::from_euler(EulerRot::ZYX, 0.0, std::f32::consts::FRAC_PI_2, 0.0),
-        );
-        let wall_pos_x = plane.transformed(
-            Vec3::new(mesh_max_x + gap, 0.0, aabb.center().z),
-            Mat3::from_euler(EulerRot::ZYX, 0.0, -std::f32::consts::FRAC_PI_2, 0.0),
-        );
+        let ceiling =
+            SoupMesh::quad_corners([p(x0, y0, z1), p(x0, y1, z1), p(x1, y1, z1), p(x1, y0, z1)]);
+        let wall_neg_x =
+            SoupMesh::quad_corners([p(x0, y0, z0), p(x0, y1, z0), p(x0, y1, z1), p(x0, y0, z1)]);
+        let wall_pos_x =
+            SoupMesh::quad_corners([p(x1, y1, z0), p(x1, y0, z0), p(x1, y0, z1), p(x1, y1, z1)]);
         // Cap footprint covers the bowl; edges hide inside the walls.
         let field_soup = if game_mode == GameMode::Dropshot {
             SoupMesh {
@@ -357,15 +355,19 @@ impl ArenaMesh {
         let planes_end_soup = if game_mode == GameMode::Hoops {
             // The rim extends behind the physics end walls. Use the physics
             // bounds to hide those parts and meet the curved wall mesh.
-            let end_gap = 0.5;
-            let wall_neg_y = plane.transformed(
-                Vec3::new(0.0, aabb.min.y - end_gap, aabb.center().z),
-                Mat3::from_rotation_x(-std::f32::consts::FRAC_PI_2),
-            );
-            let wall_pos_y = plane.transformed(
-                Vec3::new(0.0, aabb.max.y + end_gap, aabb.center().z),
-                Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2),
-            );
+            let (near, far) = (aabb.min.y - 0.5, aabb.max.y + 0.5);
+            let wall_neg_y = SoupMesh::quad_corners([
+                p(x1, near, z0),
+                p(x0, near, z0),
+                p(x0, near, z1),
+                p(x1, near, z1),
+            ]);
+            let wall_pos_y = SoupMesh::quad_corners([
+                p(x0, far, z0),
+                p(x1, far, z0),
+                p(x1, far, z1),
+                p(x0, far, z1),
+            ]);
             SoupMesh::concat(&[&wall_neg_y, &wall_pos_y])
         } else {
             SoupMesh {
@@ -521,6 +523,16 @@ mod tests {
                 if mode == GameMode::Hoops { 12 } else { 0 },
                 "{mode:?}"
             );
+            let bounds = rocketsim::consts::arena::get_aabb(mode);
+            let center = Vec3::from(bounds.center());
+            let min = Vec3::from(bounds.min) - Vec3::splat(5.0);
+            let max = Vec3::from(bounds.max) + Vec3::splat(5.0);
+            for part in [&mesh.planes_low, &mesh.planes_end, &mesh.planes_high] {
+                for (&vertex, &normal) in part.verts.iter().zip(&part.normals) {
+                    assert!(vertex.cmpge(min).all() && vertex.cmple(max).all());
+                    assert!(normal.dot(center - vertex) > 0.0, "{mode:?}: {normal}");
+                }
+            }
         }
     }
 

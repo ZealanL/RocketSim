@@ -531,6 +531,7 @@ mod native {
         check_line_depth(gl, &renderer, &opaque, expected)?;
         check_ribbon_rendering(gl, &renderer, &opaque, expected)?;
         check_arena_grid(gl, output)?;
+        check_arena_cutaway(gl)?;
         check_capsule_coverage(gl, output)?;
         check_transparent_ordering(gl, output)?;
         check_builtin_assets(gl)?;
@@ -1295,6 +1296,83 @@ mod native {
         println!(
             "PASS arena-grid: main {main_line}, half {half_line}, quarter {quarter_line}, interior {interior}"
         );
+        Ok(())
+    }
+
+    fn check_arena_cutaway(gl: &glow::Context) -> Result<(), String> {
+        use rocketsim::GameMode;
+        use rocketsim_viewer::{
+            geometry::mesh::{ArenaMesh, ArenaPart},
+            render::arena::ArenaGl,
+        };
+
+        let quad = |verts: [Vec3; 4], normal: Vec3| ArenaPart {
+            verts: verts.to_vec(),
+            uvs: vec![glam::Vec2::splat(0.5); 4],
+            normals: vec![normal; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let mut mesh = ArenaMesh::placeholder(GameMode::Soccar);
+        mesh.shell = quad(
+            [
+                [-500.0, 0.0, 0.0],
+                [500.0, 0.0, 0.0],
+                [500.0, 0.0, 1000.0],
+                [-500.0, 0.0, 1000.0],
+            ]
+            .map(Vec3::from_array),
+            Vec3::NEG_Y,
+        );
+        mesh.lid = quad(
+            [
+                [-500.0, -1000.0, 1000.0],
+                [-500.0, 0.0, 1000.0],
+                [500.0, 0.0, 1000.0],
+                [500.0, -1000.0, 1000.0],
+            ]
+            .map(Vec3::from_array),
+            Vec3::NEG_Z,
+        );
+        let arena = ArenaGl::new(gl, &mesh);
+        for (label, eye, target, visible) in [
+            ("wall inside", [0.0, -600.0, 500.0], [0.0, 0.0, 500.0], true),
+            (
+                "wall outside",
+                [0.0, 600.0, 500.0],
+                [0.0, 0.0, 500.0],
+                false,
+            ),
+            (
+                "roof inside",
+                [0.0, -650.0, 400.0],
+                [0.0, -500.0, 1000.0],
+                true,
+            ),
+            (
+                "roof outside",
+                [0.0, -650.0, 1600.0],
+                [0.0, -500.0, 1000.0],
+                false,
+            ),
+        ] {
+            let (view, proj) = view_proj(eye.into(), target.into(), 70.0, W as f32 / H as f32);
+            arena.draw(
+                gl,
+                (0, 0, W as i32, H as i32),
+                &Mat4::IDENTITY,
+                &view,
+                &proj,
+                true,
+            );
+            let rgba = read_rgba(gl, label)?;
+            let center = rgba.as_chunks::<4>().0[(H / 2 * W + W / 2) as usize];
+            ensure(
+                visible == (center[0..3] != [0; 3]),
+                &format!("{label}: unexpected center pixel {center:?}"),
+            )?;
+        }
+        arena.destroy(gl);
+        println!("PASS arena-cutaway: wall and roof are visible only from inside");
         Ok(())
     }
 

@@ -490,10 +490,6 @@ impl eframe::App for ViewerApp {
         let (cam_pos, cam_dir, cam_fov, cam_line) =
             (pose.position, pose.direction, pose.fov, pose.label);
 
-        // Roof rule: below z 2100 the bowl draws enclosed; above it the
-        // cutaway stays open. Covers car views, keeps overviews open.
-        let enclosed = cam_pos.z < 2100.0;
-
         // Driving inputs come from this window (focused only). The driven
         // car is the directly watched car only: other views send neutral,
         // so inputs never jump between cars on a director cut. A frame is
@@ -845,7 +841,6 @@ impl eframe::App for ViewerApp {
                         self.ctrl_seq,
                         matches!(&status, ConnStatus::Connected { .. })
                     ));
-                    ui.monospace(format!("roof: {}", if enclosed { "on" } else { "off" }));
                     let (drawn, culled) = pads_info.lock().map(|g| *g).unwrap_or((0, 0));
                     ui.monospace(format!("pads: {drawn} drawn, {culled} culled"));
                     let (nlines, ltrunc) = lines_info.lock().map(|g| *g).unwrap_or((0, 0));
@@ -873,7 +868,7 @@ impl eframe::App for ViewerApp {
                         camera_position: cam_pos,
                         camera_direction: cam_dir,
                         camera_fov: cam_fov,
-                        enclosed,
+                        enclosed: true,
                         rebuild_arena,
                         generation_changed,
                         show_ball,

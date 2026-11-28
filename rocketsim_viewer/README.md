@@ -152,6 +152,10 @@ changes cars when its scoring rules select a better view. It is an
 approximation, not Rocket League's Director implementation. Do not expect
 identical camera positions or cuts.
 
+Cameras can move through the arena walls. From outside, the viewer hides the
+outside faces of the walls and roof so you can still see the field. The
+inside faces stay visible. This does not change simulation collisions.
+
 ## Change a binding
 
 1. Press `Escape` to open settings.
