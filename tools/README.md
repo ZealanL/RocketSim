@@ -154,6 +154,80 @@ cutaways, and debug visibility. The visibility check covers cached assets,
 updates and removal while hidden, and reconnect. The fixtures check
 framebuffer alpha and OpenGL errors.
 
+### Compare few and many debug groups
+
+Use this workload to measure the cost of independent retained groups. Both
+variants draw the same items. Only the group count changes.
+
+```sh
+cargo run --locked --release -p rocketsim_viewer \
+  --features debug-bench --bin debug-render-bench -- \
+  --many-groups --groups-few 2 --groups-many 64 \
+  --group-instances 1024 --group-lines 1024 \
+  --frames 240 --warmup 60 \
+  --group-dir target/input-review/many-groups
+```
+
+If the EGL development symlink is outside the default linker path, set
+`LIBRARY_PATH` to the directory that contains `libEGL.so`.
+
+The workload contains 1,024 opaque quad instances and 1,024 line segments.
+Every line endpoint has an explicit ball anchor. The renderer packs and
+uploads the anchored segments again on each frame. The few run uses 2 groups.
+The many run uses 64 groups. Both runs draw the same items at the same world
+positions with the same mesh, tint, line color, and line width. The camera and
+the ball anchor move with the frame index.
+
+Each variant runs its warmup frames and then its measured frames. The tool
+times asset sync, `begin_frame`, and the draw phases separately. It records
+draw calls and upload bytes from the renderer statistics. Upload bytes are
+counted per frame after warmup. A `GL_TIME_ELAPSED` query around the draw
+phases gives one GPU sample per measured frame. The tool calls `gl.finish()`
+after each measured frame. This bounds the queue and serializes frames, so the
+GPU value is per frame and not a pipelined throughput value.
+
+After the timed frames, the tool renders both variants again at every measured
+pose. It compares the RGBA readbacks byte for byte. A difference stops the run
+and saves both images. Pass `--verify-stride N` to check every Nth pose. Pass
+`--verify-stride 0` to skip the comparison.
+
+The default layout keeps 360 units between opaque quad cells and 320 units
+between line cells. This separation keeps projected cells apart for the fixed
+camera path. A closed mesh failed this check intermittently: its front and
+back faces tie in depth at the silhouette, and the winner can change. The
+workload uses flat quads for this reason. A denser line grid also produced
+one-channel differences at some poses because line edges overlapped in screen
+space. The verification pass found both cases.
+
+Use `--group-dir DIR` to save `many-groups.json` and the comparison images.
+Without `--group-dir`, the comparison writes no files unless you request a
+report with `--json PATH`.
+
+One observed run used an AMD Radeon 780M with radeonsi, Mesa 26.0.8, OpenGL
+4.6, a 1280x720 pbuffer, and no MSAA. It used 60 warmup frames and 240
+measured frames.
+
+| Variant | Groups | Draw calls | CPU sync | CPU prepare | CPU draw | GPU mean | Upload per frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Few | 2 | 4 | 0.000 ms | 0.054 ms | 0.002 ms | 0.031 ms | 53,248 bytes |
+| Many | 64 | 128 | 0.000 ms | 0.087 ms | 0.033 ms | 0.043 ms | 53,248 bytes |
+
+The readback matched for all 240 measured poses. The numbers are one machine's
+result. They are not a performance guarantee.
+
+A second observed run used 256 groups, the current `MAX_GROUPS` limit. It used
+20 warmup frames and 60 measured frames. It produced 512 draw calls and
+0.134 ms CPU preparation, 0.130 ms CPU draw submission, and 0.137 ms GPU
+time. The readback matched for all 60 poses. The tool rejects `--groups-many`
+values above 256. It also enforces 65,536 total items, 4,096 items per group,
+and the 8 MiB scene estimate.
+
+This workload is a renderer-only test. It uses one thread and one surfaceless
+EGL context. It does not measure the viewer, the network transport, camera
+culling, transparent or X-ray instances, car anchors, or GPU cache changes.
+The fixed camera and ball paths are the verification poses. A Xephyr capture
+with llvmpipe does not give native GPU timings.
+
 ## Capture a viewer screenshot
 
 Use `input-review.py --drive` to capture a scene and stop the test processes

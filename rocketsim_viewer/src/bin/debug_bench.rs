@@ -21,7 +21,7 @@ mod native {
     };
 
     use clap::Parser;
-    use glam::{Mat4, Vec3, Vec3A};
+    use glam::{Mat3A, Mat4, Vec3, Vec3A};
     use glow::HasContext;
     use rocketsim_viewer::{
         geometry::lines::{Color as LineColor, Segment},
@@ -188,6 +188,28 @@ mod native {
             help = "Rebuild group geometry buffers every frame for a same-scene baseline"
         )]
         rebuild: bool,
+        #[arg(
+            long,
+            help = "Compare a few groups with many groups on the same fixed workload"
+        )]
+        many_groups: bool,
+        #[arg(long, default_value_t = 2)]
+        groups_few: usize,
+        #[arg(long, default_value_t = 64)]
+        groups_many: usize,
+        #[arg(long, default_value_t = 1024)]
+        group_instances: usize,
+        #[arg(long, default_value_t = 1024)]
+        group_lines: usize,
+        /// Save the group comparison report and PNGs to this directory.
+        #[arg(long, requires = "many_groups")]
+        group_dir: Option<PathBuf>,
+        #[arg(
+            long,
+            default_value_t = 1,
+            help = "Verify every Nth measured pose; 0 disables verification"
+        )]
+        verify_stride: usize,
     }
     fn ensure(cond: bool, msg: &str) -> Result<(), String> {
         if cond { Ok(()) } else { Err(msg.into()) }
@@ -205,27 +227,31 @@ mod native {
             (1..=10_000).contains(&a.frames) && (1..=10_000).contains(&a.warmup),
             "frames and warmup must each be 1..10000",
         )?;
-        ensure(
-            a.lines <= 1_000_000 && a.points <= 60_000 && a.instances <= 60_000,
-            "lines must be <=1000000; points and instances must be <=60000",
-        )?;
-        let line_groups = a.lines.div_ceil(4095);
-        ensure(
-            line_groups
-                .saturating_add(a.points)
-                .saturating_add(a.instances)
-                <= 65_536,
-            "group item count exceeds DebugScene limit 65536",
-        )?;
-        let est = a
-            .lines
-            .saturating_mul(60)
-            .saturating_add(a.points.saturating_mul(48))
-            .saturating_add(a.instances.saturating_mul(112));
-        ensure(
-            est <= 8 * 1024 * 1024,
-            "estimated workload exceeds DebugScene 8 MiB limit",
-        )?;
+        if a.many_groups {
+            validate_many_groups(&a)?;
+        } else {
+            ensure(
+                a.lines <= 1_000_000 && a.points <= 60_000 && a.instances <= 60_000,
+                "lines must be <=1000000; points and instances must be <=60000",
+            )?;
+            let line_groups = a.lines.div_ceil(4095);
+            ensure(
+                line_groups
+                    .saturating_add(a.points)
+                    .saturating_add(a.instances)
+                    <= 65_536,
+                "group item count exceeds DebugScene limit 65536",
+            )?;
+            let est = a
+                .lines
+                .saturating_mul(60)
+                .saturating_add(a.points.saturating_mul(48))
+                .saturating_add(a.instances.saturating_mul(112));
+            ensure(
+                est <= 8 * 1024 * 1024,
+                "estimated workload exceeds DebugScene 8 MiB limit",
+            )?;
+        }
         let egl = Egl::new()?;
         let gl = unsafe {
             glow::Context::from_loader_function(|name| {
@@ -239,6 +265,9 @@ mod native {
         eprintln!("OpenGL renderer: {vendor}; version: {version}");
         if a.check_ordering {
             return check_opaque_occlusion(&gl, a.output.as_deref());
+        }
+        if a.many_groups {
+            return run_many_groups(&gl, &a, &vendor, &version);
         }
         let (renderer, scene) = make_scene(&a)?;
         let mut gpu = DebugGl::new(&gl);
@@ -404,6 +433,619 @@ mod native {
         gpu.destroy(&gl);
         drop(egl);
         let _ = renderer;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Few versus many independent debug groups
+    //
+    // Both variants draw the same mesh instances and the same anchored line
+    // segments. Only the number of groups changes. The item positions come
+    // from their global index, so moving an item to another group does not
+    // change its world position. The camera and the ball anchor move with a
+    // fixed frame index. A separate pass renders both variants again and
+    // compares every readback byte.
+    // -----------------------------------------------------------------------
+
+    const GROUP_MESH_ID: &str = "many-groups-quad";
+    const GROUP_INSTANCE_SPACING: f32 = 360.0;
+    const GROUP_LINE_SPACING: f32 = 320.0;
+    const GROUP_LINE_HALF: f32 = 60.0;
+    const GROUP_LINE_Z: f32 = -1200.0;
+
+    struct GroupScene {
+        _renderer: DebugRenderer,
+        scene: Arc<DebugScene>,
+        groups: usize,
+        expected_instances: u64,
+        expected_segments: u64,
+    }
+
+    #[derive(Default)]
+    struct VariantStats {
+        groups: usize,
+        draw_calls: u64,
+        instances: u64,
+        segments: u64,
+        points: u64,
+        gpu_samples: u64,
+        sync_ms: Vec<f64>,
+        prepare_ms: Vec<f64>,
+        draw_ms: Vec<f64>,
+        wall_ms: Vec<f64>,
+        gpu_ms: Vec<f64>,
+        upload_bytes: Vec<u64>,
+        mesh_uploads_after_warmup: u64,
+        line_uploads_after_warmup: u64,
+    }
+
+    #[derive(Default)]
+    struct VerifyStats {
+        poses: usize,
+        pixels: u64,
+        mismatched_pixels: u64,
+        mismatched_channels: u64,
+        max_channel_delta: u8,
+        first_mismatch: Option<(usize, usize, usize, usize)>,
+    }
+
+    struct Pose {
+        view: Mat4,
+        proj: Mat4,
+        ball_pos: Vec3A,
+        ball_rot: Mat3A,
+    }
+
+    fn validate_many_groups(a: &Args) -> Result<(), String> {
+        use rocketsim_vis::debug::{
+            MAX_DEBUG_BYTES, MAX_GROUPS, MAX_ITEMS_PER_GROUP, MAX_TOTAL_ITEMS,
+        };
+        ensure(a.groups_few >= 1, "groups-few must be at least 1")?;
+        ensure(
+            a.groups_many >= a.groups_few,
+            "groups-many must be at least groups-few",
+        )?;
+        ensure(
+            a.groups_many <= MAX_GROUPS,
+            &format!("groups-many must be <= {MAX_GROUPS}"),
+        )?;
+        ensure(a.group_instances >= 1, "group-instances must be at least 1")?;
+        ensure(a.group_lines >= 1, "group-lines must be at least 1")?;
+        let total = a.group_instances.saturating_add(a.group_lines);
+        ensure(
+            total <= MAX_TOTAL_ITEMS,
+            &format!("instances plus lines must be <= {MAX_TOTAL_ITEMS}; got {total}"),
+        )?;
+        let per_group = a
+            .group_instances
+            .div_ceil(a.groups_few)
+            .saturating_add(a.group_lines.div_ceil(a.groups_few));
+        ensure(
+            per_group <= MAX_ITEMS_PER_GROUP,
+            &format!("items per group must be <= {MAX_ITEMS_PER_GROUP}; got {per_group}"),
+        )?;
+        let est = a
+            .group_instances
+            .saturating_mul(112)
+            .saturating_add(a.group_lines.saturating_mul(60))
+            .saturating_add(a.groups_many.saturating_mul(160));
+        ensure(
+            est <= MAX_DEBUG_BYTES,
+            &format!("estimated group bytes exceed the {MAX_DEBUG_BYTES} byte scene limit"),
+        )?;
+        Ok(())
+    }
+
+    fn run_many_groups(
+        gl: &glow::Context,
+        a: &Args,
+        vendor: &str,
+        version: &str,
+    ) -> Result<(), String> {
+        use rocketsim::{ArenaState, GameMode};
+
+        let few = make_group_scene(a, a.groups_few)?;
+        let many = make_group_scene(a, a.groups_many)?;
+        let mut state = ArenaState::new_empty(GameMode::TheVoid);
+        let mut few_gl = DebugGl::new(gl);
+        few_gl.set_profiling(false);
+        let mut many_gl = DebugGl::new(gl);
+        many_gl.set_profiling(false);
+
+        let few_stats = measure_group_variant(gl, &mut few_gl, &few, &mut state, a)?;
+        let many_stats = measure_group_variant(gl, &mut many_gl, &many, &mut state, a)?;
+
+        eprintln!("many-groups renderer: {vendor}; version: {version}");
+        print_group_variant("few", &few_stats, a);
+        print_group_variant("many", &many_stats, a);
+
+        let verify =
+            verify_group_variants(gl, &mut few_gl, &few, &mut many_gl, &many, &mut state, a)?;
+        let verification_result = verification_result(&verify);
+        println!(
+            "many-groups verify poses={} pixels={} mismatched_pixels={} mismatched_channels={} result={verification_result}",
+            verify.poses, verify.pixels, verify.mismatched_pixels, verify.mismatched_channels
+        );
+        write_group_report(a, vendor, version, &few_stats, &many_stats, &verify)?;
+        println!(
+            "PASS many-groups: groups_few={} groups_many={} instances={} segments={} verified_poses={} artifacts={}",
+            a.groups_few,
+            a.groups_many,
+            a.group_instances,
+            a.group_lines,
+            verify.poses,
+            display_path(a.group_dir.as_deref())
+        );
+
+        few_gl.destroy(gl);
+        many_gl.destroy(gl);
+        Ok(())
+    }
+
+    fn make_group_scene(a: &Args, groups: usize) -> Result<GroupScene, String> {
+        use rocketsim_vis::debug::{Anchor, LineItem};
+
+        let r = DebugRenderer::new_detached();
+        let mut positions = Vec::new();
+        let mut colors = Vec::new();
+        let mut normals = Vec::new();
+        // A flat quad has one surface. A closed mesh has front and back faces
+        // at its silhouette, and a depth tie there can change the winner.
+        for p in [
+            [-100.0, -100.0, 0.0],
+            [100.0, -100.0, 0.0],
+            [100.0, 100.0, 0.0],
+            [-100.0, 100.0, 0.0],
+        ] {
+            positions.push(p);
+            normals.push([0.0, 0.0, 1.0]);
+            colors.push(Color::WHITE);
+        }
+        let mesh = MeshResource::new(
+            GROUP_MESH_ID,
+            positions,
+            colors,
+            Some(normals),
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .map_err(|e| e.to_string())?;
+        r.insert_mesh(mesh).map_err(|e| e.to_string())?;
+
+        let (instance_cols, instance_rows) = grid_cells(a.group_instances);
+        let (line_cols, line_rows) = grid_cells(a.group_lines);
+        let anchor = Anchor::Ball { offset: [0.0; 3] };
+        for group in 0..groups {
+            let instance_start = a.group_instances * group / groups;
+            let instance_end = a.group_instances * (group + 1) / groups;
+            let line_start = a.group_lines * group / groups;
+            let line_end = a.group_lines * (group + 1) / groups;
+            let mut items =
+                Vec::with_capacity((instance_end - instance_start) + (line_end - line_start));
+            for index in instance_start..instance_end {
+                let (x, y) =
+                    grid_position(index, instance_cols, instance_rows, GROUP_INSTANCE_SPACING);
+                items.push(DebugItem::Instance(MeshInstanceItem {
+                    mesh: GROUP_MESH_ID.into(),
+                    position: [x, y, 0.0],
+                    rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                    scale: [1.0; 3],
+                    tint: Color::rgb(0.9, 0.6, 0.25),
+                    texture: None,
+                    depth: DepthMode::Test,
+                }));
+            }
+            for index in line_start..line_end {
+                let (x, y) = grid_position(index, line_cols, line_rows, GROUP_LINE_SPACING);
+                items.push(DebugItem::Line(LineItem {
+                    start: [x - GROUP_LINE_HALF, y, GROUP_LINE_Z],
+                    end: [x + GROUP_LINE_HALF, y, GROUP_LINE_Z],
+                    color: Color::CYAN,
+                    width: Width::World(8.0),
+                    depth: DepthMode::Test,
+                    // Explicit anchors keep these segments in the per-frame pass.
+                    start_anchor: Some(anchor.clone()),
+                    end_anchor: Some(anchor.clone()),
+                }));
+            }
+
+            r.replace_group(
+                &format!("many-group-{group:04}"),
+                DrawList { items },
+                GroupOptions {
+                    anchor: anchor.clone(),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(GroupScene {
+            scene: r.snapshot(),
+            _renderer: r,
+            groups,
+            expected_instances: a.group_instances as u64,
+            expected_segments: a.group_lines as u64,
+        })
+    }
+
+    fn grid_cells(total: usize) -> (usize, usize) {
+        let cols = ((total as f64).sqrt().ceil() as usize).max(1);
+        (cols, total.div_ceil(cols))
+    }
+
+    fn grid_position(index: usize, cols: usize, rows: usize, spacing: f32) -> (f32, f32) {
+        let col = index % cols;
+        let row = index / cols;
+        let x = (col as f32 - (cols.saturating_sub(1)) as f32 * 0.5) * spacing;
+        let y = (row as f32 - (rows.saturating_sub(1)) as f32 * 0.5) * spacing;
+        (x, y)
+    }
+
+    fn group_pose(index: usize) -> Pose {
+        let aspect = W as f32 / H as f32;
+        let a = 0.011 * index as f32;
+        let ball_pos = Vec3A::new(
+            2400.0 * (0.7 * a).cos(),
+            2400.0 * (0.7 * a).sin(),
+            900.0 + 350.0 * (0.9 * a).sin(),
+        );
+        let ball_rot =
+            Mat3A::from_rotation_z(0.55 * a) * Mat3A::from_rotation_x(0.12 * (0.8 * a).sin());
+        let eye = Vec3::from(ball_pos)
+            + Vec3::new(
+                15_000.0 * a.cos(),
+                15_000.0 * a.sin(),
+                5_500.0 + 900.0 * (0.6 * a).sin(),
+            );
+        let target = Vec3::from(ball_pos) + Vec3::new(0.0, 0.0, 200.0);
+        let (view, proj) = view_proj(eye, target, 80.0, aspect);
+        Pose {
+            view,
+            proj,
+            ball_pos,
+            ball_rot,
+        }
+    }
+
+    fn apply_group_pose(state: &mut rocketsim::ArenaState, pose: &Pose) {
+        state.ball.phys.pos = pose.ball_pos;
+        state.ball.phys.rot_mat = pose.ball_rot;
+    }
+
+    fn clear_group_frame(gl: &glow::Context) {
+        unsafe {
+            gl.viewport(0, 0, W as i32, H as i32);
+            gl.clear_color(0.025, 0.035, 0.055, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        }
+    }
+
+    fn elapsed_ms(started: std::time::Instant) -> f64 {
+        started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn measure_group_variant(
+        gl: &glow::Context,
+        gpu: &mut DebugGl,
+        scene: &GroupScene,
+        state: &mut rocketsim::ArenaState,
+        a: &Args,
+    ) -> Result<VariantStats, String> {
+        let query = unsafe {
+            gl.create_query()
+                .map_err(|e| format!("create GPU timer query: {e}"))?
+        };
+        let mut out = VariantStats {
+            groups: scene.groups,
+
+            ..Default::default()
+        };
+        let mut previous_uploads = 0_u64;
+        let mut warm_mesh_uploads = 0_u64;
+        let mut warm_line_uploads = 0_u64;
+        let total = a.warmup + a.frames;
+        for frame in 0..total {
+            let pose = group_pose(frame);
+            apply_group_pose(state, &pose);
+            clear_group_frame(gl);
+            let wall_started = std::time::Instant::now();
+            let sync_started = std::time::Instant::now();
+            gpu.sync(gl, &scene.scene);
+            let sync_ms = elapsed_ms(sync_started);
+            let prepare_started = std::time::Instant::now();
+            gpu.begin_frame(
+                gl,
+                &scene.scene,
+                Some(state),
+                &pose.view,
+                &pose.proj,
+                [W as f32, H as f32],
+            );
+            let prepare_ms = elapsed_ms(prepare_started);
+            unsafe {
+                gl.begin_query(glow::TIME_ELAPSED, query);
+            }
+            let draw_started = std::time::Instant::now();
+            gpu.draw_opaque(gl);
+            gpu.draw_transparent(gl);
+            gpu.draw_overlay(gl);
+            gpu.end_frame(gl);
+            let draw_ms = elapsed_ms(draw_started);
+            unsafe {
+                gl.end_query(glow::TIME_ELAPSED);
+                gl.finish();
+            }
+            let wall_ms = elapsed_ms(wall_started);
+            let err = unsafe { gl.get_error() };
+            ensure(
+                err == glow::NO_ERROR,
+                &format!("OpenGL error 0x{err:04x} on many-groups frame {frame}"),
+            )?;
+            let s = gpu.stats();
+            if frame + 1 == a.warmup {
+                warm_mesh_uploads = s.mesh_uploads;
+                warm_line_uploads = s.line_uploads;
+                previous_uploads = s.upload_bytes;
+            }
+            if frame >= a.warmup {
+                let available =
+                    unsafe { gl.get_query_parameter_u32(query, glow::QUERY_RESULT_AVAILABLE) };
+                ensure(
+                    available != 0,
+                    "GPU timer result is not available after finish",
+                )?;
+                let ns = unsafe { gl.get_query_parameter_u32(query, glow::QUERY_RESULT) } as f64;
+                out.gpu_ms.push(ns / 1_000_000.0);
+                out.gpu_samples += 1;
+                let delta = s.upload_bytes.saturating_sub(previous_uploads);
+                out.upload_bytes.push(delta);
+                previous_uploads = s.upload_bytes;
+                out.sync_ms.push(sync_ms);
+                out.prepare_ms.push(prepare_ms);
+                out.draw_ms.push(draw_ms);
+                out.wall_ms.push(wall_ms);
+                out.draw_calls = s.draw_calls;
+                out.instances = s.instances;
+                out.segments = s.segments;
+                out.points = s.points;
+
+                ensure(
+                    s.instances == scene.expected_instances,
+                    &format!(
+                        "instances {} do not match expected {} on frame {frame}",
+                        s.instances, scene.expected_instances
+                    ),
+                )?;
+                ensure(
+                    s.segments == scene.expected_segments,
+                    &format!(
+                        "segments {} do not match expected {} on frame {frame}",
+                        s.segments, scene.expected_segments
+                    ),
+                )?;
+            }
+        }
+        unsafe {
+            gl.delete_query(query);
+        }
+        ensure(
+            out.gpu_samples == a.frames as u64,
+            &format!(
+                "GPU sample count {} does not match measured frames {}",
+                out.gpu_samples, a.frames
+            ),
+        )?;
+        let s = gpu.stats();
+        out.mesh_uploads_after_warmup = s.mesh_uploads - warm_mesh_uploads;
+        out.line_uploads_after_warmup = s.line_uploads - warm_line_uploads;
+        Ok(out)
+    }
+
+    fn verify_group_variants(
+        gl: &glow::Context,
+        few_gl: &mut DebugGl,
+        few: &GroupScene,
+        many_gl: &mut DebugGl,
+        many: &GroupScene,
+        state: &mut rocketsim::ArenaState,
+        a: &Args,
+    ) -> Result<VerifyStats, String> {
+        let mut out = VerifyStats::default();
+        if a.verify_stride == 0 {
+            return Ok(out);
+        }
+        let mut indices: Vec<usize> = (0..a.frames).step_by(a.verify_stride).collect();
+        if indices.last().copied() != Some(a.frames - 1) {
+            indices.push(a.frames - 1);
+        }
+        let dir = a.group_dir.as_deref();
+        for &index in &indices {
+            let pose = group_pose(a.warmup + index);
+            apply_group_pose(state, &pose);
+            clear_group_frame(gl);
+            few_gl.draw(
+                gl,
+                &few.scene,
+                Some(state),
+                &pose.view,
+                &pose.proj,
+                [W as f32, H as f32],
+            );
+            let few_rgba = read_rgba(gl, "many-groups few")?;
+            clear_group_frame(gl);
+            many_gl.draw(
+                gl,
+                &many.scene,
+                Some(state),
+                &pose.view,
+                &pose.proj,
+                [W as f32, H as f32],
+            );
+            let many_rgba = read_rgba(gl, "many-groups many")?;
+
+            for (pixel, (left, right)) in few_rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(many_rgba.as_chunks::<4>().0.iter())
+                .enumerate()
+            {
+                let mut pixel_differs = false;
+                for (channel, (x, y)) in left.iter().zip(right.iter()).enumerate() {
+                    if x != y {
+                        out.mismatched_channels += 1;
+                        out.max_channel_delta = out.max_channel_delta.max(x.abs_diff(*y));
+                        pixel_differs = true;
+                        if out.first_mismatch.is_none() {
+                            out.first_mismatch =
+                                Some((index, pixel % W as usize, pixel / W as usize, channel));
+                        }
+                    }
+                }
+                if pixel_differs {
+                    out.mismatched_pixels += 1;
+                }
+            }
+            out.poses += 1;
+            out.pixels += u64::from(W) * u64::from(H);
+            if out.mismatched_pixels > 0 {
+                if let Some(dir) = dir {
+                    save_rgba_png(&dir.join("few-mismatch.png"), &few_rgba)?;
+                    save_rgba_png(&dir.join("many-mismatch.png"), &many_rgba)?;
+                }
+                let (frame, x, y, channel) =
+                    out.first_mismatch.expect("mismatch has a first pixel");
+                let offset = (y * W as usize + x) * 4 + channel;
+                return Err(format!(
+                    "few and many output differ at measured frame {index}: {} pixels, {} channels, max delta {}; first at frame {frame}, pixel ({x}, {y}), channel {channel}, few {} many {}",
+                    out.mismatched_pixels,
+                    out.mismatched_channels,
+                    out.max_channel_delta,
+                    few_rgba[offset],
+                    many_rgba[offset]
+                ));
+            }
+            if let Some(dir) = dir {
+                if out.poses == 1 {
+                    save_rgba_png(&dir.join("few-first.png"), &few_rgba)?;
+                    save_rgba_png(&dir.join("many-first.png"), &many_rgba)?;
+                }
+                if index == a.frames - 1 {
+                    save_rgba_png(&dir.join("few-last.png"), &few_rgba)?;
+                    save_rgba_png(&dir.join("many-last.png"), &many_rgba)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn verification_result(verify: &VerifyStats) -> &'static str {
+        if verify.poses == 0 {
+            "skipped"
+        } else if verify.mismatched_pixels == 0 {
+            "identical"
+        } else {
+            "different"
+        }
+    }
+
+    fn print_group_variant(label: &str, s: &VariantStats, a: &Args) {
+        println!(
+            "many-groups variant={label} groups={} frames={} warmup={} instances={} segments={} points={} draw_calls={} gpu_samples={} cpu_sync_ms_mean={:.4} cpu_prepare_ms_mean={:.4} cpu_draw_ms_mean={:.4} wall_ms_mean={:.4} gpu_ms_mean={:.4} upload_bytes_per_frame_mean={:.1} upload_bytes_after_warmup={} mesh_uploads_after_warmup={} line_uploads_after_warmup={}",
+            s.groups,
+            a.frames,
+            a.warmup,
+            s.instances,
+            s.segments,
+            s.points,
+            s.draw_calls,
+            s.gpu_samples,
+            mean(&s.sync_ms),
+            mean(&s.prepare_ms),
+            mean(&s.draw_ms),
+            mean(&s.wall_ms),
+            mean(&s.gpu_ms),
+            mean_u64(&s.upload_bytes),
+            s.upload_bytes.iter().sum::<u64>(),
+            s.mesh_uploads_after_warmup,
+            s.line_uploads_after_warmup
+        );
+    }
+
+    fn mean_u64(v: &[u64]) -> f64 {
+        v.iter().map(|value| *value as f64).sum::<f64>() / v.len() as f64
+    }
+
+    fn write_group_report(
+        a: &Args,
+        vendor: &str,
+        version: &str,
+        few: &VariantStats,
+        many: &VariantStats,
+        verify: &VerifyStats,
+    ) -> Result<(), String> {
+        use rocketsim_vis::debug::{
+            MAX_DEBUG_BYTES, MAX_GROUPS, MAX_ITEMS_PER_GROUP, MAX_TOTAL_ITEMS,
+        };
+        let verification_result = verification_result(verify);
+        let first_mismatch = match verify.first_mismatch {
+            Some((frame, x, y, channel)) => {
+                format!("{{\"frame\":{frame},\"x\":{x},\"y\":{y},\"channel\":{channel}}}")
+            }
+            None => "null".to_string(),
+        };
+        let variant = |s: &VariantStats| {
+            format!(
+                "{{\"groups\":{},\"draw_calls\":{},\"instances\":{},\"segments\":{},\"points\":{},\"gpu_samples\":{},\"cpu_sync_ms_mean\":{:.6},\"cpu_prepare_ms_mean\":{:.6},\"cpu_draw_ms_mean\":{:.6},\"wall_ms_mean\":{:.6},\"gpu_ms_mean\":{:.6},\"upload_bytes_per_frame_mean\":{:.3},\"upload_bytes_after_warmup\":{},\"mesh_uploads_after_warmup\":{},\"line_uploads_after_warmup\":{}}}",
+                s.groups,
+                s.draw_calls,
+                s.instances,
+                s.segments,
+                s.points,
+                s.gpu_samples,
+                mean(&s.sync_ms),
+                mean(&s.prepare_ms),
+                mean(&s.draw_ms),
+                mean(&s.wall_ms),
+                mean(&s.gpu_ms),
+                mean_u64(&s.upload_bytes),
+                s.upload_bytes.iter().sum::<u64>(),
+                s.mesh_uploads_after_warmup,
+                s.line_uploads_after_warmup
+            )
+        };
+        let data = format!(
+            "{{\"renderer\":\"{}\",\"version\":\"{}\",\"scope\":\"surfaceless EGL 1280x720, fixed frame poses, opaque mesh instances and explicitly anchored lines\",\"workload\":{{\"groups_few\":{},\"groups_many\":{},\"instances\":{},\"segments\":{},\"frames\":{},\"warmup\":{},\"verify_stride\":{}}},\"few\":{},\"many\":{},\"verification\":{{\"result\":\"{}\",\"poses\":{},\"pixels\":{},\"mismatched_pixels\":{},\"mismatched_channels\":{},\"first_mismatch\":{}}},\"limits\":{{\"max_groups\":{},\"max_total_items\":{},\"max_items_per_group\":{},\"max_debug_bytes\":{}}},\"artifacts\":{}}}",
+            escape(vendor),
+            escape(version),
+            a.groups_few,
+            a.groups_many,
+            a.group_instances,
+            a.group_lines,
+            a.frames,
+            a.warmup,
+            a.verify_stride,
+            variant(few),
+            variant(many),
+            verification_result,
+            verify.poses,
+            verify.pixels,
+            verify.mismatched_pixels,
+            verify.mismatched_channels,
+            first_mismatch,
+            MAX_GROUPS,
+            MAX_TOTAL_ITEMS,
+            MAX_ITEMS_PER_GROUP,
+            MAX_DEBUG_BYTES,
+            json_path(a.group_dir.as_deref())
+        );
+        if let Some(dir) = &a.group_dir {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("many-groups.json"), &data).map_err(|e| e.to_string())?;
+        }
+        if let Some(path) = &a.json {
+            std::fs::write(path, &data).map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -1156,14 +1798,6 @@ mod native {
         );
         gpu.destroy(gl);
         Ok(())
-    }
-
-    fn clear_group_frame(gl: &glow::Context) {
-        unsafe {
-            gl.viewport(0, 0, W as i32, H as i32);
-            gl.clear_color(0.025, 0.035, 0.055, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
-        }
     }
 
     fn check_debug_visibility(gl: &glow::Context) -> Result<(), String> {
