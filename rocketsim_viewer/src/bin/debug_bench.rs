@@ -10,13 +10,15 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
+#[path = "../test_support/egl.rs"]
+mod egl;
+
+#[cfg(target_os = "linux")]
 mod native {
     use std::{
-        ffi::{CString, c_char, c_int, c_uint, c_void},
         fs::File,
         io::BufWriter,
         path::{Path, PathBuf},
-        ptr,
         sync::Arc,
     };
 
@@ -32,132 +34,10 @@ mod native {
         DrawList, GroupOptions, MeshInstanceItem, MeshResource, PointItem, PolylineItem, Width,
     };
 
+    use super::egl::Egl;
+
     const W: u32 = 1280;
     const H: u32 = 720;
-    const EGL_NONE: c_int = 0x3038;
-    const EGL_SURFACE_TYPE: c_int = 0x3033;
-    const EGL_PBUFFER_BIT: c_int = 1;
-    const EGL_RENDERABLE_TYPE: c_int = 0x3040;
-    const EGL_OPENGL_BIT: c_int = 8;
-    const EGL_RED_SIZE: c_int = 0x3024;
-    const EGL_GREEN_SIZE: c_int = 0x3023;
-    const EGL_BLUE_SIZE: c_int = 0x3022;
-    const EGL_ALPHA_SIZE: c_int = 0x3021;
-    const EGL_DEPTH_SIZE: c_int = 0x3025;
-    const EGL_WIDTH: c_int = 0x3057;
-    const EGL_HEIGHT: c_int = 0x3056;
-    const EGL_OPENGL_API: c_uint = 0x30A2;
-    const EGL_PLATFORM_SURFACELESS_MESA: c_uint = 0x31DD;
-    type Display = *mut c_void;
-    type Config = *mut c_void;
-    type Surface = *mut c_void;
-    type Context = *mut c_void;
-    #[link(name = "EGL")]
-    unsafe extern "C" {
-        fn eglGetProcAddress(name: *const c_char) -> *const c_void;
-        fn eglInitialize(d: Display, major: *mut c_int, minor: *mut c_int) -> u32;
-        fn eglBindAPI(api: c_uint) -> u32;
-        fn eglChooseConfig(
-            d: Display,
-            attrs: *const c_int,
-            configs: *mut Config,
-            size: c_int,
-            count: *mut c_int,
-        ) -> u32;
-        fn eglCreatePbufferSurface(d: Display, c: Config, attrs: *const c_int) -> Surface;
-        fn eglCreateContext(d: Display, c: Config, share: Context, attrs: *const c_int) -> Context;
-        fn eglMakeCurrent(d: Display, draw: Surface, read: Surface, ctx: Context) -> u32;
-        fn eglDestroyContext(d: Display, c: Context) -> u32;
-        fn eglDestroySurface(d: Display, s: Surface) -> u32;
-        fn eglTerminate(d: Display) -> u32;
-    }
-
-    struct Egl {
-        d: Display,
-        s: Surface,
-        c: Context,
-    }
-    impl Egl {
-        fn new() -> Result<Self, String> {
-            unsafe {
-                let get = eglGetProcAddress(c"eglGetPlatformDisplayEXT".as_ptr());
-                if get.is_null() {
-                    return Err("EGL surfaceless platform entry point is unavailable".into());
-                }
-                let get: unsafe extern "C" fn(c_uint, *mut c_void, *const c_int) -> Display =
-                    std::mem::transmute(get);
-                let d = get(EGL_PLATFORM_SURFACELESS_MESA, ptr::null_mut(), ptr::null());
-                if d.is_null() {
-                    return Err(
-                        "eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA) failed".into(),
-                    );
-                }
-                let (mut maj, mut min) = (0, 0);
-                if eglInitialize(d, &mut maj, &mut min) == 0 {
-                    return Err(
-                        "eglInitialize failed; check headless EGL driver availability".into(),
-                    );
-                }
-                if eglBindAPI(EGL_OPENGL_API) == 0 {
-                    eglTerminate(d);
-                    return Err("eglBindAPI(EGL_OPENGL_API) failed".into());
-                }
-                let attrs = [
-                    EGL_SURFACE_TYPE,
-                    EGL_PBUFFER_BIT,
-                    EGL_RENDERABLE_TYPE,
-                    EGL_OPENGL_BIT,
-                    EGL_RED_SIZE,
-                    8,
-                    EGL_GREEN_SIZE,
-                    8,
-                    EGL_BLUE_SIZE,
-                    8,
-                    EGL_ALPHA_SIZE,
-                    8,
-                    EGL_DEPTH_SIZE,
-                    24,
-                    EGL_NONE,
-                ];
-                let (mut config, mut count) = (ptr::null_mut(), 0);
-                if eglChooseConfig(d, attrs.as_ptr(), &mut config, 1, &mut count) == 0 || count == 0
-                {
-                    eglTerminate(d);
-                    return Err("EGL has no RGBA8/depth24 OpenGL pbuffer config".into());
-                }
-                let p = [EGL_WIDTH, W as c_int, EGL_HEIGHT, H as c_int, EGL_NONE];
-                let s = eglCreatePbufferSurface(d, config, p.as_ptr());
-                if s.is_null() {
-                    eglTerminate(d);
-                    return Err("eglCreatePbufferSurface failed".into());
-                }
-                let ca = [0x3098, 3, 0x30FB, 3, 0x30FD, 1, EGL_NONE];
-                let c = eglCreateContext(d, config, ptr::null_mut(), ca.as_ptr());
-                if c.is_null() {
-                    eglDestroySurface(d, s);
-                    eglTerminate(d);
-                    return Err("EGL could not create an OpenGL 3.3 core context".into());
-                }
-                if eglMakeCurrent(d, s, s, c) == 0 {
-                    eglDestroyContext(d, c);
-                    eglDestroySurface(d, s);
-                    eglTerminate(d);
-                    return Err("eglMakeCurrent failed".into());
-                }
-                Ok(Self { d, s, c })
-            }
-        }
-    }
-    impl Drop for Egl {
-        fn drop(&mut self) {
-            unsafe {
-                eglMakeCurrent(self.d, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-                eglDestroyContext(self.d, self.c);
-                eglDestroySurface(self.d, self.s);
-                eglTerminate(self.d);
-            }
-        }
-    }
 
     #[derive(Parser)]
     #[command(about = "Headless EGL benchmark for the retained DebugGl renderer")]
@@ -183,6 +63,11 @@ mod native {
             help = "Run small GPU regression fixtures (ordering, depth, grid, line coverage)"
         )]
         check_ordering: bool,
+        #[arg(
+            long,
+            help = "Check overlapping anchored lines keep cross-group blend order"
+        )]
+        check_anchored_overlap: bool,
         #[arg(
             long,
             help = "Rebuild group geometry buffers every frame for a same-scene baseline"
@@ -252,19 +137,16 @@ mod native {
                 "estimated workload exceeds DebugScene 8 MiB limit",
             )?;
         }
-        let egl = Egl::new()?;
-        let gl = unsafe {
-            glow::Context::from_loader_function(|name| {
-                CString::new(name)
-                    .ok()
-                    .map_or(ptr::null(), |s| eglGetProcAddress(s.as_ptr()))
-            })
-        };
+        let egl = Egl::new(W, H)?;
+        let gl = egl.load_gl();
         let version = unsafe { gl.get_parameter_string(glow::VERSION) };
         let vendor = unsafe { gl.get_parameter_string(glow::RENDERER) };
         eprintln!("OpenGL renderer: {vendor}; version: {version}");
         if a.check_ordering {
             return check_opaque_occlusion(&gl, a.output.as_deref());
+        }
+        if a.check_anchored_overlap {
+            return check_anchored_overlap(&gl, &a, &vendor, &version);
         }
         if a.many_groups {
             return run_many_groups(&gl, &a, &vendor, &version);
@@ -452,6 +334,8 @@ mod native {
     const GROUP_LINE_SPACING: f32 = 320.0;
     const GROUP_LINE_HALF: f32 = 60.0;
     const GROUP_LINE_Z: f32 = -1200.0;
+    /// Coincident translucent segments for the cross-group blend-order check.
+    const OVERLAP_SEGMENTS: usize = 64;
 
     struct GroupScene {
         _renderer: DebugRenderer,
@@ -579,6 +463,201 @@ mod native {
 
         few_gl.destroy(gl);
         many_gl.destroy(gl);
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Overlapping anchored lines across independent groups
+    //
+    // Every segment is coincident and translucent, so blend order controls the
+    // result. Group count changes, but the canonical sequence does not. The
+    // check proves that the merged anchored batch keeps scene order: a few
+    // groups and many groups must render identical bytes. A reversed color
+    // order must differ, which proves the comparison can detect order changes.
+    // -----------------------------------------------------------------------
+
+    struct OverlapScene {
+        _renderer: DebugRenderer,
+        scene: Arc<DebugScene>,
+        groups: usize,
+    }
+
+    fn make_overlap_scene(groups: usize, reversed: bool) -> Result<OverlapScene, String> {
+        use rocketsim_vis::debug::{Anchor, LineItem};
+        let groups = groups.clamp(1, OVERLAP_SEGMENTS);
+        let renderer = DebugRenderer::new_detached();
+        let anchor = Anchor::World;
+        for group in 0..groups {
+            let start = OVERLAP_SEGMENTS * group / groups;
+            let end = OVERLAP_SEGMENTS * (group + 1) / groups;
+            let mut items = Vec::with_capacity(end - start);
+            for index in start..end {
+                let shade = if reversed {
+                    OVERLAP_SEGMENTS - 1 - index
+                } else {
+                    index
+                };
+                let color = if shade % 2 == 0 {
+                    Color::rgba(0.9, 0.1, 0.1, 0.5)
+                } else {
+                    Color::rgba(0.1, 0.9, 0.1, 0.5)
+                };
+                items.push(DebugItem::Line(LineItem {
+                    start: [-300.0, 0.0, 0.0],
+                    end: [300.0, 0.0, 0.0],
+                    color,
+                    width: Width::Pixels(48.0),
+                    depth: DepthMode::Test,
+                    start_anchor: Some(anchor.clone()),
+                    end_anchor: Some(anchor.clone()),
+                }));
+            }
+            renderer
+                .replace_group(
+                    &format!("overlap-group-{group:04}"),
+                    DrawList { items },
+                    GroupOptions {
+                        anchor: anchor.clone(),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(OverlapScene {
+            scene: renderer.snapshot(),
+            _renderer: renderer,
+            groups,
+        })
+    }
+
+    fn render_overlap(
+        gl: &glow::Context,
+        gpu: &mut DebugGl,
+        scene: &OverlapScene,
+        view: &Mat4,
+        proj: &Mat4,
+    ) -> Result<(Vec<u8>, u64, u64), String> {
+        gpu.sync(gl, &scene.scene);
+        clear_group_frame(gl);
+        gpu.draw(gl, &scene.scene, None, view, proj, [W as f32, H as f32]);
+        let rgba = read_rgba(gl, "anchored overlap")?;
+        let stats = gpu.stats();
+        Ok((rgba, stats.draw_calls, stats.segments))
+    }
+
+    fn check_anchored_overlap(
+        gl: &glow::Context,
+        a: &Args,
+        vendor: &str,
+        version: &str,
+    ) -> Result<(), String> {
+        ensure(a.groups_few >= 1, "groups-few must be at least 1")?;
+        ensure(
+            a.groups_many >= a.groups_few,
+            "groups-many must be at least groups-few",
+        )?;
+        let few = make_overlap_scene(a.groups_few, false)?;
+        let many = make_overlap_scene(a.groups_many, false)?;
+        let reversed = make_overlap_scene(a.groups_many, true)?;
+        let aspect = W as f32 / H as f32;
+        let (view, proj) = view_proj(
+            Vec3::new(0.0, -1500.0, 500.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            60.0,
+            aspect,
+        );
+        let mut few_gl = DebugGl::new(gl);
+        let mut many_gl = DebugGl::new(gl);
+        let mut reversed_gl = DebugGl::new(gl);
+        let (few_rgba, few_draws, few_segments) =
+            render_overlap(gl, &mut few_gl, &few, &view, &proj)?;
+        let (many_rgba, many_draws, many_segments) =
+            render_overlap(gl, &mut many_gl, &many, &view, &proj)?;
+        let (reversed_rgba, reversed_draws, _) =
+            render_overlap(gl, &mut reversed_gl, &reversed, &view, &proj)?;
+
+        let expected = OVERLAP_SEGMENTS as u64;
+        ensure(
+            few_segments == expected && many_segments == expected,
+            &format!(
+                "anchored overlap segments few={few_segments} many={many_segments}, expected {expected}"
+            ),
+        )?;
+        // Compatible segments merge across groups. One depth pass must use one
+        // draw call for every group count.
+        ensure(
+            few_draws == 1 && many_draws == 1 && reversed_draws == 1,
+            &format!(
+                "anchored line draw calls few={few_draws} many={many_draws} reversed={reversed_draws}, expected 1; cross-group merge did not produce one draw per depth pass"
+            ),
+        )?;
+
+        let background = [few_rgba[0], few_rgba[1], few_rgba[2]];
+        let non_background = few_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0..3] != background)
+            .count();
+        ensure(
+            non_background > 0,
+            "anchored overlap scene rendered only the clear color",
+        )?;
+
+        let merged = diff_rgba(&few_rgba, &many_rgba, 0);
+        if merged.mismatched_pixels > 0 {
+            save_fixture(a.output.as_deref(), "overlap-few", &few_rgba)?;
+            save_fixture(a.output.as_deref(), "overlap-many", &many_rgba)?;
+            let (_, x, y, channel) = merged.first_mismatch.expect("mismatch has a first pixel");
+            return Err(format!(
+                "few and many groups differ at {} pixels, {} channels, max delta {}; first at pixel ({x}, {y}), channel {channel}",
+                merged.mismatched_pixels, merged.mismatched_channels, merged.max_channel_delta
+            ));
+        }
+
+        let sensitivity = diff_rgba(&many_rgba, &reversed_rgba, 0);
+        ensure(
+            sensitivity.mismatched_pixels > 0,
+            "reversed anchored-line order rendered identically; the overlap check cannot detect blend-order changes",
+        )?;
+
+        if let Some(path) = &a.output {
+            save_rgba_png(path, &many_rgba)?;
+        }
+        if let Some(path) = &a.json {
+            let data = format!(
+                "{{\"renderer\":\"{}\",\"version\":\"{}\",\"scope\":\"surfaceless EGL 1280x720, coincident translucent anchored lines\",\"segments\":{},\"groups_few\":{},\"groups_many\":{},\"few\":{{\"draw_calls\":{},\"segments\":{}}},\"many\":{{\"draw_calls\":{},\"segments\":{}}},\"verification\":{{\"result\":\"identical\",\"mismatched_pixels\":0,\"mismatched_channels\":0}},\"order_sensitivity\":{{\"mismatched_pixels\":{},\"mismatched_channels\":{}}},\"non_background_pixels\":{},\"artifacts\":{}}}",
+                escape(vendor),
+                escape(version),
+                OVERLAP_SEGMENTS,
+                few.groups,
+                many.groups,
+                few_draws,
+                few_segments,
+                many_draws,
+                many_segments,
+                sensitivity.mismatched_pixels,
+                sensitivity.mismatched_channels,
+                non_background,
+                json_path(a.output.as_deref())
+            );
+            std::fs::write(path, data).map_err(|e| e.to_string())?;
+        }
+        println!(
+            "PASS anchored-overlap: groups_few={} groups_many={} segments={} draw_calls_few={} draw_calls_many={} mismatched_pixels=0 order_sensitivity_pixels={} non_background_pixels={} artifacts={}",
+            few.groups,
+            many.groups,
+            OVERLAP_SEGMENTS,
+            few_draws,
+            many_draws,
+            sensitivity.mismatched_pixels,
+            non_background,
+            display_path(a.output.as_deref())
+        );
+
+        few_gl.destroy(gl);
+        many_gl.destroy(gl);
+        reversed_gl.destroy(gl);
         Ok(())
     }
 
@@ -841,6 +920,36 @@ mod native {
         Ok(out)
     }
 
+    /// Count pixel and channel differences. `frame` labels the first mismatch.
+    fn diff_rgba(left: &[u8], right: &[u8], frame: usize) -> VerifyStats {
+        let mut out = VerifyStats::default();
+        for (pixel, (left, right)) in left
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(right.as_chunks::<4>().0.iter())
+            .enumerate()
+        {
+            let mut pixel_differs = false;
+            for (channel, (a, b)) in left.iter().zip(right.iter()).enumerate() {
+                if a != b {
+                    out.mismatched_channels += 1;
+                    out.max_channel_delta = out.max_channel_delta.max(a.abs_diff(*b));
+                    pixel_differs = true;
+                    if out.first_mismatch.is_none() {
+                        out.first_mismatch =
+                            Some((frame, pixel % W as usize, pixel / W as usize, channel));
+                    }
+                }
+            }
+            if pixel_differs {
+                out.mismatched_pixels += 1;
+            }
+        }
+        out.pixels = u64::from(W) * u64::from(H);
+        out
+    }
+
     fn verify_group_variants(
         gl: &glow::Context,
         few_gl: &mut DebugGl,
@@ -883,31 +992,15 @@ mod native {
             );
             let many_rgba = read_rgba(gl, "many-groups many")?;
 
-            for (pixel, (left, right)) in few_rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(many_rgba.as_chunks::<4>().0.iter())
-                .enumerate()
-            {
-                let mut pixel_differs = false;
-                for (channel, (x, y)) in left.iter().zip(right.iter()).enumerate() {
-                    if x != y {
-                        out.mismatched_channels += 1;
-                        out.max_channel_delta = out.max_channel_delta.max(x.abs_diff(*y));
-                        pixel_differs = true;
-                        if out.first_mismatch.is_none() {
-                            out.first_mismatch =
-                                Some((index, pixel % W as usize, pixel / W as usize, channel));
-                        }
-                    }
-                }
-                if pixel_differs {
-                    out.mismatched_pixels += 1;
-                }
+            let frame_diff = diff_rgba(&few_rgba, &many_rgba, index);
+            out.mismatched_pixels += frame_diff.mismatched_pixels;
+            out.mismatched_channels += frame_diff.mismatched_channels;
+            out.max_channel_delta = out.max_channel_delta.max(frame_diff.max_channel_delta);
+            if out.first_mismatch.is_none() {
+                out.first_mismatch = frame_diff.first_mismatch;
             }
             out.poses += 1;
-            out.pixels += u64::from(W) * u64::from(H);
+            out.pixels += frame_diff.pixels;
             if out.mismatched_pixels > 0 {
                 if let Some(dir) = dir {
                     save_rgba_png(&dir.join("few-mismatch.png"), &few_rgba)?;

@@ -203,24 +203,33 @@ Use `--group-dir DIR` to save `many-groups.json` and the comparison images.
 Without `--group-dir`, the comparison writes no files unless you request a
 report with `--json PATH`.
 
-One observed run used an AMD Radeon 780M with radeonsi, Mesa 26.0.8, OpenGL
-4.6, a 1280x720 pbuffer, and no MSAA. It used 60 warmup frames and 240
-measured frames.
+The workload now batches all compatible anchored lines in one draw. Opaque
+quads still use one draw per group. A comparison on a Radeon 780M with Mesa
+26.0.8 used a 1280x720 pbuffer, no MSAA, 60 warmup frames, and 240 measured
+frames:
 
-| Variant | Groups | Draw calls | CPU sync | CPU prepare | CPU draw | GPU mean | Upload per frame |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Few | 2 | 4 | 0.000 ms | 0.054 ms | 0.002 ms | 0.031 ms | 53,248 bytes |
-| Many | 64 | 128 | 0.000 ms | 0.087 ms | 0.033 ms | 0.043 ms | 53,248 bytes |
+| Groups | Draws before batching | Draws after batching | Upload per frame |
+| ---: | ---: | ---: | ---: |
+| 2 | 4 | **3** | 53,248 bytes |
+| 64 | 128 | **65** | 53,248 bytes |
 
-The readback matched for all 240 measured poses. The numbers are one machine's
-result. They are not a performance guarantee.
+The 2-group and 64-group images matched at all 240 poses. The draw and upload
+counts describe this workload. They do not predict viewer FPS.
 
-A second observed run used 256 groups, the current `MAX_GROUPS` limit. It used
-20 warmup frames and 60 measured frames. It produced 512 draw calls and
-0.134 ms CPU preparation, 0.130 ms CPU draw submission, and 0.137 ms GPU
-time. The readback matched for all 60 poses. The tool rejects `--groups-many`
-values above 256. It also enforces 65,536 total items, 4,096 items per group,
-and the 8 MiB scene estimate.
+Use the overlap fixture to check blend order separately:
+
+```sh
+cargo run --locked --release -p rocketsim_viewer \
+  --features debug-bench --bin debug-render-bench -- \
+  --check-anchored-overlap
+```
+
+The fixture compares coincident translucent lines spread over different group
+counts. It also reverses the color order to make sure the image comparison can
+see a blend-order error. Pass `--output PATH` to save an image.
+
+The tool rejects `--groups-many` values above 256. It also enforces 65,536
+total items, 4,096 items per group, and the 8 MiB scene estimate.
 
 This workload is a renderer-only test. It uses one thread and one surfaceless
 EGL context. It does not measure the viewer, the network transport, camera

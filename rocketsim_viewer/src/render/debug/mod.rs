@@ -1,6 +1,10 @@
 //! GPU cache for the retained debug scene. Geometry and texture assets are
 //! uploaded only when their public revisions change.
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Instant,
+};
 
 use glow::HasContext;
 use rocketsim::ArenaState;
@@ -10,10 +14,11 @@ use self::{
     order::{InstanceRun, OrderedInstance},
     prepare::{append_instance, depth_key, depth_mode, pack_segment},
     resources::{delete_mesh, upload_mesh, upload_ordered_instances},
-    transform::{instance_matrix, resolve_line_endpoints},
+    transform::instance_matrix,
 };
 use crate::render::gl_util::{bytes_of, compile_program, uniform_location};
 
+mod anchored;
 mod cache;
 mod draw;
 mod lines;
@@ -114,7 +119,7 @@ pub struct DebugGl {
     reusable_instance_buffers: Vec<glow::Buffer>,
     geometry_revisions: HashMap<String, u64>,
     line_batches: HashMap<String, Vec<SegmentBatch>>,
-    anchored_line_batches: HashMap<String, Vec<SegmentBatch>>,
+    anchored_line_batches: BTreeMap<u8, SegmentBatch>,
     reusable_line_batches: Vec<LineBatch>,
     line_program: LineProgram,
     visible: bool,
@@ -172,7 +177,7 @@ impl DebugGl {
             reusable_instance_buffers: Vec::new(),
             geometry_revisions: HashMap::new(),
             line_batches: HashMap::new(),
-            anchored_line_batches: HashMap::new(),
+            anchored_line_batches: BTreeMap::new(),
             reusable_line_batches: Vec::new(),
             line_program: LineProgram::new(gl),
             visible: true,
@@ -414,10 +419,6 @@ impl DebugGl {
                 self.reusable_line_batches
                     .extend(batches.into_iter().map(|batch| batch.gpu));
             }
-            if let Some(batches) = self.anchored_line_batches.remove(&name) {
-                self.reusable_line_batches
-                    .extend(batches.into_iter().map(|batch| batch.gpu));
-            }
             if let Some(batches) = self.batches.remove(&name) {
                 self.reusable_instance_buffers
                     .extend(batches.into_iter().map(|batch| batch.buffer));
@@ -450,45 +451,12 @@ impl DebugGl {
 
         // Per-endpoint anchors resolve against the current frame, so these
         // segments are packed in world space and re-uploaded every frame.
-        let previous: Vec<_> = self.anchored_line_batches.drain().collect();
-        for (_, batches) in previous {
-            self.reusable_line_batches
-                .extend(batches.into_iter().map(|batch| batch.gpu));
-        }
-        for group in scene.groups.values().filter(|group| group.visible) {
-            let mut segments: HashMap<u8, Vec<PackedLine>> = HashMap::new();
-            for item in group.items.iter() {
-                let DebugItem::Line(line) = item else {
-                    continue;
-                };
-                if line.start_anchor.is_none() && line.end_anchor.is_none() {
-                    continue;
-                }
-                let Some((start, end)) = resolve_line_endpoints(line, group, state) else {
-                    continue;
-                };
-                segments
-                    .entry(depth_key(line.depth))
-                    .or_default()
-                    .push(pack_segment(
-                        start,
-                        end,
-                        line.color.to_array(),
-                        line.width,
-                        false,
-                    ));
-            }
-            if !segments.is_empty() {
-                let batches = make_line_batches(
-                    gl,
-                    segments,
-                    &mut self.reusable_line_batches,
-                    &mut self.stats,
-                );
-                self.anchored_line_batches
-                    .insert(group.name.clone(), batches);
-            }
-        }
+        // Visible groups resolve into the same world space, so compatible
+        // segments merge across groups into one batch per depth pass. The
+        // merge keeps draw priority: group order, then item order. It does
+        // not sort, so blended overlap keeps its canonical sequence.
+        let anchored_segments = anchored::collect_anchored_segments(scene, state);
+        self.update_anchored_line_batches(gl, anchored_segments);
 
         self.view_matrix = *view;
         self.projection_matrix = *proj;
@@ -637,10 +605,8 @@ impl DebugGl {
                     batch.gpu.destroy(gl);
                 }
             }
-            for batches in self.anchored_line_batches.values() {
-                for batch in batches {
-                    batch.gpu.destroy(gl);
-                }
+            for batch in self.anchored_line_batches.values() {
+                batch.gpu.destroy(gl);
             }
             for batch in &self.reusable_line_batches {
                 batch.destroy(gl);
@@ -705,7 +671,9 @@ mod tests {
     use rocketsim_vis::debug::Width;
 
     use super::*;
-    use crate::render::debug::{prepare::pack_segment, resources::recompute_normals};
+    use crate::render::debug::{
+        anchored::collect_anchored_segments, prepare::pack_segment, resources::recompute_normals,
+    };
 
     #[test]
     fn generated_normals_keep_degenerate_and_unused_vertex_fallbacks() {
@@ -727,6 +695,85 @@ mod tests {
                 glam::Vec3::Z.to_array()
             ]
         );
+    }
+
+    #[test]
+    fn anchored_segments_merge_across_groups_in_canonical_order() {
+        use rocketsim_vis::debug::{
+            Anchor, Color, DebugGroup, DepthMode, DrawList, GroupOptions, LineItem,
+        };
+
+        let anchored = |x: f32, depth: DepthMode| {
+            DebugItem::Line(LineItem {
+                start: [x, 0.0, 0.0],
+                end: [x, 1.0, 0.0],
+                color: Color::WHITE,
+                width: Width::World(1.0),
+                depth,
+                start_anchor: Some(Anchor::World),
+                end_anchor: Some(Anchor::World),
+            })
+        };
+        let static_line = DebugItem::Line(LineItem {
+            start: [99.0, 0.0, 0.0],
+            end: [99.0, 1.0, 0.0],
+            color: Color::WHITE,
+            width: Width::World(1.0),
+            depth: DepthMode::Test,
+            start_anchor: None,
+            end_anchor: None,
+        });
+        let make_group = |name: &str, items: Vec<DebugItem>| {
+            Arc::new(
+                DebugGroup::new(name, DrawList { items }, GroupOptions::new()).expect("test group"),
+            )
+        };
+        let group_a = make_group(
+            "group-a",
+            vec![
+                anchored(1.0, DepthMode::Test),
+                static_line,
+                anchored(2.0, DepthMode::Always),
+            ],
+        );
+        let group_b = make_group(
+            "group-b",
+            vec![
+                anchored(3.0, DepthMode::Test),
+                anchored(4.0, DepthMode::Test),
+            ],
+        );
+        let scene = DebugScene {
+            groups: [
+                (group_a.name.clone(), group_a.clone()),
+                (group_b.name.clone(), group_b),
+            ]
+            .into(),
+            meshes: BTreeMap::new(),
+            textures: BTreeMap::new(),
+            revision: 1,
+        };
+
+        let segments = collect_anchored_segments(&scene, None);
+        let starts = |key: u8| {
+            segments
+                .get(&key)
+                .map(|lines| lines.iter().map(|line| line.start[0]).collect::<Vec<_>>())
+        };
+        // Depth passes stay separate. Test segments merge across groups in
+        // scene group order then item order, and static lines are excluded.
+        assert_eq!(starts(0), Some(vec![1.0, 3.0, 4.0]));
+        assert_eq!(starts(1), Some(vec![2.0]));
+
+        let mut hidden = (*group_a).clone();
+        hidden.visible = false;
+        let hidden_scene = DebugScene {
+            groups: [(hidden.name.clone(), Arc::new(hidden))].into(),
+            meshes: BTreeMap::new(),
+            textures: BTreeMap::new(),
+            revision: 2,
+        };
+        assert!(collect_anchored_segments(&hidden_scene, None).is_empty());
     }
 
     #[test]
