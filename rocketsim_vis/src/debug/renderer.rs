@@ -268,68 +268,68 @@ impl DebugRenderer {
     }
 
     /// Set visibility without restarting the lifetime.
+    ///
+    /// An unchanged value does not publish a new revision.
     pub fn set_group_visible(&self, name: &str, visible: bool) -> DebugResult<()> {
-        self.mutate_group(name, |entry, inner| {
-            if entry.group.visible == visible {
-                return;
-            }
-            let mut group = (*entry.group).clone();
-            group.revision = inner.alloc_rev();
-            group.visible = visible;
-            *entry = GroupEntry {
-                group: Arc::new(group),
-                created_tick: entry.created_tick,
-                created_at: entry.created_at,
-            };
+        self.set_group_metadata(name, |group| {
+            (group.visible != visible).then(|| DebugGroup {
+                visible,
+                ..group.clone()
+            })
         })
     }
 
     /// Replace the group transform without restarting the lifetime.
+    ///
+    /// Return an error for an invalid transform. An unchanged value does not
+    /// publish a new revision.
     pub fn set_group_transform(&self, name: &str, t: GroupTransform) -> DebugResult<()> {
         t.validate()?;
-        self.mutate_group(name, |entry, inner| {
-            let mut group = (*entry.group).clone();
-            group.revision = inner.alloc_rev();
-            group.transform = t.clone();
-            *entry = GroupEntry {
-                group: Arc::new(group),
-                created_tick: entry.created_tick,
-                created_at: entry.created_at,
-            };
+        self.set_group_metadata(name, |group| {
+            (group.transform != t).then(|| DebugGroup {
+                transform: t,
+                ..group.clone()
+            })
         })
     }
 
     /// Replace the group anchor without restarting the lifetime.
+    ///
+    /// Return an error for an invalid anchor. An unchanged value does not
+    /// publish a new revision.
     pub fn set_group_anchor(&self, name: &str, anchor: Anchor) -> DebugResult<()> {
         anchor.validate()?;
-        self.mutate_group(name, |entry, inner| {
-            let mut group = (*entry.group).clone();
-            group.revision = inner.alloc_rev();
-            group.anchor = anchor.clone();
-            *entry = GroupEntry {
-                group: Arc::new(group),
-                created_tick: entry.created_tick,
-                created_at: entry.created_at,
-            };
+        self.set_group_metadata(name, |group| {
+            (group.anchor != anchor).then(|| DebugGroup {
+                anchor,
+                ..group.clone()
+            })
         })
     }
 
-    fn mutate_group(
+    // The setters validate new values. The stored items do not change.
+    fn set_group_metadata(
         &self,
         name: &str,
-        f: impl FnOnce(&mut GroupEntry, &mut SharedInner),
+        update: impl FnOnce(&DebugGroup) -> Option<DebugGroup>,
     ) -> DebugResult<()> {
         validate_name(name)?;
         let Ok(mut inner) = self.inner.lock() else {
             return Err(DebugError::InvalidNumber("debug store poisoned"));
         };
-        let Some(existing) = inner.groups.get(name).cloned() else {
+        let Some(entry) = inner.groups.get(name) else {
             return Err(DebugError::GroupNotFound(name.to_string()));
         };
-        let mut entry = (*existing).clone();
-        f(&mut entry, &mut inner);
-        entry.group.validate()?;
-        inner.groups.insert(name.to_string(), Arc::new(entry));
+        let Some(mut group) = update(&entry.group) else {
+            return Ok(());
+        };
+        group.revision = inner.alloc_rev();
+        let entry = inner.groups.get_mut(name).expect("group still exists");
+        *entry = Arc::new(GroupEntry {
+            group: Arc::new(group),
+            created_tick: entry.created_tick,
+            created_at: entry.created_at,
+        });
         Ok(())
     }
 
@@ -728,6 +728,68 @@ mod tests {
         assert!(Arc::ptr_eq(&without_mesh, &r.snapshot()));
         r.clear_all();
         assert!(Arc::ptr_eq(&without_mesh, &r.snapshot()));
+    }
+
+    #[test]
+    fn group_metadata_changes_preserve_geometry_and_expiry() {
+        let r = DebugRenderer::new_detached();
+        r.replace_group(
+            "g",
+            line_list(),
+            GroupOptions::default().lifetime(Lifetime::Frame),
+        )
+        .unwrap();
+        let initial = r.snapshot();
+        let first = &initial.groups["g"];
+        let updates: [fn(&DebugRenderer) -> DebugResult<()>; 3] = [
+            |r| r.set_group_visible("g", false),
+            |r| r.set_group_transform("g", GroupTransform::from_position([7.0, 0.0, 0.0])),
+            |r| r.set_group_anchor("g", Anchor::ball()),
+        ];
+        let mut previous = initial.clone();
+        for update in updates {
+            update(&r).unwrap();
+            let next = r.snapshot();
+            let group = &next.groups["g"];
+            assert_eq!(group.revision, previous.groups["g"].revision + 1);
+            assert_eq!(group.geometry_revision, first.geometry_revision);
+            assert_eq!(group.expires_tick, first.expires_tick);
+            assert_eq!(group.lifetime, Lifetime::Frame);
+            assert!(Arc::ptr_eq(&group.items, &first.items));
+            update(&r).unwrap();
+            assert!(Arc::ptr_eq(&next, &r.snapshot()));
+            previous = next;
+        }
+        let group = &previous.groups["g"];
+        assert!(!group.visible);
+        assert_eq!(group.transform.position, [7.0, 0.0, 0.0]);
+        assert_eq!(group.anchor, Anchor::ball());
+
+        assert!(matches!(
+            r.set_group_transform("g", GroupTransform::from_position([f32::NAN, 0.0, 0.0])),
+            Err(DebugError::InvalidNumber(_))
+        ));
+        assert!(matches!(
+            r.set_group_anchor(
+                "g",
+                Anchor::Ball {
+                    offset: [f32::INFINITY, 0.0, 0.0]
+                }
+            ),
+            Err(DebugError::InvalidNumber(_))
+        ));
+        assert!(Arc::ptr_eq(&previous, &r.snapshot()));
+
+        r.advance_tick();
+        assert!(Arc::ptr_eq(&previous, &r.snapshot()));
+        r.advance_tick();
+        let expired = r.snapshot();
+        assert!(!expired.groups.contains_key("g"));
+        assert!(matches!(
+            r.set_group_visible("g", true),
+            Err(DebugError::GroupNotFound(_))
+        ));
+        assert!(Arc::ptr_eq(&expired, &r.snapshot()));
     }
 
     #[test]

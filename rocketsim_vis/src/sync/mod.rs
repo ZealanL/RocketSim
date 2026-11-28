@@ -69,6 +69,15 @@ pub(crate) struct SentDebug {
     textures: BTreeMap<String, u64>,
     pub(crate) full_sent: bool,
     pub(crate) transfer_id: u64,
+    last_scanned: Option<u64>,
+}
+
+impl SentDebug {
+    /// Record every scan, including scans that produce no delta. This does not
+    /// mark the scene as sent.
+    pub(crate) fn should_scan(&mut self, pending: &DebugScene) -> bool {
+        self.last_scanned.replace(pending.revision) != Some(pending.revision)
+    }
 }
 
 /// Build the next retained-scene publication for the pending tables.
@@ -347,7 +356,7 @@ mod tests {
     use super::*;
     use crate::{
         debug::{
-            Anchor, Color, DebugGroup, DebugItem, DepthMode, DrawList, GroupOptions,
+            Anchor, Color, DebugGroup, DebugItem, DebugRenderer, DepthMode, DrawList, GroupOptions,
             GroupTransform, Lifetime, MAX_GROUPS, MAX_MESH_VERTICES, MeshResource, TextureResource,
             Width,
         },
@@ -523,6 +532,56 @@ mod tests {
             result,
             Some(ValidatedDebugSync(DebugSyncMsg::Full(_)))
         ));
+    }
+
+    #[test]
+    fn scan_memo_skips_idle_scan_and_records_coalesced_no_diff() {
+        let retained = DebugRenderer::new_detached();
+        let mut sent = SentDebug::default();
+
+        // An empty first publication needs one scan, then idle iterations stop.
+        let empty = retained.snapshot();
+        assert!(sent.should_scan(&empty));
+        assert!(next_debug_sync(&empty, &sent).is_none());
+        assert!(!sent.should_scan(&retained.snapshot()));
+
+        let mut draw = DrawList::new();
+        draw.point([0.0; 3], Color::RED, Width::pixels(2.0), DepthMode::Test);
+        retained
+            .replace_group("idle", draw, GroupOptions::default())
+            .unwrap();
+        let changed = retained.snapshot();
+        assert!(sent.should_scan(&changed));
+        assert!(matches!(
+            next_debug_sync(&changed, &sent),
+            Some(DebugSyncMsg::Full(_))
+        ));
+        mark_debug_sent(&mut sent, &changed);
+        assert!(!sent.should_scan(&retained.snapshot()));
+
+        // Two updates coalesce into one delta. Idle scans stop after it.
+        for x in [3.0, 4.0] {
+            retained
+                .set_group_transform("idle", GroupTransform::from_position([x, 0.0, 0.0]))
+                .unwrap();
+        }
+        let coalesced = retained.snapshot();
+        assert!(sent.should_scan(&coalesced));
+        assert!(matches!(
+            next_debug_sync(&coalesced, &sent),
+            Some(DebugSyncMsg::Delta(_))
+        ));
+        mark_debug_sent(&mut sent, &coalesced);
+        assert!(!sent.should_scan(&retained.snapshot()));
+
+        retained
+            .replace_group("temporary", DrawList::new(), GroupOptions::default())
+            .unwrap();
+        retained.clear_group("temporary").unwrap();
+        let no_diff = retained.snapshot();
+        assert!(sent.should_scan(&no_diff));
+        assert!(next_debug_sync(&no_diff, &sent).is_none());
+        assert!(!sent.should_scan(&no_diff));
     }
 
     #[test]

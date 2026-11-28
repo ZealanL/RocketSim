@@ -197,22 +197,19 @@ impl NetVis {
 
     /// Return and clear pressed custom actions as declared names.
     ///
-    /// Bits without a declared action are skipped.
+    /// Bits without a declared action are skipped. Return an empty vector
+    /// without reading the declaration when no press is pending.
     pub fn take_named_custom_presses(&self) -> Vec<String> {
         let presses = self.take_custom_presses();
-        let names: Vec<String> = self
-            .custom_actions
-            .lock()
-            .map(|decl| {
-                decl.actions
-                    .iter()
-                    .map(|action| action.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        if presses == 0 {
+            return Vec::new();
+        }
+        let Ok(decl) = self.custom_actions.lock() else {
+            return Vec::new();
+        };
         (0..crate::proto::MAX_CUSTOM_ACTIONS)
             .filter(|index| presses & (1u64 << index) != 0)
-            .filter_map(|index| names.get(index).cloned())
+            .filter_map(|index| decl.actions.get(index).map(|action| action.name.clone()))
             .collect()
     }
 
@@ -356,10 +353,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
     let mut queued_names_rev: Option<u64> = None;
     let mut output = OutgoingBuffer::default();
     let mut sent = SentDebug::default();
-    let mut debug_queue: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
-    // When no debug transfer is known-sent yet but pending is empty, mark
-    // the empty Full as sent so we do not spin generating `None` forever.
-    let mut empty_full_marked = false;
+    let mut debug_queue = std::collections::VecDeque::<Vec<u8>>::new();
     let mut last_was_debug = false;
     loop {
         if shared.stop.load(Ordering::Acquire) {
@@ -458,17 +452,14 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
             queued_names_rev = Some(names_rev);
             continue;
         }
-        // Fill the debug chunk queue when empty (serialization off tick).
-        if debug_queue.is_empty() {
-            let pending = shared.retained.snapshot();
-            if !sent.full_sent
-                && !empty_full_marked
-                && pending.groups.is_empty()
-                && pending.meshes.is_empty()
-                && pending.textures.is_empty()
-            {
+        // Taking a snapshot prunes expired groups, even when physics is paused.
+        if let Some(pending) = debug_queue
+            .is_empty()
+            .then(|| shared.retained.snapshot())
+            .filter(|pending| sent.should_scan(pending))
+        {
+            if !sent.full_sent && pending.is_empty() {
                 sent.full_sent = true;
-                empty_full_marked = true;
             } else if let Some(sync) = next_debug_sync(&pending, &sent) {
                 let encoded = match crate::proto::encode_debug_sync(&sync) {
                     Ok(encoded) => encoded,
@@ -594,12 +585,13 @@ mod tests {
     use super::*;
     use crate::{
         debug::{
-            Color, DebugError, DepthMode, DrawList, GroupOptions, GroupTransform, MAX_DEBUG_BYTES,
-            MAX_GROUPS, MAX_MESH_INDICES, MAX_MESH_VERTICES, MeshResource, TextureResource, Width,
+            Color, DebugError, DepthMode, DrawList, GroupOptions, GroupTransform, Lifetime,
+            MAX_DEBUG_BYTES, MAX_GROUPS, MAX_MESH_INDICES, MAX_MESH_VERTICES, MeshResource,
+            TextureResource, Width,
         },
         proto::{
-            ControlMsg, DebugSyncMsg, MAX_DEBUG_SYNC_BYTES, decode_sim, encode_control,
-            encode_debug_sync,
+            ControlMsg, CustomActionDef, DebugSyncMsg, MAX_DEBUG_SYNC_BYTES, decode_sim,
+            encode_control, encode_debug_sync,
         },
         transport::viewer::ViewerListener,
     };
@@ -1046,5 +1038,58 @@ mod tests {
         assert_eq!(delta.upsert_groups.len(), 1);
         assert_eq!(delta.upsert_groups[0].name, "a");
         assert_eq!(delta.removed_groups, vec!["b"]);
+    }
+
+    #[test]
+    fn named_custom_presses_only_clone_pressed_actions() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let vis = NetVis::connect(&listener.local_addr().unwrap().to_string());
+        vis.set_custom_actions(vec![
+            CustomActionDef::new("reset"),
+            CustomActionDef::new("dribble"),
+            CustomActionDef::new("launch"),
+        ])
+        .unwrap();
+
+        // No press pending: the declaration must not be read or copied.
+        assert!(vis.take_named_custom_presses().is_empty());
+
+        vis.custom_presses.fetch_or(0b101, Ordering::AcqRel);
+        assert_eq!(
+            vis.take_named_custom_presses(),
+            vec!["reset".to_string(), "launch".to_string()]
+        );
+        assert!(vis.take_named_custom_presses().is_empty());
+    }
+
+    #[test]
+    fn paused_sender_expires_retained_group_by_wall_clock() {
+        let viewer = ViewerListener::try_bind("127.0.0.1:0").unwrap();
+        let vis = NetVis::connect(&viewer.local_addr().to_string());
+        let renderer = vis.debug_renderer();
+        let mut draw = DrawList::new();
+        draw.point([0.0; 3], Color::RED, Width::pixels(3.0), DepthMode::Test);
+        renderer
+            .replace_group(
+                "brief",
+                draw,
+                GroupOptions::new().lifetime(Lifetime::Seconds(1.0)),
+            )
+            .unwrap();
+
+        // Physics never steps. The sender must still publish, then prune the
+        // group when its wall-clock deadline passes.
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while viewer.snapshot().debug.get_group("brief").is_none() {
+            assert!(Instant::now() < deadline, "brief group did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        while viewer.snapshot().debug.get_group("brief").is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "expired group was not removed while paused"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }
