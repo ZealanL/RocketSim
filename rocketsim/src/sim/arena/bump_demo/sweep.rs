@@ -132,9 +132,9 @@ fn sweep_endpoints(
 /// Move a car pose to the centre of its hitbox.
 fn hitbox_transform(transform: CarToiTransform, config: &CarBodyConfig) -> CarToiTransform {
     let offset = Vec3A::new(
-        config.hitbox_pos_offset.x * UU_TO_BT,
-        config.hitbox_pos_offset.y * UU_TO_BT,
-        config.hitbox_pos_offset.z * UU_TO_BT,
+        config.hitbox_pos_offset().x * UU_TO_BT,
+        config.hitbox_pos_offset().y * UU_TO_BT,
+        config.hitbox_pos_offset().z * UU_TO_BT,
     );
 
     let mut out = transform;
@@ -149,7 +149,7 @@ fn hitbox_transform(transform: CarToiTransform, config: &CarBodyConfig) -> CarTo
 /// Convert through uu to keep the operation order.
 /// `CarBodyConfig` does not store a separate published size.
 fn hitbox_half_extents_bt(config: &CarBodyConfig) -> Vec3A {
-    let size = config.hitbox_size;
+    let size = config.hitbox_size();
     let published = Vec3A::new(size.x - 2.5, size.y - 2.5, size.z - 2.5);
 
     let half_with_margin = Vec3A::new(

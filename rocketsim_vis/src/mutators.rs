@@ -183,7 +183,7 @@ impl Mutators {
             arena.set_car_boost(car_idx, boost);
         }
         if should_rearm_flips || should_rearm_double_jumps {
-            arena.edit_car_state_full(car_idx, |state| {
+            arena.edit_car_state(car_idx, |state| {
                 if should_rearm_flips {
                     state.has_flipped = false;
                 }
@@ -231,7 +231,7 @@ mod tests {
         let (mut arena, car_idx) = arena_with_car();
         let mut state = state_with_history();
         state.boost = 12.0;
-        arena.set_car_state_full(car_idx, state);
+        arena.seed_car_state(car_idx, state);
 
         Mutators {
             unlimited_boost: true,
@@ -257,7 +257,7 @@ mod tests {
         state.has_flipped = true;
         state.has_double_jumped = true;
         state.air_time_since_jump = 0.8;
-        arena.set_car_state_full(car_idx, state);
+        arena.seed_car_state(car_idx, state);
 
         Mutators {
             unlimited_flips: true,
@@ -285,7 +285,7 @@ mod tests {
         state.has_jumped = true;
         state.air_time_since_jump = consts::car::jump::DOUBLEJUMP_MAX_DELAY;
         state.set_contact_flags(false, [false; 4]);
-        arena.set_car_state_full(car_idx, state);
+        arena.seed_car_state(car_idx, state);
         assert!(!arena.get_car_state(car_idx).has_flip_or_jump());
 
         Mutators {
@@ -306,7 +306,7 @@ mod tests {
     fn spent_flip_flags_do_not_edit_state_when_nothing_needs_rearming() {
         let (mut arena, car_idx) = arena_with_car();
         let state = state_with_history();
-        arena.set_car_state_full(car_idx, state);
+        arena.seed_car_state(car_idx, state);
 
         Mutators {
             unlimited_flips: true,

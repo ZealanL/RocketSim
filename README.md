@@ -29,14 +29,14 @@ Add this dependency to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rocketsim = "0.3.0"
+rocketsim = "0.4"
 ```
 
 The optional `serde` feature adds serialization support to simulation types:
 
 ```toml
 [dependencies]
-rocketsim = { version = "0.3.0", features = ["serde"] }
+rocketsim = { version = "0.4", features = ["serde"] }
 ```
 
 Use one dependency entry, not both.
@@ -176,7 +176,8 @@ Run these examples from the workspace root after you prepare the meshes:
 | Read state and cast rays | `cargo run -p rocketsim --example snapshot_raycast` |
 
 - [API reference](https://docs.rs/rocketsim). For this checkout, run `cargo doc -p rocketsim --no-deps --open`.
-- [Migrate from 0.2 to 0.3](MIGRATING.md).
+- [Migrate from 0.3 to 0.4](MIGRATING.md#from-03-to-04).
+- [Migrate from 0.2 to 0.3](MIGRATING.md#from-02-to-03).
 - [Tests, recording comparisons, and benchmarks](rocketsim_test/README.md).
 - [Viewer screenshot and input review tools](tools/README.md).
 - [GitHub Actions and release instructions](tools/ci/README.md).
@@ -194,7 +195,7 @@ Run these examples from the workspace root after you prepare the meshes:
 - **No window appears:** This is expected for the core library. Use the viewer
   example or add `rocketsim_vis` to your application.
 - **An older example does not compile:** Check its crate version. This README
-  uses the 0.3 API. Do not mix 0.2 code with 0.3 dependencies.
+  uses the 0.4 API. See the [migration guide](MIGRATING.md#from-03-to-04) for 0.3 code.
 
 The Rust source uses the [MIT license](LICENSE). Viewer assets have separate
 terms and source records. Read the [viewer license record](rocketsim_viewer/LICENSES.md)

@@ -55,9 +55,9 @@ fn can_receive_boost(car: &Car, max_boost: f32) -> bool {
 fn hitbox_overlaps_pad_box(pad_pos: Vec3A, box_radius: f32, car_center: Vec3A, car: &Car) -> bool {
     let rot = car.state.phys.rot_mat;
     let config = car.info.config;
-    let center = car_center + rot * config.hitbox_pos_offset;
+    let center = car_center + rot * config.hitbox_pos_offset();
     let car_axes = [rot.x_axis, rot.y_axis, rot.z_axis];
-    let car_half = config.hitbox_size * 0.5;
+    let car_half = config.hitbox_size() * 0.5;
     let pad_half = Vec3A::new(box_radius, box_radius, boost_pads::BOX_HEIGHT);
     let delta = center - pad_pos;
     let world_axes = [Vec3A::X, Vec3A::Y, Vec3A::Z];

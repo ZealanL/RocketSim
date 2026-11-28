@@ -294,11 +294,11 @@ impl Default for CarCache {
     }
 }
 
-/// Full mutable car snapshot.
+/// Public car state for inspection and replay. This is not a checkpoint.
 ///
-/// This type has flat public fields for inspection and replay.
-/// Use [`CarCore`] with [`crate::Arena::set_car_state`] for normal changes.
-/// Use [`CarTuning`] to preserve replay seeds with the full-state setter.
+/// Use [`CarCore`] with [`crate::Arena::place_car`] for normal changes.
+/// Use [`crate::Arena::seed_car_state`] to preserve supplied tuning and cache
+/// fields when you seed a replay.
 /// Times are seconds. Ticks use `TICK_TIME` (`1/120` s).
 /// `DEFAULT` spawns at rest with spawn boost.
 ///
@@ -589,8 +589,9 @@ impl CarState {
     /// Each true wheel flag gets placeholder hit fields. These values are not measured
     /// raycast geometry. Ground state is set independently of the wheel flags.
     /// Keeps the world-contact normal, previous controls, and all other state.
-    /// `Arena::set_car_state(core)` clears these observations. The full-state setter and
-    /// full-state editor preserve them.
+    /// [`crate::Arena::place_car`] clears these observations.
+    /// [`crate::Arena::seed_car_state`] and [`crate::Arena::edit_car_state`]
+    /// preserve the supplied observations.
     pub fn set_contact_flags(&mut self, is_on_ground: bool, wheel_contacts: [bool; 4]) {
         self.cache.is_on_ground = is_on_ground;
         self.cache.wheels_with_contact = wheel_contacts.map(|has_contact| {
@@ -604,8 +605,8 @@ impl CarState {
     }
 
     /// Restore input history for full-state replay.
-    /// Normal `set_car_state(core)` sets previous controls to current controls.
-    /// Use this inside an `edit_car_state_full` closure when replay needs prior inputs.
+    /// Normal `place_car(core)` sets previous controls to current controls.
+    /// Use this inside an `edit_car_state` closure when replay needs prior inputs.
     pub const fn set_prev_controls(&mut self, controls: CarControls) {
         self.cache.prev_controls = controls;
     }

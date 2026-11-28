@@ -52,7 +52,7 @@ fn bump_needs_the_native_cone_but_always_starts_the_cooldown() {
         (Vec3A::new(10.0, 75.0, 0.0), false),
     ] {
         let (mut arena, attacker, victim) = two_car_arena();
-        arena.set_car_state(
+        arena.place_car(
             attacker,
             CarCore::grounded(
                 PhysState {
@@ -64,7 +64,7 @@ fn bump_needs_the_native_cone_but_always_starts_the_cooldown() {
                 0.0,
             ),
         );
-        arena.set_car_state(
+        arena.place_car(
             victim,
             CarCore::grounded(
                 PhysState {
@@ -104,7 +104,7 @@ fn bump_needs_the_native_cone_but_always_starts_the_cooldown() {
 #[test]
 fn demolition_ignores_an_active_bump_cooldown() {
     let (mut arena, attacker, victim) = two_car_arena();
-    arena.set_car_state(
+    arena.place_car(
         attacker,
         CarCore::grounded(
             PhysState {
@@ -116,7 +116,7 @@ fn demolition_ignores_an_active_bump_cooldown() {
             0.0,
         ),
     );
-    arena.set_car_state(
+    arena.place_car(
         victim,
         CarCore::grounded(
             PhysState {
@@ -128,7 +128,7 @@ fn demolition_ignores_an_active_bump_cooldown() {
             0.0,
         ),
     );
-    arena.edit_car_state_full(attacker, |state| {
+    arena.edit_car_state(attacker, |state| {
         state.is_supersonic = true;
         state.controls = CarControls::default();
         state.bump_cooldown_timer = consts::car::bump::COOLDOWN_TIME;
@@ -153,7 +153,7 @@ fn demolition_ignores_an_active_bump_cooldown() {
 #[test]
 fn same_tick_mutual_demolition_sets_both_cars() {
     let (mut arena, first, second) = two_car_arena();
-    arena.set_car_state_full(
+    arena.seed_car_state(
         first,
         car_state(
             Vec3A::new(-55.0, 0.0, START_Z),
@@ -161,7 +161,7 @@ fn same_tick_mutual_demolition_sets_both_cars() {
             Vec3A::new(2300.0, 0.0, 0.0),
         ),
     );
-    arena.set_car_state_full(
+    arena.seed_car_state(
         second,
         car_state(
             Vec3A::new(55.0, 0.0, START_Z),
@@ -170,7 +170,7 @@ fn same_tick_mutual_demolition_sets_both_cars() {
         ),
     );
     for car in [first, second] {
-        arena.edit_car_state_full(car, |state| state.is_supersonic = true);
+        arena.edit_car_state(car, |state| state.is_supersonic = true);
     }
 
     arena.step_tick();

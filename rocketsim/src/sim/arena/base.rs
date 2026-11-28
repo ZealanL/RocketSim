@@ -128,19 +128,16 @@ pub struct Arena {
 }
 
 impl Clone for Arena {
-    /// Clones this arena with the same physics state.
+    /// Copy the arena for exact in-memory continuation.
     ///
-    /// This clones all physics state. The clone steps the same as the original.
-    /// Static collision meshes stay shared. Static meshes never change. Sharing them does not change physics.
-    /// Default boost-pad geometry stays shared. Pad timers and membership stay independent.
-    /// This clones the random generator state. Random kickoffs stay in sync if you make the same calls on both arenas.
-    /// This clones contact history and pending events. The clone reports the same last-step events.
+    /// Call this between ticks. The clone steps like the original when you
+    /// apply the same inputs and operations in the same order. It copies the
+    /// physics world, contact history, random generator, and last-step events.
+    /// Static collision meshes and default boost-pad geometry stay shared.
+    /// Mutable state, including pad timers and membership, stays independent.
     ///
-    /// # Limitations
-    ///
-    /// The clone sets `vis` to `None`. `Vis` has no clone operation. Attach your visualizer again after cloning if you need it. `vis` does not change physics.
-    ///
-    /// No other limitation exists. The clone does not diverge unless you change one arena.
+    /// The clone has no visualizer. Attach one again if needed. Save any
+    /// caller-owned observation history separately.
     fn clone(&self) -> Self {
         Self {
             bullet_world: self.bullet_world.clone(),
@@ -1065,11 +1062,11 @@ impl Arena {
         if car_mass_changed {
             for car in &mut self.cars {
                 let config = car.info.config;
-                let child = BoxShape::new(config.hitbox_size * UU_TO_BT * 0.5);
+                let child = BoxShape::new(config.hitbox_size() * UU_TO_BT * 0.5);
                 let inertia = child.calculate_local_intertia(mutators.car_mass);
                 let offset = Affine3A {
                     matrix3: Mat3A::IDENTITY,
-                    translation: config.hitbox_pos_offset * UU_TO_BT,
+                    translation: config.hitbox_pos_offset() * UU_TO_BT,
                 };
 
                 let shape = CollisionShapes::Compound(CompoundShape::new(child, offset));
@@ -1237,7 +1234,7 @@ impl Arena {
     /// Re-syncs the sticky wheel-contact gate after externally teleporting a car.
     ///
     /// Also updates the cached previous world-wheel count.
-    /// Call after [`Arena::set_car_state_full`] when you restore snapshots mid-drive,
+    /// Call after [`Arena::seed_car_state`] when you restore snapshots mid-drive,
     /// otherwise the next tick may apply a one-tick sticking artifact.
     /// Normal `set_car_controls` + `step_tick` loops don't need this.
     pub fn refresh_car_sticky_gate(&mut self, car_idx: usize) {
@@ -1258,7 +1255,7 @@ impl Arena {
     /// ```no_run
     /// # use rocketsim::{Arena, CarControls, CarCore, PhysState};
     /// # fn place_car(arena: &mut Arena, car_idx: usize, phys: PhysState) {
-    /// arena.set_car_state(car_idx, CarCore::grounded(phys, 50.0));
+    /// arena.place_car(car_idx, CarCore::grounded(phys, 50.0));
     /// arena.refresh_car_contacts(car_idx);
     /// arena.set_car_controls(
     ///     car_idx,
@@ -1288,7 +1285,7 @@ impl Arena {
     /// ```no_run
     /// # use rocketsim::{Arena, PhysState};
     /// # fn correct_car(arena: &mut Arena, car_idx: usize, phys: PhysState) {
-    /// arena.edit_car_state_full(car_idx, |state| state.phys = phys);
+    /// arena.edit_car_state(car_idx, |state| state.phys = phys);
     /// arena.refresh_car_contact_state(car_idx);
     /// # }
     /// ```
@@ -1304,30 +1301,50 @@ impl Arena {
         (&car.info, &car.state)
     }
 
-    /// Set primary car state. Derive tuning from velocity and clear contacts.
+    /// Place or reset a car from its primary state.
     ///
-    /// Clamps boost to `0..100` and sets jump/flip flags required by active phases.
-    /// Sets previous controls to the supplied controls. Contacts are unknown until
-    /// the next tick or [`Arena::refresh_car_contacts`]. Resets wheel contacts,
-    /// the previous world-wheel count, cached impulses, the sticky gate, and demo
-    /// attribution.
-    /// For far teleports, also call [`Arena::clear_persistent_manifolds`].
-    /// Use [`Arena::set_car_state_full`] to preserve tuning for replay or cloning.
-    pub fn set_car_state(&mut self, car_idx: usize, core: CarCore) {
-        self.set_car_state_full(car_idx, CarState::from(core));
+    /// Derives tuning from velocity, clamps boost to `0..=100`, and sets the
+    /// jump and flip flags required by the supplied phase. Sets previous
+    /// controls to the supplied controls.
+    ///
+    /// Clears transient wheel contacts, the previous world-wheel count,
+    /// cached impulses, the sticky gate, and demo attribution. For a far
+    /// teleport, also call [`Arena::clear_persistent_manifolds`]. Use
+    /// [`Arena::refresh_car_contacts`] if you need contact state before the
+    /// next tick. Use [`Arena::seed_car_state`] to keep supplied replay tuning.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `car_idx` is out of bounds.
+    pub fn place_car(&mut self, car_idx: usize, core: CarCore) {
+        self.seed_car_state(car_idx, CarState::from(core));
         self.reset_car_transient_contacts(car_idx);
     }
 
-    /// Restore an exact car snapshot. Use only for replay or cloning.
+    /// Deprecated name for [`Arena::place_car`].
+    #[deprecated(since = "0.4.0", note = "use Arena::place_car instead")]
+    pub fn set_car_state(&mut self, car_idx: usize, core: CarCore) {
+        self.place_car(car_idx, core);
+    }
+
+    /// Seed the public car state from a replay or snapshot.
     ///
-    /// Copies core, tuning, and cache without validation or normalization.
-    /// The cache includes the previous world-wheel count and demo attribution,
-    /// so a full snapshot restores both gates exactly.
-    /// Clears cached body impulses. Hidden Bullet wheel contacts and the sticky gate
-    /// carry over. For replay corrections, call [`Arena::refresh_car_sticky_gate`].
-    /// For planning reuse, call [`Arena::reset_car_transient_contacts`] instead.
-    /// Also call [`Arena::clear_persistent_manifolds`] for far teleports.
-    pub fn set_car_state_full(&mut self, car_idx: usize, state: CarState) {
+    /// Copies the supplied core, tuning, and cache without validation or
+    /// normalization. Synchronizes the body pose and velocities, resets its
+    /// interpolation pose, and clears cached impulses and accumulated
+    /// velocities. Leaves internal wheel contacts, the sticky gate, and
+    /// retained collision manifolds in the arena.
+    ///
+    /// For replay corrections, use [`Arena::refresh_car_sticky_gate`] when
+    /// the prior wheel-contact gate is unknown. For a far teleport, also
+    /// call [`Arena::clear_persistent_manifolds`]. Use [`Arena::place_car`] to
+    /// reset contacts for normal placement, or [`Arena::clone`] for
+    /// exact continuation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `car_idx` is out of bounds.
+    pub fn seed_car_state(&mut self, car_idx: usize, state: CarState) {
         let car = &mut self.cars[car_idx];
 
         car.set_state(
@@ -1336,25 +1353,27 @@ impl Arena {
         );
     }
 
-    /// Edit full car state in place. Use only for replay or cloning.
+    /// Edit the public car state in place and synchronize the body.
     ///
-    /// Keeps unedited fields unchanged. Does not validate or normalize values.
-    /// Cache fields, including the previous world-wheel count and demo
-    /// attribution, stay unchanged.
-    /// Body and contact handling match [`Arena::set_car_state_full`].
-    /// If the callback panics, completed edits remain. The body is synchronized
-    /// during unwinding.
+    /// Keeps unedited state fields unchanged. Does not validate or normalize
+    /// values. Clears cached impulses and synchronizes the body as in
+    /// [`Arena::seed_car_state`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `car_idx` is out of bounds. If `edit` panics and unwinds,
+    /// completed edits remain and the body synchronizes during unwinding.
     ///
     /// ```no_run
     /// # use rocketsim::Arena;
     /// # fn restore_handbrake(arena: &mut Arena, car_idx: usize) {
-    /// arena.edit_car_state_full(car_idx, |state| {
+    /// arena.edit_car_state(car_idx, |state| {
     ///     state.handbrake_val = 0.5;
     ///     state.jump_hold_broken = true;
     /// });
     /// # }
     /// ```
-    pub fn edit_car_state_full(&mut self, car_idx: usize, edit: impl FnOnce(&mut CarState)) {
+    pub fn edit_car_state(&mut self, car_idx: usize, edit: impl FnOnce(&mut CarState)) {
         let car = &mut self.cars[car_idx];
         let rb = &mut self.bullet_world.bodies_mut()[car.rigid_body_idx];
         let guard = StateEditGuard {
@@ -1397,7 +1416,8 @@ impl Arena {
     /// values above `3.0` never flip. Takes effect on the next [`Arena::step_tick`].
     /// Panics if `car_idx` is OOB.
     pub fn set_car_dodge_deadzone(&mut self, car_idx: usize, dodge_deadzone: f32) {
-        self.cars[car_idx].info.config.dodge_deadzone = dodge_deadzone;
+        let config = &mut self.cars[car_idx].info.config;
+        *config = config.with_dodge_deadzone(dodge_deadzone);
     }
 
     /// Respawns a car at a random team respawn pad with spawn boost.
@@ -1562,11 +1582,11 @@ impl Arena {
             .map_or(0, |ts| ts.states[0].len() * ts.states.len())
     }
 
-    /// Full snapshot (cars, ball, pads, tiles) for replays/debugging.
+    /// Copy the public arena state for replay or inspection.
     ///
-    /// Cheap clones of state only (no physics-world copy). Pair with
-    /// `set_*` methods to restore. [`crate::ArenaState::new_empty`] builds
-    /// an empty placeholder when you only need the type.
+    /// The snapshot includes cars, the ball, boost pads, and tiles. It does
+    /// not copy the physics world. Use [`Arena::clone`] to continue a
+    /// simulation exactly from a captured tick.
     #[must_use]
     pub fn get_arena_state(&self) -> ArenaState {
         let cars = self
@@ -1746,10 +1766,10 @@ impl Arena {
         };
 
         let (query_shape, query_aabb) = if let Some(config) = car_config {
-            let box_shape = BoxShape::new(config.hitbox_size * UU_TO_BT * 0.5);
+            let box_shape = BoxShape::new(config.hitbox_size() * UU_TO_BT * 0.5);
             let hitbox_offset = Affine3A {
                 matrix3: Mat3A::IDENTITY,
-                translation: config.hitbox_pos_offset * UU_TO_BT,
+                translation: config.hitbox_pos_offset() * UU_TO_BT,
             };
             let compound_shape = CompoundShape::new(box_shape, hitbox_offset);
             let aabb = compound_shape.get_aabb(&world_trans);

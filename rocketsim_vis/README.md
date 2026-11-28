@@ -34,11 +34,11 @@ Add matching simulation and connection crates to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rocketsim = "0.3.0"
-rocketsim_vis = "0.3.0"
+rocketsim = "0.4"
+rocketsim_vis = "0.4"
 ```
 
-This guide uses the 0.3 API. Keep the crates on matching versions.
+This guide uses the 0.4 API. Use matching versions of both crates.
 
 Before you run your application:
 

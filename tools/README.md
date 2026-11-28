@@ -24,7 +24,7 @@ to create a uinput device. Configure uinput access before you use
 `--controller`. Do not change permissions on host input devices or take
 exclusive control of those devices.
 
-Build the probe and viewer from the same checkout. Version 0.3 uses protocol
+Build the probe and viewer from the same checkout. Version 0.4 uses protocol
 version 1. The viewer listens on loopback by default. Its protocol has no
 authentication. Keep test connections on a trusted machine.
 

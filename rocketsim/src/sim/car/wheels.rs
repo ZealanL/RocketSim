@@ -22,8 +22,8 @@ impl Car {
         let inv_mass = 1.0 / mass;
         let strengths = Self::suspension_strengths(
             inv_mass,
-            config.front_wheels.connection_point_offset.x * UU_TO_BT,
-            config.back_wheels.connection_point_offset.x * UU_TO_BT,
+            config.front_wheels().connection_point_offset.x * UU_TO_BT,
+            config.back_wheels().connection_point_offset.x * UU_TO_BT,
         );
         for (wheel, strength) in self.bullet_vehicle.wheels.iter_mut().zip(strengths) {
             wheel.suspension_force_scale = strength;
@@ -130,12 +130,12 @@ impl Car {
 
         let mut steer_angle = self
             .config
-            .steer_angle_curve
+            .steer_angle_curve()
             .get_output(abs_forward_speed_uu);
         if self.state.handbrake_val != 0.0 {
             let powerslide_steer = self
                 .config
-                .powerslide_steer_angle_curve
+                .powerslide_steer_angle_curve()
                 .get_output(abs_forward_speed_uu);
             steer_angle += (powerslide_steer - steer_angle) * self.state.handbrake_val;
         }
@@ -162,8 +162,8 @@ impl Car {
             // use 1.5 * (1 - |up.z|), four-wheel cars use 1.5 - |up.z|.
             let full_stick = proc_throttle != 0.0
                 || abs_forward_speed_uu > car_consts::drive::STOPPING_FORWARD_VEL;
-            let sticky_base = if self.config.three_wheels { 0.0 } else { 0.5 };
-            let sticky_full = if self.config.three_wheels {
+            let sticky_base = if self.config.three_wheels() { 0.0 } else { 0.5 };
+            let sticky_full = if self.config.three_wheels() {
                 1.5
             } else {
                 sticky_base + 1.0

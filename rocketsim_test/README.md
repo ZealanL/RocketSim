@@ -42,9 +42,8 @@ cargo test --locked --workspace --all-targets -- --test-threads=1
 cargo test --locked --workspace --doc
 ```
 
-These commands use the core crate's default math backend. The current default
-enables `native-math`. Select it explicitly to test the engine-style scalar
-math and retained regressions:
+These commands use platform math, the core crate's default. Enable
+`native-math` to test the engine-style scalar math:
 
 ```sh
 cargo test --locked -p rocketsim --lib --features native-math
@@ -57,8 +56,10 @@ and car/car demolition impact-pose queries. Without it, both queries use SAT.
 Test the two flags together when you use both.
 
 Use `cargo test --locked -p rocketsim --lib --no-default-features` to test the
-core platform-math build. Disabling the test package's default features does
-not disable default features on its core dependency.
+core without the RLBot observation adapter. To omit the adapter from this
+package too, test `rocketsim_test` on its own with `--no-default-features`.
+Do not select other workspace packages that enable `rocketsim/rlbot` in the
+same Cargo invocation.
 
 These commands use the Rust simulator. To include the optional C++ RocketSim
 comparison implementation, enable `v2`:
@@ -82,7 +83,7 @@ cargo run --release -p rocketsim_test --example rlpr_metric -- --per-recording
 
 Add `--features native-math` before `--` to select the engine-style math
 backend. Run both segmented and reset modes with the same math and collision
-features. The current defaults are native math with SAT.
+features. The current defaults are platform math with SAT.
 
 The metric creates a fresh arena for each recording. It restores supported
 recorded state at the start of each segment. It then applies recorded inputs

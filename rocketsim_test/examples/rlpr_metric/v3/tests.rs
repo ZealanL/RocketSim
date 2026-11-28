@@ -39,12 +39,12 @@ fn daizen_header_maps_to_plank() {
     let index = body_preset_index(&daizen_info()).expect("Daizen header is a known preset");
     assert_eq!(BODY_PRESET_NAMES[index], "Plank");
     assert_eq!(
-        BODY_PRESETS[index].hitbox_size,
-        CarBodyConfig::PLANK.hitbox_size
+        BODY_PRESETS[index].hitbox_size(),
+        CarBodyConfig::PLANK.hitbox_size()
     );
     assert_eq!(
-        BODY_PRESETS[index].hitbox_pos_offset,
-        CarBodyConfig::PLANK.hitbox_pos_offset
+        BODY_PRESETS[index].hitbox_pos_offset(),
+        CarBodyConfig::PLANK.hitbox_pos_offset()
     );
 }
 
@@ -53,12 +53,12 @@ fn octane_header_stays_octane() {
     let index = body_preset_index(&octane_info()).expect("Wisp header is a known preset");
     assert_eq!(BODY_PRESET_NAMES[index], "Octane");
     assert_eq!(
-        BODY_PRESETS[index].hitbox_size,
-        CarBodyConfig::OCTANE.hitbox_size
+        BODY_PRESETS[index].hitbox_size(),
+        CarBodyConfig::OCTANE.hitbox_size()
     );
     assert_eq!(
-        BODY_PRESETS[index].hitbox_pos_offset,
-        CarBodyConfig::OCTANE.hitbox_pos_offset
+        BODY_PRESETS[index].hitbox_pos_offset(),
+        CarBodyConfig::OCTANE.hitbox_pos_offset()
     );
 }
 
@@ -92,7 +92,7 @@ fn same_count_body_switch_rebuilds_arena() {
     planted.phys.pos = sentinel;
     backend
         .arena
-        .set_car_state_full(backend.car_ids[0].unwrap(), planted);
+        .seed_car_state(backend.car_ids[0].unwrap(), planted);
     backend.ensure_all_cars(4);
     assert_eq!(
         backend
@@ -169,12 +169,12 @@ fn mixed_roster_builds_per_car_bodies() {
     backend.ensure_all_cars(2);
     assert_eq!(backend.arena_body.as_ref().unwrap().len(), 2);
     assert_eq!(
-        backend.arena_body.as_ref().unwrap()[0].hitbox_size,
-        CarBodyConfig::PLANK.hitbox_size
+        backend.arena_body.as_ref().unwrap()[0].hitbox_size(),
+        CarBodyConfig::PLANK.hitbox_size()
     );
     assert_eq!(
-        backend.arena_body.as_ref().unwrap()[1].hitbox_size,
-        CarBodyConfig::OCTANE.hitbox_size
+        backend.arena_body.as_ref().unwrap()[1].hitbox_size(),
+        CarBodyConfig::OCTANE.hitbox_size()
     );
 }
 
@@ -187,8 +187,11 @@ fn explicit_octane_hybrid_roster_builds_each_body_geometry() {
 
     let configs = backend.arena_body.as_ref().unwrap();
     for (slot, expected) in [(0, CarBodyConfig::OCTANE), (1, CarBodyConfig::HYBRID)] {
-        assert_eq!(configs[slot].hitbox_size, expected.hitbox_size);
-        assert_eq!(configs[slot].hitbox_pos_offset, expected.hitbox_pos_offset);
+        assert_eq!(configs[slot].hitbox_size(), expected.hitbox_size());
+        assert_eq!(
+            configs[slot].hitbox_pos_offset(),
+            expected.hitbox_pos_offset()
+        );
     }
 }
 
@@ -199,9 +202,15 @@ fn short_roster_pads_with_octane() {
     backend.set_bodies(&[2]);
     backend.ensure_all_cars(3);
     let configs = backend.arena_body.as_ref().unwrap();
-    assert_eq!(configs[0].hitbox_size, CarBodyConfig::PLANK.hitbox_size);
-    assert_eq!(configs[1].hitbox_size, CarBodyConfig::OCTANE.hitbox_size);
-    assert_eq!(configs[2].hitbox_size, CarBodyConfig::OCTANE.hitbox_size);
+    assert_eq!(configs[0].hitbox_size(), CarBodyConfig::PLANK.hitbox_size());
+    assert_eq!(
+        configs[1].hitbox_size(),
+        CarBodyConfig::OCTANE.hitbox_size()
+    );
+    assert_eq!(
+        configs[2].hitbox_size(),
+        CarBodyConfig::OCTANE.hitbox_size()
+    );
 }
 
 #[test]
@@ -407,7 +416,7 @@ fn reset_motion_updates_only_pos_vel_ang_vel() {
         live.controls.throttle = 1.0;
         live.jump_ticks = 7;
         live.flip_time = 2.5;
-        backend.arena.set_car_state_full(car_id, live);
+        backend.arena.seed_car_state(car_id, live);
     }
     let mut ball = *backend.arena.get_ball_state();
     ball.phys.rot_mat = yaw90;
@@ -501,7 +510,7 @@ fn reset_motion_matches_full_state_setter_reference() {
         let mut controls = CarControls::DEFAULT;
         controls.jump = slot == 0;
         controls.throttle = if slot == 0 { 0.75 } else { -0.25 };
-        optimized.arena.edit_car_state_full(*car_id, |state| {
+        optimized.arena.edit_car_state(*car_id, |state| {
             state.set_prev_controls(controls);
         });
     }
@@ -526,7 +535,7 @@ fn reset_motion_matches_full_state_setter_reference() {
         (4100.0, 5100.0, 650.0),
     );
 
-    // This is the prior manual set_car_state_full implementation. It
+    // This is the prior manual seed_car_state implementation. It
     // deliberately copies the live state and changes only three vectors.
     for (slot, car) in target.car_records.iter().enumerate() {
         let car_id = reference.car_ids[slot].unwrap();
@@ -535,7 +544,7 @@ fn reset_motion_matches_full_state_setter_reference() {
         live.phys.pos = recorded.phys.pos;
         live.phys.vel = recorded.phys.vel;
         live.phys.ang_vel = recorded.phys.ang_vel;
-        reference.arena.set_car_state_full(car_id, live);
+        reference.arena.seed_car_state(car_id, live);
     }
     let recorded_ball: PhysState = target.ball_record.into();
     let mut ball = *reference.arena.get_ball_state();
@@ -615,7 +624,7 @@ fn optional_restores_apply_fields_that_set_state_leaves_alone() {
     let mut backend = V3Backend::new();
     backend.ensure_all_cars(1);
     let car_id = backend.car_ids[0].unwrap();
-    backend.arena.edit_car_state_full(car_id, |state| {
+    backend.arena.edit_car_state(car_id, |state| {
         state.handbrake_val = 0.9;
         state.jump_hold_broken = true;
         state.is_boosting = false;
@@ -1033,7 +1042,7 @@ fn nonalternating_teams_follow_frozen_slots_and_rebuild() {
     planted.phys.pos = Vec3A::new(1234.0, 567.0, 89.0);
     backend
         .arena
-        .set_car_state_full(backend.car_ids[0].unwrap(), planted);
+        .seed_car_state(backend.car_ids[0].unwrap(), planted);
 
     backend.set_teams(&[Team::Orange, Team::Blue, Team::Blue, Team::Orange]);
     backend.ensure_all_cars(4);

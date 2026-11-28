@@ -64,7 +64,7 @@ fn run_air_case(start: CarState, controls: CarControls, steps: usize) -> CarStat
     ensure_init();
     let mut arena = Arena::new(GameMode::Soccar);
     let idx = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
-    arena.set_car_state_full(idx, start);
+    arena.seed_car_state(idx, start);
     arena.reset_car_transient_contacts(idx);
     arena.clear_persistent_manifolds();
     for _ in 0..steps {
@@ -78,7 +78,7 @@ fn run_ground_case(start: CarState, controls: CarControls, steps: usize) -> CarS
     ensure_init();
     let mut arena = Arena::new(GameMode::Soccar);
     let idx = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
-    arena.set_car_state_full(idx, start);
+    arena.seed_car_state(idx, start);
     arena.reset_car_transient_contacts(idx);
     arena.clear_persistent_manifolds();
     // Warm up wheels on flat ground with neutral inputs.
@@ -142,7 +142,7 @@ fn controls_stay_raw_after_tick() {
     let mut arena = Arena::new(GameMode::Soccar);
     let idx = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
     let start = ground_start(Vec3A::new(0.0, 0.0, 17.0), Vec3A::ZERO);
-    arena.set_car_state_full(idx, start);
+    arena.seed_car_state(idx, start);
     arena.reset_car_transient_contacts(idx);
     arena.clear_persistent_manifolds();
 

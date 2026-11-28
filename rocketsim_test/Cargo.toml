@@ -13,7 +13,7 @@ required-features = ["v2"]
 byteorder = "1.5.0"
 fastrand = "2.3.0"
 glam.workspace = true
-rocketsim = { path = "../rocketsim", features = ["serde"] }
+rocketsim = { path = "../rocketsim", default-features = false, features = ["serde"] }
 # Only the `stress_v2` example uses this C++ backend, and only with `v2`.
 # Cargo rejects optional dev-dependencies, so keep this here as optional.
 # The `unused_dependencies` cargo lint does not analyze examples and warns.
@@ -28,7 +28,9 @@ serde_json = "1.0.154"
 sha2 = "0.11.1"
 
 [features]
+default = ["rlbot"]
 box-triangle-gjk = ["rocketsim/box-triangle-gjk"]
 native-math = ["rocketsim/native-math"]
 parallel = ["rocketsim/parallel"]
+rlbot = ["rocketsim/rlbot"]
 v2 = ["dep:rocketsim_rs"]

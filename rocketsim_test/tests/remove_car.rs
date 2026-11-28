@@ -22,7 +22,7 @@ fn place(arena: &mut Arena, idx: usize, pos: Vec3A, boost: f32) {
     state.phys.pos = pos;
     state.phys.rot_mat = Mat3A::IDENTITY;
     state.boost = boost;
-    arena.set_car_state_full(idx, state);
+    arena.seed_car_state(idx, state);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn soccar_pad_membership_and_winner_follow_remapped_indices() {
     arena.set_boost_pad_state(pad_idx, pad_state);
     let mut waiting_state = *arena.get_car_state(1);
     waiting_state.boost = 0.0;
-    arena.set_car_state_full(1, waiting_state);
+    arena.seed_car_state(1, waiting_state);
     let events = arena.step_tick();
     assert!(events.iter().any(|event| matches!(event,
         rocketsim::ArenaEvent::CarPickupBoost(pickup) if pickup.car_idx == 1
@@ -190,7 +190,7 @@ fn invalid_removal_is_atomic_and_removal_clears_step_events() {
     let mut car_state = *arena.get_car_state(car);
     car_state.phys.pos = Vec3A::new(0.0, 0.0, 100.0);
     car_state.phys.vel = Vec3A::new(0.0, 0.0, -100.0);
-    arena.set_car_state_full(car, car_state);
+    arena.seed_car_state(car, car_state);
     let mut ball = *arena.get_ball_state();
     ball.phys.pos = Vec3A::new(0.0, 0.0, 150.0);
     arena.set_ball_state(ball);
@@ -218,7 +218,7 @@ fn removing_final_car_keeps_ball_path_and_clone_determinism() {
     let car = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
     let mut car_state = *arena.get_car_state(car);
     car_state.phys.pos = Vec3A::new(0.0, 0.0, 100.0);
-    arena.set_car_state_full(car, car_state);
+    arena.seed_car_state(car, car_state);
     let mut ball = *arena.get_ball_state();
     ball.phys.pos = Vec3A::new(0.0, 0.0, 100.0);
     arena.set_ball_state(ball);
@@ -272,7 +272,7 @@ fn cooldown_victims_remap_and_removed_victim_clears_global_gate() {
         let mut attacker = *arena.get_car_state(2);
         attacker.bump_cooldown_victim = victim;
         attacker.bump_cooldown_timer = 1.25;
-        arena.set_car_state_full(2, attacker);
+        arena.seed_car_state(2, attacker);
         arena.remove_car(0);
         let survivor = arena.get_car_state(1);
         assert_eq!(survivor.bump_cooldown_victim, expected_victim);
@@ -285,8 +285,8 @@ fn cooldown_victims_remap_and_removed_victim_clears_global_gate() {
         right.phys.pos = Vec3A::new(40.0, 0.0, 100.0);
         left.phys.vel = Vec3A::new(500.0, 0.0, 0.0);
         right.phys.vel = Vec3A::new(-500.0, 0.0, 0.0);
-        arena.set_car_state_full(0, left);
-        arena.set_car_state_full(1, right);
+        arena.seed_car_state(0, left);
+        arena.seed_car_state(1, right);
         arena.step_tick();
         assert_eq!(arena.tick_count(), 1);
         assert!(arena.get_car_state(0).phys.pos.is_finite());
@@ -346,7 +346,7 @@ fn disabled_pad_removal_keeps_ordered_membership_for_reenabled_award() {
     arena.edit_boost_pad_state(0, |state| state.cooldown = 0.0);
     let mut waiting = *arena.get_car_state(1);
     waiting.boost = 0.0;
-    arena.set_car_state_full(1, waiting);
+    arena.seed_car_state(1, waiting);
     let events = arena.step_tick();
     assert!(events.iter().any(|event| matches!(event,
         rocketsim::ArenaEvent::CarPickupBoost(pickup) if pickup.car_idx == 1
@@ -450,7 +450,7 @@ fn bulk_removal_matches_reverse_removal_across_modes() {
             let mut car = *bulk.get_car_state(0);
             car.phys.pos = Vec3A::new(-2000.0, 2000.0, 500.0);
             car.phys.vel = Vec3A::ZERO;
-            bulk.set_car_state_full(0, car);
+            bulk.seed_car_state(0, car);
             let world_events = bulk.step_tick();
             assert!(
                 world_events
@@ -509,7 +509,7 @@ fn bulk_removal_matches_reverse_removal_across_modes() {
                 let mut state = *arena.get_car_state(idx);
                 state.phys.pos = Vec3A::new(x, 0.0, 100.0);
                 state.phys.vel = Vec3A::new(if i == 0 { 500.0 } else { -500.0 }, 0.0, 0.0);
-                arena.set_car_state_full(idx, state);
+                arena.seed_car_state(idx, state);
             }
         }
         for tick_offset in 0..10 {

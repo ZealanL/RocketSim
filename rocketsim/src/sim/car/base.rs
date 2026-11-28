@@ -71,13 +71,13 @@ impl Car {
         mutator_config: &MutatorConfig,
         config: CarBodyConfig,
     ) -> Self {
-        let child_hitbox_shape = BoxShape::new(config.hitbox_size * UU_TO_BT * 0.5);
+        let child_hitbox_shape = BoxShape::new(config.hitbox_size() * UU_TO_BT * 0.5);
         let local_inertia = child_hitbox_shape.calculate_local_intertia(mutator_config.car_mass);
         let min_hit_dist_sq = config.wheel_ray_min_hit_dist_sq();
 
         let hitbox_offset = Affine3A {
             matrix3: Mat3A::IDENTITY,
-            translation: config.hitbox_pos_offset * UU_TO_BT,
+            translation: config.hitbox_pos_offset() * UU_TO_BT,
         };
         let compound_shape = CompoundShape::new(child_hitbox_shape, hitbox_offset);
 
@@ -100,8 +100,8 @@ impl Car {
 
         let strengths = Self::suspension_strengths(
             bullet_world.bodies()[rigid_body_idx].inv_mass,
-            config.front_wheels.connection_point_offset.x * UU_TO_BT,
-            config.back_wheels.connection_point_offset.x * UU_TO_BT,
+            config.front_wheels().connection_point_offset.x * UU_TO_BT,
+            config.back_wheels().connection_point_offset.x * UU_TO_BT,
         );
 
         let mut wheels = [WheelInfo::DEFAULT; NUM_WHEELS];
@@ -110,9 +110,9 @@ impl Car {
             let left = i % 2 == 0;
 
             let wheel_config = if front {
-                &config.front_wheels
+                config.front_wheels()
             } else {
-                &config.back_wheels
+                config.back_wheels()
             };
 
             let mut wheel_ray_start_offset = wheel_config.connection_point_offset;
@@ -159,7 +159,10 @@ impl Car {
 
     /// - `boost_amount` by default is `rocketsim::consts::BOOST_RESPAWN_AMOUNT`
     ///
-    /// Respawn the car, called after we have been demolished and waited for the respawn timer
+    /// Respawn the car, called after we have been demolished and waited for the respawn timer.
+    ///
+    /// A demolished car uses its `respawn_height_uu` override when one is set.
+    /// The first placement of a new car keeps the mode spawn height.
     pub(crate) fn respawn(
         &mut self,
         rb: &mut RigidBody,
@@ -171,12 +174,19 @@ impl Car {
         let spawn_pos_idx = rng.usize(0..respawn_locations.len());
         let spawn_pos = respawn_locations[spawn_pos_idx];
 
+        // The demo respawn height override applies only to a demolished car.
+        // The first placement of a new car keeps the mode spawn height.
+        let respawn_z = if self.state.is_demoed {
+            self.info
+                .config
+                .respawn_height_uu()
+                .unwrap_or(car_consts::spawn::RESPAWN_Z)
+        } else {
+            car_consts::spawn::RESPAWN_Z
+        };
+
         let phys = PhysState {
-            pos: Vec3A::new(
-                spawn_pos.x,
-                spawn_pos.y * -self.team.get_y_dir(),
-                car_consts::spawn::RESPAWN_Z,
-            ),
+            pos: Vec3A::new(spawn_pos.x, spawn_pos.y * -self.team.get_y_dir(), respawn_z),
             rot_mat: Mat3A::from_euler(
                 EulerRot::ZYX,
                 spawn_pos.yaw_ang + if self.team == Team::Blue { 0.0 } else { PI },
@@ -304,7 +314,7 @@ impl Car {
 
         // The three-wheel body uses a position-seeded angular acceleration
         // while it is airborne and boosting with no world contact.
-        if self.config.three_wheels
+        if self.config.three_wheels()
             && allow_air
             && self.state.is_boosting
             && self.state.cache.world_contact_normal.is_none()
@@ -449,7 +459,7 @@ impl Car {
         // Apply forces (only if still jumping)
         if self.state.is_jumping {
             if self.state.jump_ticks == 1 {
-                if self.config.three_wheels {
+                if self.config.three_wheels() {
                     super::three_wheel::apply_jump_torque(rb);
                 }
 
@@ -503,7 +513,7 @@ impl Car {
             const PYR_SCALE: Vec3A = Vec3A::new(-1.0, 1.0, 1.0);
             let dodge_input = quantize_axis_inputs(self.state.controls.pyr() * PYR_SCALE);
             let input_magnitude = dodge_input.x.abs() + dodge_input.y.abs() + dodge_input.z.abs();
-            let is_flip_input = input_magnitude >= self.config.dodge_deadzone;
+            let is_flip_input = input_magnitude >= self.config.dodge_deadzone();
 
             let can_use = !self.state.is_auto_flipping
                 && !self.state.has_double_jumped
@@ -589,7 +599,7 @@ impl Car {
                         rb.limit_vels(car_consts::MAX_SPEED * UU_TO_BT, car_consts::MAX_ANG_SPEED);
                     }
                 } else {
-                    if self.config.three_wheels {
+                    if self.config.three_wheels() {
                         super::three_wheel::apply_jump_torque(rb);
                     }
 
@@ -903,7 +913,7 @@ impl Car {
             TICK_TIME,
             self.state.handbrake_val,
             quant_throttle,
-            self.info.config.three_wheels,
+            self.info.config.three_wheels(),
         );
 
         self.update_contact_state(collision_world);

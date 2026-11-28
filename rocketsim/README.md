@@ -6,11 +6,15 @@ prediction. Your application controls the simulation and reads its state.
 The library does not open a window.
 
 
-Enable the optional `serde` feature if you need to serialize simulation types.
-The core library does not need a C++ compiler or graphics libraries.
+Enable `serde` to serialize simulation types. The default `rlbot` feature
+exposes a caller-owned observation adapter in `rocketsim::rlbot::v5`. It adds
+no dependencies and does not do work during a physics step. To omit the
+adapter, use `default-features = false`. Cargo combines features across all
+dependencies. The core library does not need a C++ compiler or graphics
+libraries.
 
 For an existing application, see the
-[0.2-to-0.3 migration guide](https://github.com/ZealanL/RocketSim/blob/v0.3.0/MIGRATING.md).
+[0.3-to-0.4 migration guide](https://github.com/ZealanL/RocketSim/blob/v3-rust/MIGRATING.md#from-03-to-04).
 
 ## Prepare the collision meshes
 
@@ -149,7 +153,7 @@ Enable the optional `parallel` feature to use `Arena::step_batch` and
 
 ```toml
 [dependencies]
-rocketsim = { version = "0.3", features = ["parallel"] }
+rocketsim = { version = "0.4", features = ["parallel"] }
 ```
 
 An empty batch or a batch with one arena runs on the calling thread. It does

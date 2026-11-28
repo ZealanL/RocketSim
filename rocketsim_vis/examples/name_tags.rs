@@ -40,7 +40,7 @@ fn main() -> std::io::Result<()> {
     for (car, y) in [(blue, -1500.0), (orange, 1500.0)] {
         let mut phys = CarState::DEFAULT.phys;
         phys.pos = glam::Vec3A::new(0.0, y, phys.pos.z);
-        arena.set_car_state(car, CarCore::grounded(phys, 50.0));
+        arena.place_car(car, CarCore::grounded(phys, 50.0));
         arena.refresh_car_contacts(car);
     }
 

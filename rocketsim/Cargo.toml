@@ -23,6 +23,11 @@ rustc-hash.workspace = true
 serde = { version = "1", features = ["derive"], optional = true }
 
 [features]
+default = ["rlbot"]
+# Bot-facing observations in `rocketsim::rlbot::v5`. This feature adds no
+# dependencies and does not change the physics path. Use
+# `default-features = false` to omit the module.
+rlbot = []
 # Use GJK for arena triangle contacts and car/car impact-pose queries.
 box-triangle-gjk = []
 # Use engine-style scalar math and UE3 rotator conversions.

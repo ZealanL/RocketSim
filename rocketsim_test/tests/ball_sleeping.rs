@@ -374,7 +374,7 @@ fn no_ball_rot_keeps_identity_without_removing_angular_velocity() {
         let mut car = *arena.get_car_state(car_idx);
         car.phys.pos = Vec3A::new(1000.0, 1000.0, 1000.0);
         car.phys.ang_vel = Vec3A::new(1.0, 2.0, 3.0);
-        arena.set_car_state_full(car_idx, car);
+        arena.seed_car_state(car_idx, car);
 
         let mut ball = BallState::DEFAULT;
         ball.phys.pos = Vec3A::new(0.0, 0.0, 1000.0);
@@ -416,7 +416,7 @@ fn car_contact_wakes_sleeping_ball_without_meshes() {
     let mut car = *arena.get_car_state(car_idx);
     car.phys.pos = Vec3A::new(0.0, -170.0, 1000.0);
     car.phys.vel = Vec3A::new(0.0, 2300.0, 0.0);
-    arena.set_car_state_full(car_idx, car);
+    arena.seed_car_state(car_idx, car);
 
     for _ in 0..4 {
         arena.step_tick();

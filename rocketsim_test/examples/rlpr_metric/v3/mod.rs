@@ -149,9 +149,7 @@ impl V3Backend {
 
     /// Body config for one car slot, with this backend's dodge deadzone.
     fn car_config(&self, slot: usize) -> CarBodyConfig {
-        let mut config = BODY_PRESETS[self.preset_for_slot(slot)];
-        config.dodge_deadzone = self.dodge_deadzone;
-        config
+        BODY_PRESETS[self.preset_for_slot(slot)].with_dodge_deadzone(self.dodge_deadzone)
     }
 
     /// Preset index for one car slot. Missing slots fall back to Octane so a
@@ -277,7 +275,7 @@ impl V3Backend {
         let Some(car_id) = self.car_id_opt(car_idx) else {
             return;
         };
-        self.arena.edit_car_state_full(car_id, |state| {
+        self.arena.edit_car_state(car_id, |state| {
             state.handbrake_val = value.clamp(0.0, 1.0);
         });
     }
@@ -287,7 +285,7 @@ impl V3Backend {
         let Some(car_id) = self.car_id_opt(car_idx) else {
             return;
         };
-        self.arena.edit_car_state_full(car_id, |state| {
+        self.arena.edit_car_state(car_id, |state| {
             state.jump_hold_broken = broken;
         });
     }
@@ -315,7 +313,7 @@ impl V3Backend {
             // instead of silently scoring nothing.
             let car_id = self.car_id(slot, "reset_motion");
             let recorded: PhysState = car.phys.into();
-            self.arena.edit_car_state_full(car_id, |live| {
+            self.arena.edit_car_state(car_id, |live| {
                 live.phys.pos = recorded.pos;
                 live.phys.vel = recorded.vel;
                 live.phys.ang_vel = recorded.ang_vel;
@@ -688,7 +686,7 @@ impl ReplayBackend for V3Backend {
         let Some(car_id) = self.car_id_opt(car_idx) else {
             return;
         };
-        self.arena.edit_car_state_full(car_id, |state| {
+        self.arena.edit_car_state(car_id, |state| {
             state.is_boosting = armed;
             state.boosting_time = time;
         });
@@ -717,7 +715,7 @@ impl ReplayBackend for V3Backend {
         } else {
             None
         };
-        self.arena.edit_car_state_full(car_id, |state| {
+        self.arena.edit_car_state(car_id, |state| {
             state.last_extra_hit_tick = last_extra_hit_tick;
         });
     }
@@ -733,7 +731,7 @@ impl ReplayBackend for V3Backend {
         let Some(victim_id) = self.car_id_opt(victim_idx) else {
             return;
         };
-        self.arena.edit_car_state_full(car_id, |state| {
+        self.arena.edit_car_state(car_id, |state| {
             state.bump_cooldown_timer = seconds.max(0.0);
             state.bump_cooldown_victim = (seconds > 0.0).then_some(victim_id);
         });
@@ -759,7 +757,7 @@ impl ReplayBackend for V3Backend {
             let car_id = self.car_id(slot, "set_state");
             let history = self.car_history.get(slot);
             let counts = &mut self.restore_counts;
-            self.arena.edit_car_state_full(car_id, |state| {
+            self.arena.edit_car_state(car_id, |state| {
                 state
                     .set_contact_flags(car.is_on_ground, car.wheels.map(|wheel| wheel.has_contact));
                 state.set_prev_controls(car.prev_controls.into());

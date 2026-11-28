@@ -23,7 +23,7 @@ fn place_rotated(arena: &mut Arena, car_idx: usize, pos: Vec3A, rot: Mat3A, boos
     state.phys.pos = pos;
     state.phys.rot_mat = rot;
     state.boost = boost;
-    arena.set_car_state_full(car_idx, state);
+    arena.seed_car_state(car_idx, state);
 }
 
 #[test]

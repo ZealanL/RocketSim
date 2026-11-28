@@ -3,10 +3,12 @@ use crate::{BallState, BoostPadConfig, BoostPadState, CarInfo, CarState, GameMod
 /// Point-in-time snapshot from [`crate::Arena::get_arena_state`].
 ///
 /// `cars` and `boost_pads` are `(info/config, state)` pairs in arena order.
-/// Add the snapshot cars before restoring pad states. Otherwise the setter drops
-/// membership IDs that do not exist yet. Restore with `Arena::set_ball_state` /
-/// `Arena::set_car_state_full` / `set_boost_pad_state` / `set_tile_states`.
-/// `tile_states` is `Some` only in Dropshot.
+/// Add the cars before you restore pad states. The pad setter drops membership
+/// IDs that do not exist yet. `tile_states` is `Some` only in Dropshot.
+///
+/// Use [`crate::Arena::seed_car_state`] to import the recorded car fields.
+/// This snapshot does not include the physics world or internal contact
+/// history. Use [`crate::Arena::clone`] for exact continuation.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ArenaState {

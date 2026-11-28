@@ -1564,7 +1564,7 @@ mod tests {
         let mut source = Arena::new(GameMode::TheVoid);
         let car_idx = source.add_car(Team::Blue, CarBodyConfig::OCTANE);
         let car_pos = Vec3A::new(0.0, 0.0, 1000.0);
-        source.set_car_state(
+        source.place_car(
             car_idx,
             CarCore::aerial(PhysState {
                 pos: car_pos,

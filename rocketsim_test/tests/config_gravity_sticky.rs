@@ -41,7 +41,7 @@ fn sticky_delta_with(
     state.phys.pos = Vec3A::new(-1125.4, 5010.0, 20.1);
     state.phys.rot_mat = Mat3A::from_quat(Quat::from_rotation_x(tilt_deg.to_radians()));
     state.controls.throttle = throttle;
-    arena.set_car_state_full(car, state);
+    arena.seed_car_state(car, state);
     arena.step_tick();
 
     let warmed = *arena.get_car_state(car);
@@ -79,7 +79,7 @@ fn sticky_vertical_gravity_sign_matches_native_algebra() {
         ("Octane", CarBodyConfig::OCTANE),
         ("Psyclops", CarBodyConfig::PSYCLOPS),
     ] {
-        let scale = if body.three_wheels {
+        let scale = if body.three_wheels() {
             0.0
         } else {
             NATIVE_BASE_SCALE
@@ -132,12 +132,12 @@ fn full_stick_velocity(body: CarBodyConfig, gravity_z: f32) -> (Vec3A, Vec3A) {
     // friction curve cannot affect the comparison.
     state.phys.rot_mat = Mat3A::from_quat(Quat::from_rotation_y(15.0_f32.to_radians()));
     state.phys.vel = Vec3A::new(100.0, 0.0, 0.0);
-    arena.set_car_state_full(car, state);
+    arena.seed_car_state(car, state);
     arena.step_tick();
 
     // Keep the two configs on the same linear and angular state. The
     // contact cache is preserved.
-    arena.edit_car_state_full(car, |state| {
+    arena.edit_car_state(car, |state| {
         let forward = state.get_forward_dir();
         state.phys.vel = forward * 100.0;
         state.phys.ang_vel = Vec3A::ZERO;
@@ -167,8 +167,7 @@ fn full_stick_velocity(body: CarBodyConfig, gravity_z: f32) -> (Vec3A, Vec3A) {
 #[test]
 fn three_wheel_full_stick_uses_one_point_five_scale() {
     const FULL_STICK_TOLERANCE: f32 = 0.05;
-    let mut four_wheel = CarBodyConfig::PSYCLOPS;
-    four_wheel.three_wheels = false;
+    let four_wheel = CarBodyConfig::PSYCLOPS.with_three_wheels(false);
     let three_wheel = CarBodyConfig::PSYCLOPS;
     let mut maximum_error = 0.0_f32;
 

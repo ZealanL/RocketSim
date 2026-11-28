@@ -57,7 +57,7 @@ impl Car {
             let roll = -atan2f(rot_mat.y_axis.z, rot_mat.z_axis.z);
             let abs_roll = roll.abs();
 
-            let flip_time = if self.config.three_wheels {
+            let flip_time = if self.config.three_wheels() {
                 car_consts::autoflip::THREE_WHEEL_TIME
             } else {
                 car_consts::autoflip::TIME

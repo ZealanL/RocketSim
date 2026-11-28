@@ -37,7 +37,7 @@ fn step_car_case(
 ) -> CarState {
     // Planning pattern: teleport, then opt into fresh-arena matching.
     // Full-state restore preserves tuning; planning resets contacts explicitly.
-    arena.set_car_state_full(car_idx, start);
+    arena.seed_car_state(car_idx, start);
     arena.reset_car_transient_contacts(car_idx);
     arena.clear_persistent_manifolds();
     for _ in 0..steps {
@@ -60,7 +60,7 @@ fn reused_arena_matches_fresh_after_ground_then_air() {
 
     let mut reused = Arena::new(GameMode::Soccar);
     let car_idx = reused.add_car(Team::Blue, CarBodyConfig::OCTANE);
-    reused.set_car_state_full(car_idx, ground_start);
+    reused.seed_car_state(car_idx, ground_start);
     for _ in 0..30 {
         reused.set_car_controls(car_idx, CarControls::DEFAULT);
         reused.step_tick();

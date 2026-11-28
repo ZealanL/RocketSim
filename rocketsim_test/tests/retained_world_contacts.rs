@@ -325,7 +325,7 @@ fn retained_world_report_repairs_primary_chain() {
     // Fresh leg (passes pre and post): initial wall contact generates.
     let mut s = pose_2997();
     set_controls_and_previous(&mut s, controls_2999());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_2999());
     let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
     assert!(
@@ -339,7 +339,7 @@ fn retained_world_report_repairs_primary_chain() {
     let mut s = *arena.get_car_state(car);
     apply_recorded_pose(&mut s, &recorded);
     set_controls_and_previous(&mut s, controls_2999());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_2999());
     let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
     assert!(
@@ -359,7 +359,7 @@ fn retained_world_report_repairs_primary_chain() {
     let mut s = *arena.get_car_state(car);
     apply_recorded_pose(&mut s, &recorded);
     set_controls_and_previous(&mut s, controls_3000());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_3000());
     arena.step_tick();
     let after = *arena.get_car_state(car);
@@ -386,7 +386,7 @@ fn retained_world_report_repairs_heldout_chain() {
     // Fresh leg at pose3000 (passes pre and post): initial wall contact.
     let mut s = pose_3000();
     set_controls_and_previous(&mut s, controls_3001());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_3001());
     let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
     assert!(
@@ -399,7 +399,7 @@ fn retained_world_report_repairs_heldout_chain() {
     let mut s = *arena.get_car_state(car);
     apply_recorded_pose(&mut s, &recorded);
     set_controls_and_previous(&mut s, controls_3002());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_3002());
     let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
     assert!(
@@ -416,7 +416,7 @@ fn retained_world_report_repairs_heldout_chain() {
     let mut s = *arena.get_car_state(car);
     apply_recorded_pose(&mut s, &recorded);
     set_controls_and_previous(&mut s, controls_3003());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_3003());
     arena.step_tick();
     let after = *arena.get_car_state(car);
@@ -442,7 +442,7 @@ fn retained_report_stays_quiet_far_from_wall() {
     apply_recorded_pose(&mut s, &recorded);
     s.pos -= Vec3A::new(0.0, 60.0, 0.0);
     set_controls_and_previous(&mut s, controls_2999());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_2999());
     let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
     assert!(
@@ -465,7 +465,7 @@ fn retained_report_stays_quiet_when_cache_culls() {
     // Warm the cache with a fresh wall contact.
     let mut s = pose_2997();
     set_controls_and_previous(&mut s, controls_2999());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_2999());
     let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
     assert!(has_car_world(&events, car), "warmup contact must exist");
@@ -476,7 +476,7 @@ fn retained_report_stays_quiet_when_cache_culls() {
     apply_recorded_pose(&mut s, &recorded);
     s.pos -= Vec3A::new(0.0, 60.0, 0.0);
     set_controls_and_previous(&mut s, controls_2999());
-    arena.set_car_state_full(car, s);
+    arena.seed_car_state(car, s);
     arena.set_car_controls(car, controls_2999());
     let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
     assert!(
@@ -509,8 +509,8 @@ fn car_car_contacts_do_not_report_world_contact() {
     sb.pos = Vec3A::new(1490.5, 4000.0, 500.0);
     sb.vel = Vec3A::ZERO;
     sb.ang_vel = Vec3A::ZERO;
-    arena.set_car_state(a, sa.core());
-    arena.set_car_state(b, sb.core());
+    arena.place_car(a, sa.core());
+    arena.place_car(b, sb.core());
     let neutral = CarControls::DEFAULT;
     arena.set_car_controls(a, neutral);
     arena.set_car_controls(b, neutral);

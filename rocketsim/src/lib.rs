@@ -48,6 +48,8 @@ mod base;
 mod bullet;
 mod glam_inc;
 mod logging;
+#[cfg(feature = "rlbot")]
+pub mod rlbot;
 pub mod shared;
 mod sim;
 ///////////

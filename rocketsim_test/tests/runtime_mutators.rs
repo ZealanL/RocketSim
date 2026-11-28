@@ -43,7 +43,7 @@ fn refresh_updates_existing_physics_and_future_spawns() {
     let mut car = CarState::DEFAULT;
     car.phys.pos = Vec3A::new(145.0, 0.0, 1000.0);
     car.boost = 37.0;
-    arena.set_car_state_full(car_idx, car);
+    arena.seed_car_state(car_idx, car);
     let tick_count = arena.tick_count();
 
     let mut mutators = *arena.mutator_config();
@@ -78,7 +78,7 @@ fn refresh_updates_existing_physics_and_future_spawns() {
         Arena::new_with_config(ArenaConfig::new(GameMode::TheVoid).with_mutators(mutators));
     let reference_car = reference.add_car(Team::Blue, CarBodyConfig::OCTANE);
     reference.set_ball_state(ball);
-    reference.set_car_state_full(car_idx, car);
+    reference.seed_car_state(car_idx, car);
     arena.step_tick();
     reference.step_tick();
     assert!((arena.get_ball_state().vel - reference.get_ball_state().vel).length() < 1e-4);
@@ -111,7 +111,7 @@ fn grounded_jump_survives_runtime_car_mass_change() {
     let mut fresh =
         Arena::new_with_config(ArenaConfig::new(GameMode::Soccar).with_mutators(updated_config));
     let fresh_car = fresh.add_car(Team::Blue, CarBodyConfig::OCTANE);
-    fresh.set_car_state_full(fresh_car, *original.get_car_state(car_idx));
+    fresh.seed_car_state(fresh_car, *original.get_car_state(car_idx));
     fresh.set_car_controls(fresh_car, CarControls::DEFAULT);
     fresh.step_tick();
 
@@ -226,7 +226,7 @@ fn boost_pad_checks_can_be_disabled_and_reenabled_without_resetting_pads() {
     let mut car = CarState::DEFAULT;
     car.phys.pos = pad_pos;
     car.boost = 0.0;
-    arena.set_car_state_full(car_idx, car);
+    arena.seed_car_state(car_idx, car);
 
     arena.step_tick();
     assert_eq!(arena.get_car_state(car_idx).boost, 0.0);
@@ -253,7 +253,7 @@ fn boost_pad_checks_can_be_disabled_and_reenabled_without_resetting_pads() {
 
     let mut empty_boost = car;
     empty_boost.boost = 0.0;
-    arena.set_car_state_full(car_idx, empty_boost);
+    arena.seed_car_state(car_idx, empty_boost);
     disabled.boost_pads_enabled = true;
     arena.set_mutator_config(disabled);
     arena.step_tick();

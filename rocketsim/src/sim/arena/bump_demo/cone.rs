@@ -78,12 +78,12 @@ pub(super) fn is_within_forward_cone(
     let attacker_origin = hitbox_origin(
         attacker.phys.pos,
         attacker_axes,
-        attacker_config.hitbox_pos_offset,
+        attacker_config.hitbox_pos_offset(),
     );
     let victim_origin = hitbox_origin(
         victim.phys.pos,
         victim_axes,
-        victim_config.hitbox_pos_offset,
+        victim_config.hitbox_pos_offset(),
     );
     let delta = normalize_for_cone(victim_origin - attacker_origin);
 

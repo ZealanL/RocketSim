@@ -40,7 +40,7 @@ pub fn set_state_to_record_tick(
 
         cs.controls = car_controls[i];
 
-        arena.set_car_state_full(car_idx, cs);
+        arena.seed_car_state(car_idx, cs);
     }
 
     let rep_bs_phys: PhysState = tick.ball_record.into();
