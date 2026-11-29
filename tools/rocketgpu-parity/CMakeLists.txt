@@ -45,3 +45,8 @@ if (NOT ROCKETGPU_PARITY_CPU_COMPARISON)
     target_compile_definitions(rg_parity_reference PRIVATE
         ROCKETGPU_PARITY_STRICT_CPU=1)
 endif()
+
+add_executable(rg_local_frames EXCLUDE_FROM_ALL rg_local_frames.cpp)
+target_link_libraries(rg_local_frames PRIVATE rocketgpu)
+target_compile_options(rg_local_frames PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)

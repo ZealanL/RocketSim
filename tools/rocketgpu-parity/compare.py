@@ -56,6 +56,9 @@ PINNED_REFERENCE_REVISION = "506bb8ab02909beedaab4cf6e510e1b59254e197"
 # The opt-in example has a required feature, so default Cargo test, check,
 # package, and CI targets do not build the worker.
 RUST_WORKER_FEATURE = "rocketgpu-parity"
+LOCAL_FRAMES_FILENAME = "local_frames.rgsl"
+LOCAL_FRAMES_EXPORTER = "rg_local_frames"
+LOCAL_FRAMES_COMPONENTS = 4
 IDENTITY_ROT = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 ZERO3 = (0.0, 0.0, 0.0)
 FIELD_BITS = {"bool": 1, "f32": 32, "u32": 32, "u64": 64}
@@ -1192,6 +1195,186 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _local_frames_u32(token: str) -> int:
+    """Parse one unsigned decimal u32 token."""
+    if not token.isascii() or not token.isdigit():
+        raise ValueError(f"not an unsigned decimal u32: {token}")
+    value = int(token, 10)
+    if value > 0xFFFFFFFF:
+        raise ValueError(f"u32 out of range: {token}")
+    return value
+
+
+def parse_local_frames_file(path: Path) -> list[dict]:
+    """Validate and summarize the RSLOCAL text contract.
+
+    The contract is whitespace separated. It starts with `RSLOCAL 1`, then a
+    list of components, then `end`, then EOF. Each component line is
+    `component FILENAME TRIANGLE_COUNT VERTEX_COUNT TX_BITS TY_BITS TZ_BITS`.
+    Exactly `VERTEX_COUNT` triples of decimal u32 bits follow it.
+    """
+    try:
+        tokens = path.read_text(encoding="utf-8").split()
+    except OSError as error:
+        raise ValueError(f"cannot read local frames file {path}: {error}") from error
+
+    if len(tokens) < 2 or tokens[0] != "RSLOCAL" or tokens[1] != "1":
+        raise ValueError(f"{path}: expected `RSLOCAL 1`")
+
+    index = 2
+    components: list[dict] = []
+    while True:
+        if index >= len(tokens):
+            raise ValueError(f"{path}: missing `end`")
+        if tokens[index] == "end":
+            index += 1
+            break
+        if tokens[index] != "component":
+            raise ValueError(
+                f"{path}: expected `component` or `end`, got {tokens[index]!r}"
+            )
+        if index + 7 > len(tokens):
+            raise ValueError(f"{path}: truncated component header")
+
+        filename = tokens[index + 1]
+        if not filename or Path(filename).name != filename or "\\" in filename:
+            raise ValueError(f"{path}: component name is not a simple basename")
+        triangle_count = _local_frames_u32(tokens[index + 2])
+        vertex_count = _local_frames_u32(tokens[index + 3])
+        translation_bits = [
+            _local_frames_u32(tokens[index + 4]),
+            _local_frames_u32(tokens[index + 5]),
+            _local_frames_u32(tokens[index + 6]),
+        ]
+        index += 7
+
+        value_count = vertex_count * 3
+        if index + value_count > len(tokens):
+            raise ValueError(
+                f"{path}: component {filename} needs {value_count} vertex values"
+            )
+        for token in tokens[index : index + value_count]:
+            _local_frames_u32(token)
+        index += value_count
+
+        components.append(
+            {
+                "filename": filename,
+                "triangle_count": triangle_count,
+                "vertex_count": vertex_count,
+                "translation_bits": translation_bits,
+            }
+        )
+
+    if index != len(tokens):
+        raise ValueError(f"{path}: data after `end`")
+    if len(components) != LOCAL_FRAMES_COMPONENTS:
+        raise ValueError(
+            f"{path}: expected {LOCAL_FRAMES_COMPONENTS} local goal components, "
+            f"found {len(components)}"
+        )
+    names = [component["filename"] for component in components]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{path}: duplicate component name")
+    return components
+
+
+def validate_local_frames_options(
+    export_local_frames: bool, build_reference: bool, mesh_dir: Path | None
+) -> None:
+    """Check the opt-in local-frame export requirements."""
+    if not export_local_frames:
+        return
+    if not build_reference:
+        raise SystemExit("--export-local-frames requires --build-reference")
+    if mesh_dir is None or not (mesh_dir / "soccar").is_dir():
+        raise SystemExit(
+            "--export-local-frames requires --mesh-dir with a soccar/ directory"
+        )
+
+
+def require_verified_pin_for_local_frames(
+    export_local_frames: bool, pin: dict
+) -> None:
+    """Refuse an unpinned checkout for local-frame export."""
+    if export_local_frames and not pin.get("verified", False):
+        raise SystemExit(
+            "--export-local-frames requires a verified pinned RocketGPU checkout"
+        )
+
+
+def export_local_frames(
+    exporter: Path,
+    mesh_dir: Path,
+    out_path: Path,
+    timeout: float,
+) -> list[dict]:
+    """Run the pinned exporter and validate its output contract."""
+    if not exporter.is_file():
+        raise RuntimeError(f"local-frame exporter not found: {exporter}")
+    if not (mesh_dir / "soccar").is_dir():
+        raise RuntimeError(f"mesh dir has no soccar/ directory: {mesh_dir}")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.exists():
+        out_path.unlink()
+    command = [
+        str(exporter),
+        "--mesh-dir",
+        str(mesh_dir),
+        "--out",
+        str(out_path),
+    ]
+    print(f"[export] {' '.join(command)}", flush=True)
+    completed = subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"local-frame exporter failed with exit {completed.returncode}\n"
+            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+        )
+    if not out_path.is_file():
+        raise RuntimeError(f"local-frame exporter did not write {out_path}")
+    try:
+        return parse_local_frames_file(out_path)
+    except ValueError as error:
+        raise RuntimeError(
+            f"local-frame exporter wrote an invalid file: {out_path}: {error}"
+        ) from error
+
+
+def local_frames_metadata(
+    path: Path,
+    exporter: Path,
+    pin: dict,
+    mesh_dir: Path,
+    components: list[dict],
+) -> dict:
+    """Build the manifest record for a generated local-frame file."""
+    return {
+        "path": str(path),
+        "sha256": sha256_file(path),
+        "generated": True,
+        "exporter": str(exporter),
+        "exporter_sha256": sha256_file(exporter) if exporter.is_file() else None,
+        "reference_revision": pin.get("actual_revision"),
+        "reference_revision_verified": bool(pin.get("verified", False)),
+        "mesh_dir": str(mesh_dir),
+        "components": components,
+        "source_cmf_sha256": {
+            component["filename"]: sha256_file(
+                mesh_dir / "soccar" / component["filename"]
+            )
+            for component in components
+        },
+    }
+
+
 def git_revision(path: Path) -> str | None:
     try:
         return subprocess.check_output(
@@ -1355,7 +1538,9 @@ def build_rust_example(
     return target_dir / "release" / "examples" / "rocketgpu_parity"
 
 
-def build_reference(root: Path, source: Path, build_dir: Path) -> Path:
+def build_reference(
+    root: Path, source: Path, build_dir: Path, *, with_local_frames: bool = False,
+) -> Path:
     configure = [
         "cmake",
         "-S",
@@ -1368,7 +1553,12 @@ def build_reference(root: Path, source: Path, build_dir: Path) -> Path:
     ]
     print(f"[build] {' '.join(configure)}", flush=True)
     subprocess.run(configure, check=True)
-    build = ["cmake", "--build", str(build_dir), "-j", str(os.cpu_count() or 4)]
+    build = [
+        "cmake", "--build", str(build_dir), "-j", str(os.cpu_count() or 4),
+        "--target", "rg_parity_reference",
+    ]
+    if with_local_frames:
+        build.append(LOCAL_FRAMES_EXPORTER)
     print(f"[build] {' '.join(build)}", flush=True)
     subprocess.run(build, check=True)
     return build_dir / "rg_parity_reference"
@@ -1380,6 +1570,8 @@ def run_program(
     trace_path: Path,
     mesh_dir: Path | None,
     timeout: float,
+    *,
+    extra_args: tuple[str, ...] = (),
 ) -> None:
     if trace_path.exists():
         trace_path.unlink()
@@ -1392,6 +1584,7 @@ def run_program(
     ]
     if mesh_dir is not None:
         command.extend(["--mesh-dir", str(mesh_dir)])
+    command.extend(extra_args)
 
     env = os.environ.copy()
     env["ROCKETGPU_CPU_THREADS"] = "1"
@@ -1454,10 +1647,12 @@ def run_scenarios(
     output_dir: Path,
     timeout: float,
     max_ticks: int,
+    *,
+    candidate_args: tuple[str, ...] = (),
 ) -> list[ScenarioRun]:
     return run_candidates(
         scenarios, reference_bin, {"candidate": candidate_bin}, mesh_dir,
-        output_dir, timeout, max_ticks,
+        output_dir, timeout, max_ticks, candidate_args=candidate_args,
     )["candidate"]
 
 
@@ -1469,6 +1664,8 @@ def run_candidates(
     output_dir: Path,
     timeout: float,
     max_ticks: int,
+    *,
+    candidate_args: tuple[str, ...] = (),
 ) -> dict[str, list[ScenarioRun]]:
     reference_dir = output_dir / "reference"
     reference_dir.mkdir(parents=True, exist_ok=True)
@@ -1500,7 +1697,10 @@ def run_candidates(
 
             try:
                 print(f"[run] {name}: RocketSim {label}", flush=True)
-                run_program(candidate_bin, scenario_path, candidate_trace, mesh_dir, timeout)
+                run_program(
+                    candidate_bin, scenario_path, candidate_trace, mesh_dir,
+                    timeout, extra_args=candidate_args,
+                )
                 run.comparison = compare_traces(reference_trace, candidate_trace, keys, checks)
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                 run.error = str(error)
@@ -1715,6 +1915,8 @@ def write_report(
     candidate_bin: Path,
     scenarios: list[Scenario],
     runs: list[ScenarioRun],
+    *,
+    local_frames: dict | None = None,
 ) -> None:
     exact = sum(1 for run in runs if run.comparison is not None and run.comparison.ok)
     mismatched = sum(
@@ -1828,6 +2030,25 @@ def write_report(
             "",
         ]
     )
+    if local_frames is not None:
+        lines.extend(
+            [
+                "## Local frames",
+                "",
+                "Generated by the pinned exporter.",
+                "",
+                f"- File: `{local_frames['path']}`",
+                f"- SHA-256: `{local_frames['sha256']}`",
+                f"- Exporter: `{local_frames['exporter']}`",
+                f"- Exporter SHA-256: `{local_frames['exporter_sha256']}`",
+                f"- Reference revision: `{local_frames['reference_revision']}`",
+                f"- Goal components: {len(local_frames['components'])}",
+                "",
+                "Input Soccar CMF digests are in `manifest.json` under",
+                "`soccar_mesh_sha256`.",
+                "",
+            ]
+        )
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -1847,6 +2068,7 @@ def write_manifest(
     rust_features_verified: bool = False,
     reference_pin: dict | None = None,
     mesh_dir_source: str | None = None,
+    local_frames: dict | None = None,
 ) -> None:
     scenarios = []
     for run in runs:
@@ -1945,6 +2167,8 @@ def write_manifest(
         ),
         "scenarios": scenarios,
     }
+    if local_frames is not None:
+        manifest["local_frames"] = local_frames
     path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
@@ -1978,7 +2202,9 @@ def selected_scenarios(
     return all_scenarios
 
 
-def add_common_arguments(parser: argparse.ArgumentParser) -> None:
+def add_common_arguments(
+    parser: argparse.ArgumentParser, *, local_frames: bool = False
+) -> None:
     parser.add_argument("--scenario", action="append", metavar="NAME")
     parser.add_argument("--extended", action="store_true", help="include the extended parity cases")
     parser.add_argument("--max-ticks", type=int, default=1200)
@@ -2017,6 +2243,18 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="run against a RocketGPU checkout that differs from the pinned revision",
     )
+    if local_frames:
+        goal_frames = parser.add_mutually_exclusive_group()
+        goal_frames.add_argument(
+            "--match-reference-goal-order",
+            action="store_true",
+            help="match the pinned loader's goal vertex order using the built-in frames",
+        )
+        goal_frames.add_argument(
+            "--export-local-frames",
+            action="store_true",
+            help="build the pinned exporter and pass exact goal local frames to the candidate",
+        )
 
 
 def resolve_paths(args, root: Path) -> dict[str, object]:
@@ -2044,6 +2282,11 @@ def resolve_paths(args, root: Path) -> dict[str, object]:
             mesh_dir_source = "not-found"
         else:
             mesh_dir, mesh_dir_source = found_mesh_dir
+    validate_local_frames_options(
+        getattr(args, "export_local_frames", False),
+        getattr(args, "build_reference", False),
+        mesh_dir,
+    )
     candidate_source = (args.candidate_source or root).resolve()
     candidate_revision = args.candidate_revision or git_revision(candidate_source)
     # The marker feature enables the example build. It is not a physics
@@ -2066,6 +2309,8 @@ def resolve_paths(args, root: Path) -> dict[str, object]:
         "rust_features": rust_features,
         "rust_features_verified": False,
         "allow_unpinned_reference": args.allow_unpinned_reference,
+        "local_frames_metadata": None,
+        "local_frames_exporter": None,
     }
 
 
@@ -2114,12 +2359,20 @@ def prepare_binaries(args, root: Path, paths: dict) -> None:
     pin = reference_pin_metadata(reference_source, allow_unpinned)
     paths["reference_pin"] = pin
     pin["binary_provenance"] = "built-from-checkout" if args.build_reference else "supplied"
+    with_local_frames = getattr(args, "export_local_frames", False)
+    require_verified_pin_for_local_frames(with_local_frames, pin)
 
     if args.build_reference:
         verify_reference_pin(pin)
         paths["reference_bin"] = build_reference(
-            root, paths["reference_source"], paths["reference_build_dir"]
+            root, paths["reference_source"], paths["reference_build_dir"],
+            with_local_frames=with_local_frames,
         )
+        if with_local_frames:
+            exporter = paths["reference_build_dir"] / LOCAL_FRAMES_EXPORTER
+            if not exporter.is_file():
+                raise SystemExit(f"local-frame exporter not found: {exporter}")
+            paths["local_frames_exporter"] = exporter
     else:
         print("[warn] supplied reference binary; the checkout pin does not verify this binary")
     if not paths["reference_bin"].is_file():
@@ -2146,13 +2399,43 @@ def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict, l
     soccar_available = bool(
         paths["mesh_dir"] and (paths["mesh_dir"] / "soccar").is_dir()
     )
-    if args.require_soccar and not soccar_available:
+    match_goal_order = getattr(args, "match_reference_goal_order", False)
+    if (args.require_soccar or match_goal_order) and not soccar_available:
         raise SystemExit("Soccar collision meshes not found; cannot run Soccar scenarios")
     scenarios = selected_scenarios(args.scenario, paths["mesh_dir"], True, extended=args.extended)
     if not scenarios:
         raise SystemExit("no scenarios selected")
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    candidate_args = ()
+    if match_goal_order:
+        candidate_args = ("--match-reference-goal-order",)
+        print("[info] candidate uses the pinned goal vertex order from built-in frames")
+    elif getattr(args, "export_local_frames", False):
+        local_frames_path = out_dir / LOCAL_FRAMES_FILENAME
+        components = export_local_frames(
+            paths["local_frames_exporter"],
+            paths["mesh_dir"],
+            local_frames_path,
+            args.timeout,
+        )
+        candidate_args = ("--local-frames", str(local_frames_path))
+        paths["local_frames_metadata"] = local_frames_metadata(
+            local_frames_path,
+            paths["local_frames_exporter"],
+            paths["reference_pin"],
+            paths["mesh_dir"],
+            components,
+        )
+        metadata = paths["local_frames_metadata"]
+        print(
+            f"[info] local frames: {local_frames_path} "
+            f"(sha256 {metadata['sha256']}, "
+            f"exporter sha256 {metadata['exporter_sha256']}, "
+            f"reference {metadata['reference_revision']})",
+            flush=True,
+        )
+
     scenario_dir = out_dir / "scenarios"
     written = write_scenario_files(scenarios, scenario_dir, args.max_ticks)
 
@@ -2188,6 +2471,7 @@ def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict, l
         out_dir,
         args.timeout,
         args.max_ticks,
+        candidate_args=candidate_args,
     )
 
     print()
@@ -2243,6 +2527,7 @@ def command_capture(args, root: Path) -> int:
         paths["rust_features_verified"],
         paths["reference_pin"],
         paths["mesh_dir_source"],
+        local_frames=paths.get("local_frames_metadata"),
     )
     write_report(
         out_dir / "REPORT.md",
@@ -2251,6 +2536,7 @@ def command_capture(args, root: Path) -> int:
         paths["rust_bin"],
         scenarios,
         runs,
+        local_frames=paths.get("local_frames_metadata"),
     )
 
     exact = sum(1 for run in runs if run.comparison is not None and run.comparison.ok)
@@ -2352,6 +2638,7 @@ def command_compare(args, root: Path) -> int:
         paths["rust_features_verified"],
         paths["reference_pin"],
         paths["mesh_dir_source"],
+        local_frames=paths.get("local_frames_metadata"),
     )
     write_report(
         out_dir / "REPORT.md",
@@ -2360,6 +2647,7 @@ def command_compare(args, root: Path) -> int:
         paths["rust_bin"],
         scenarios,
         runs,
+        local_frames=paths.get("local_frames_metadata"),
     )
 
     exact = sum(1 for run in runs if run.comparison is not None and run.comparison.ok)
@@ -2428,7 +2716,7 @@ def main() -> int:
     capture = subparsers.add_parser(
         "capture", help="run both implementations and save a baseline"
     )
-    add_common_arguments(capture)
+    add_common_arguments(capture, local_frames=True)
     capture.add_argument("--out", type=Path)
     capture.add_argument("--force", action="store_true")
     capture.add_argument("--allow-mismatch", action="store_true")
@@ -2437,7 +2725,7 @@ def main() -> int:
     compare = subparsers.add_parser(
         "compare", help="run both implementations and compare with a baseline"
     )
-    add_common_arguments(compare)
+    add_common_arguments(compare, local_frames=True)
     compare.add_argument("--out", type=Path)
     compare.add_argument("--baseline", type=Path)
     compare.set_defaults(func=command_compare)

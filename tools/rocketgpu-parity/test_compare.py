@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Self-tests for the exact-bit trace comparator."""
 
+import argparse
 import contextlib
 import io
 import json
@@ -722,6 +723,222 @@ class RustFeatureTests(unittest.TestCase):
                         manifest["rocketgpu_pin"]["expected_revision"],
                         compare.PINNED_REFERENCE_REVISION,
                     )
+
+
+def local_frames_fixture(path: Path, names: tuple[str, str, str, str] | None = None) -> None:
+    names = names or ("mesh_3.cmf", "mesh_4.cmf", "mesh_5.cmf", "mesh_6.cmf")
+    lines = ["RSLOCAL 1"]
+    for name in names:
+        lines.append(f"component {name} 1 1 0 0 0")
+        lines.append("0 1065353216 0")
+    lines.append("end")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class LocalFramesContractTests(unittest.TestCase):
+    def test_contract_parser_accepts_four_components(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.rgsl"
+            local_frames_fixture(path)
+            components = compare.parse_local_frames_file(path)
+        self.assertEqual(len(components), 4)
+        self.assertEqual(components[0]["filename"], "mesh_3.cmf")
+        self.assertEqual(components[0]["triangle_count"], 1)
+        self.assertEqual(components[0]["vertex_count"], 1)
+
+    def test_contract_parser_rejects_duplicate_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.rgsl"
+            local_frames_fixture(
+                path, ("mesh_3.cmf", "mesh_3.cmf", "mesh_5.cmf", "mesh_6.cmf")
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                compare.parse_local_frames_file(path)
+
+    def test_contract_parser_rejects_missing_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.rgsl"
+            path.write_text(
+                "RSLOCAL 1\ncomponent mesh_3.cmf 1 1 0 0 0\n0 1065353216 0\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "missing `end`"):
+                compare.parse_local_frames_file(path)
+
+    def test_contract_parser_rejects_short_vertex_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.rgsl"
+            path.write_text(
+                "RSLOCAL 1\ncomponent mesh_3.cmf 1 2 0 0 0\n0 1065353216 0\nend\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "needs 6 vertex values"):
+                compare.parse_local_frames_file(path)
+
+    def test_contract_parser_rejects_non_u32_and_extra_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.rgsl"
+            local_frames_fixture(path)
+            text = path.read_text(encoding="utf-8")
+            path.write_text(text.replace("1065353216", "-1", 1), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "unsigned decimal u32"):
+                compare.parse_local_frames_file(path)
+
+            local_frames_fixture(path)
+            path.write_text(path.read_text(encoding="utf-8") + "extra\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "data after `end`"):
+                compare.parse_local_frames_file(path)
+
+    def test_contract_parser_rejects_path_component_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frames.rgsl"
+            local_frames_fixture(
+                path, ("dir/mesh_3.cmf", "mesh_4.cmf", "mesh_5.cmf", "mesh_6.cmf")
+            )
+            with self.assertRaisesRegex(ValueError, "simple basename"):
+                compare.parse_local_frames_file(path)
+
+    def test_export_options_require_build_reference_and_soccar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(SystemExit, "build-reference"):
+                compare.validate_local_frames_options(True, False, root)
+            with self.assertRaisesRegex(SystemExit, "soccar"):
+                compare.validate_local_frames_options(True, True, root)
+            (root / "soccar").mkdir()
+            compare.validate_local_frames_options(True, True, root)
+            compare.validate_local_frames_options(False, False, None)
+
+    def test_export_requires_verified_pin(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "verified pinned"):
+            compare.require_verified_pin_for_local_frames(True, {"verified": False})
+        compare.require_verified_pin_for_local_frames(True, {"verified": True})
+        compare.require_verified_pin_for_local_frames(False, {"verified": False})
+
+    def test_exporter_output_is_validated_and_stale_file_is_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exporter = root / "rg_local_frames"
+            exporter.write_text("fake", encoding="utf-8")
+            mesh_dir = root / "meshes"
+            (mesh_dir / "soccar").mkdir(parents=True)
+            out = root / "frames.rgsl"
+            out.write_text("stale", encoding="utf-8")
+
+            def run(command, **kwargs):
+                local_frames_fixture(Path(command[command.index("--out") + 1]))
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(compare.subprocess, "run", side_effect=run),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                components = compare.export_local_frames(exporter, mesh_dir, out, 5.0)
+            self.assertEqual(len(components), 4)
+            self.assertTrue(out.read_text(encoding="utf-8").startswith("RSLOCAL 1"))
+
+    def test_metadata_records_digests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mesh_dir = root / "meshes"
+            (mesh_dir / "soccar").mkdir(parents=True)
+            for name in ("mesh_3.cmf", "mesh_4.cmf", "mesh_5.cmf", "mesh_6.cmf"):
+                (mesh_dir / "soccar" / name).write_bytes(name.encode())
+            frames = root / "frames.rgsl"
+            local_frames_fixture(frames)
+            exporter = root / "rg_local_frames"
+            exporter.write_text("fake", encoding="utf-8")
+            components = compare.parse_local_frames_file(frames)
+            metadata = compare.local_frames_metadata(
+                frames, exporter, {"actual_revision": "rev", "verified": True},
+                mesh_dir, components,
+            )
+            self.assertEqual(metadata["sha256"], compare.sha256_file(frames))
+            self.assertEqual(metadata["exporter_sha256"], compare.sha256_file(exporter))
+            self.assertEqual(
+                metadata["source_cmf_sha256"]["mesh_3.cmf"],
+                compare.sha256_file(mesh_dir / "soccar" / "mesh_3.cmf"),
+            )
+
+    def test_candidate_only_local_frames_argument(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenarios = scenario_fixture(root, ("one",))
+            commands: list[list[str]] = []
+
+            def run(command, **kwargs):
+                commands.append(list(command))
+                write_trace(Path(command[command.index("--trace") + 1]), "0x3f800000")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(compare.subprocess, "run", side_effect=run),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                compare.run_candidates(
+                    scenarios, root / "reference", {"gjk": root / "gjk"}, None,
+                    root / "out", 5.0, 0,
+                    candidate_args=("--local-frames", str(root / "frames.rgsl")),
+                )
+            self.assertNotIn("--local-frames", commands[0])
+            self.assertIn("--local-frames", commands[1])
+            self.assertEqual(
+                commands[1][commands[1].index("--local-frames") + 1],
+                str(root / "frames.rgsl"),
+            )
+
+    def test_manifest_and_report_record_local_frames(self) -> None:
+        metadata = {
+            "path": "frames.rgsl",
+            "sha256": "abc",
+            "exporter": "rg_local_frames",
+            "exporter_sha256": "def",
+            "reference_revision": "rev",
+            "components": [{}, {}, {}, {}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = root / "manifest.json"
+            compare.write_manifest(
+                manifest_path, "test", root, root / "reference-source",
+                root / "reference-bin", root / "candidate-bin", None, root,
+                "test-revision", [], False, local_frames=metadata,
+            )
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["local_frames"], metadata)
+
+            report_path = root / "REPORT.md"
+            compare.write_report(
+                report_path, "test", root / "reference-bin",
+                root / "candidate-bin", [], [], local_frames=metadata,
+            )
+            report = report_path.read_text(encoding="utf-8")
+            self.assertIn("## Local frames", report)
+            self.assertIn("frames.rgsl", report)
+            self.assertIn("abc", report)
+
+    def test_report_omits_local_frames_when_not_opted_in(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "REPORT.md"
+            compare.write_report(
+                path, "test", Path("reference"), Path("candidate"), [], [],
+            )
+            self.assertNotIn("## Local frames", path.read_text(encoding="utf-8"))
+
+    def test_export_flag_is_opt_in(self) -> None:
+        parser = argparse.ArgumentParser()
+        compare.add_common_arguments(parser, local_frames=True)
+        self.assertTrue(parser.parse_args(["--export-local-frames"]).export_local_frames)
+        self.assertFalse(parser.parse_args([]).export_local_frames)
+        self.assertTrue(parser.parse_args(["--match-reference-goal-order"]).match_reference_goal_order)
+        self.assertFalse(parser.parse_args([]).match_reference_goal_order)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            parser.parse_args(["--match-reference-goal-order", "--export-local-frames"])
+
+        disabled = argparse.ArgumentParser()
+        compare.add_common_arguments(disabled)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            disabled.parse_args(["--export-local-frames"])
 
 
 if __name__ == "__main__":

@@ -131,6 +131,74 @@ by default. Use `compare.py traces` to compare two existing trace files.
 
 ---
 
+## Match the pinned goal vertex order
+
+RocketSim uses built-in local coordinates for the four verified Soccar goal
+files. Its default order preserves the world geometry in those files.
+RocketGPU 1.4.1 uses a different Y order for the two halves of each goal.
+This changes the backboard collision, so the strict suite reports a difference
+with default RocketSim geometry.
+
+Use `--match-reference-goal-order` to reproduce that order in the Rust test
+worker. It uses the built-in table and your normal `.cmf` files. It does not
+require a local-frame export or change RocketSim's default geometry.
+
+```sh
+uv run --no-project tools/rocketgpu-parity/compare.py capture --extended \
+  --reference-source /path/to/RocketGPU --build-reference \
+  --mesh-dir /path/to/collision_meshes --require-soccar \
+  --match-reference-goal-order --out target/rocketgpu-parity/pinned-goal-order
+```
+
+### Verify the order independently
+
+Use `--export-local-frames` **instead of** `--match-reference-goal-order` to
+check the pinned order independently. The flag builds `rg_local_frames` from
+the pinned RocketGPU checkout. The exporter reads the pinned loader output
+and writes an exact local frame file under the run directory.
+
+`--export-local-frames` requires:
+
+- `--build-reference`.
+- A verified pinned RocketGPU checkout.
+- `--mesh-dir` with a `soccar/` directory.
+
+Run the full suite with the exported goal frames. Compare its traces with a
+`--match-reference-goal-order` run to check the built-in coordinates:
+
+```sh
+uv run --no-project tools/rocketgpu-parity/compare.py capture --extended \
+  --reference-source /path/to/RocketGPU --build-reference \
+  --mesh-dir /path/to/collision_meshes --require-soccar --export-local-frames \
+  --out target/rocketgpu-parity/exact-local-frames
+```
+
+The runner adds `--local-frames FILE` to the Rust candidate only. The C++
+reference uses the same frames from its own loader.
+
+The generated file is `local_frames.rgsl` under the run directory. It is not
+tracked. Do not commit it.
+
+The file uses this whitespace text contract:
+
+```text
+RSLOCAL 1
+component FILENAME TRIANGLE_COUNT VERTEX_COUNT TX_BITS TY_BITS TZ_BITS
+<VERTEX_COUNT triples of decimal u32 bits>
+...
+end
+```
+
+The exporter requires four goal components. It checks that every local
+triangle corner maps to one consistent `.cmf` vertex index. The component
+names are the simple `.cmf` basenames. The file ends after `end`.
+
+The manifest records the file SHA-256, the exporter SHA-256, the reference
+revision, and the input Soccar `.cmf` digests. `REPORT.md` records the path and
+provenance. The flag does not change the strict gate or the scenario set.
+
+---
+
 ## Bit-perfect car physics score
 
 `capture` and `compare` print a **Bit-perfect car physics** score. The score
@@ -242,6 +310,10 @@ counts, and car counts.
 - The harness does not compare ball hit info, last-hit car ID, ball activation
   state, or the ball deactivation timer. The two public ball states do not share
   those fields.
+- `--export-local-frames` covers the Soccar goal components. It does not create
+  frames for Hoops, Dropshot, or custom meshes.
+- The local-frame file is generated from the caller's assets. A successful run
+  is not a general parity claim.
 - A body preset uses each implementation's native definition. A preset
   difference is a public behavior difference. It is not a harness defect.
 - The C++ reference calls POSIX `setenv`. The harness targets a Linux-like host.
@@ -262,9 +334,11 @@ The committed harness is:
 - `.gitignore`
 - `CMakeLists.txt`
 - `compare.py`
+- `rg_local_frames.cpp`
 - `rg_parity_reference.cpp`
 - `test_compare.py`
 - `rocketsim_test/examples/rocketgpu_parity.rs`
+- `rocketsim_test/examples/rocketgpu_parity/local_frames.rs`
 
 The example needs its marker feature in `rocketsim_test/Cargo.toml`. That file
 is outside this directory.

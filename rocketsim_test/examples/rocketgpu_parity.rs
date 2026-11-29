@@ -9,18 +9,23 @@
 //
 // Usage:
 //   rocketgpu_parity --scenario FILE --trace FILE --mesh-dir DIR
+//       [--match-reference-goal-order | --local-frames FILE]
 
 use std::{
     env,
     error::Error,
     fs::File,
     io::{BufWriter, Write},
+    path::Path,
 };
 
 use rocketsim::{
     Arena, ArenaConfig, BallRotationMode, BallState, CarBodyConfig, CarControls, CarCore, CarState,
     CarTuning, GameMode, Mat3A, PhysState, Team, Vec3A,
 };
+
+#[path = "rocketgpu_parity/local_frames.rs"]
+mod local_frames;
 
 const SCHEMA: &str = "\
 # RGPARITY-TRACE 1
@@ -593,6 +598,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut scenario_path = None;
     let mut trace_path = None;
     let mut mesh_dir = String::new();
+    let mut local_frames = None;
+    let mut match_reference_goal_order = false;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -610,6 +617,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                 mesh_dir = args[i + 1].clone();
                 i += 2;
             }
+            "--local-frames" if i + 1 < args.len() && local_frames.is_none() => {
+                local_frames = Some(Path::new(&args[i + 1]));
+                i += 2;
+            }
+            "--match-reference-goal-order" => {
+                match_reference_goal_order = true;
+                i += 1;
+            }
             other => return Err(format!("unknown or incomplete argument: {other}").into()),
         }
     }
@@ -624,11 +639,27 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
     }
 
+    if local_frames.is_some() && match_reference_goal_order {
+        return Err("choose either local frames or matching goal order".into());
+    }
+
     if scenario.mode != GameMode::TheVoid {
         if mesh_dir.is_empty() {
             return Err("Soccar scenarios need --mesh-dir".into());
         }
-        rocketsim::init(&mesh_dir, true)?;
+        if (local_frames.is_some() || match_reference_goal_order)
+            && scenario.mode != GameMode::Soccar
+        {
+            return Err("local frame overrides only support Soccar scenarios".into());
+        }
+        let mesh_dir = Path::new(&mesh_dir);
+        if let Some(path) = local_frames {
+            local_frames::init(mesh_dir, path)?;
+        } else if match_reference_goal_order {
+            local_frames::init_reference_goal_order(mesh_dir)?;
+        } else {
+            rocketsim::init(mesh_dir, true)?;
+        }
     }
 
     let config = ArenaConfig::new(scenario.mode)
