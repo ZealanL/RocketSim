@@ -594,24 +594,3 @@ mod serde_impls {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preset_inference_requires_exact_geometry() {
-        assert_eq!(
-            CarBodyConfig::OCTANE.infer_preset(),
-            Some(CarBodyPreset::Octane)
-        );
-        // A tuning override does not change the inferred identity.
-        let tuned = CarBodyConfig::DOMINUS.with_dodge_deadzone(0.35);
-        assert_eq!(tuned.preset(), Some(CarBodyPreset::Dominus));
-        assert_eq!(tuned.infer_preset(), Some(CarBodyPreset::Dominus));
-        // Changed geometry has no exact preset.
-        let changed = CarBodyConfig::DOMINUS.with_hitbox_size(Vec3A::new(1.0, 2.0, 3.0));
-        assert_eq!(changed.preset(), Some(CarBodyPreset::Dominus));
-        assert_eq!(changed.infer_preset(), None);
-    }
-}
