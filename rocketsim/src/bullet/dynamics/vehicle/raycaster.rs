@@ -49,7 +49,9 @@ impl VehicleRaycaster {
             {
                 let rb = &collision_world.bodies()[co_idx];
                 if rb.has_contact_response() {
-                    let normal = ray_callback.hit_normal_world[i].normalize_or_zero();
+                    // The ray already provides a unit normal. Normalizing it
+                    // again can change the suspension and friction impulses.
+                    let normal = ray_callback.hit_normal_world[i];
                     let mut point = ray_callback.hit_point_world[i];
                     // A flat static floor hit uses the ray/plane intersection.
                     // The mesh hit point can carry triangle rounding at the

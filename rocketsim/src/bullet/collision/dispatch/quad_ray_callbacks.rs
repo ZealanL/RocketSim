@@ -187,9 +187,17 @@ impl<T: QuadRayResultCallback> BridgeTriQuadRayCallback<'_, T> {
     fn process_triangle(&mut self, triangle: &TriangleShape, lambda_max: &mut f32, ray_idx: usize) {
         const EDGE_TOLERANCE: f32 = -0.0001;
 
-        let dist = triangle.points[0].dot(triangle.normal);
-        let dist_a = triangle.normal.dot(self.from[ray_idx]) - dist;
-        let dist_b = triangle.normal.dot(self.to[ray_idx]) - dist;
+        // Test the plane with the unnormalized face cross product. The plane
+        // distance and the intersection fraction then use the same face
+        // vector. Pre-normalizing the face first changes the hit fraction by
+        // more than one ULP, and the contact point moves with it.
+        let face = (triangle.points[1] - triangle.points[0])
+            .cross(triangle.points[2] - triangle.points[0]);
+        let edge_tolerance = EDGE_TOLERANCE * face.length_squared();
+
+        let dist = triangle.points[0].dot(face);
+        let dist_a = face.dot(self.from[ray_idx]) - dist;
+        let dist_b = face.dot(self.to[ray_idx]) - dist;
         if dist_a * dist_b >= 0.0 {
             return; // same sign
         }
@@ -202,22 +210,24 @@ impl<T: QuadRayResultCallback> BridgeTriQuadRayCallback<'_, T> {
             return;
         }
 
-        let point = self.from[ray_idx].lerp(self.to[ray_idx], distance);
+        // Keep the subtraction and scaling order for the inside test point.
+        let s = 1.0 - distance;
+        let point = s * self.from[ray_idx] + distance * self.to[ray_idx];
         let v0p = triangle.points[0] - point;
         let v1p = triangle.points[1] - point;
         let cp0 = v0p.cross(v1p);
-        if cp0.dot(triangle.normal) < EDGE_TOLERANCE {
+        if cp0.dot(face) < edge_tolerance {
             return;
         }
 
         let v2p = triangle.points[2] - point;
         let cp1 = v1p.cross(v2p);
-        if cp1.dot(triangle.normal) < EDGE_TOLERANCE {
+        if cp1.dot(face) < edge_tolerance {
             return;
         }
 
         let cp2 = v2p.cross(v0p);
-        if cp2.dot(triangle.normal) < EDGE_TOLERANCE {
+        if cp2.dot(face) < edge_tolerance {
             return;
         }
 

@@ -30,6 +30,19 @@ fn segment_sqr_distance(from: Vec3A, to: Vec3A, p: Vec3A, nearest: &mut Vec3A) -
     diff.dot(diff)
 }
 
+/// Face normal from the vertex order `a -> b -> c`.
+///
+/// Normalization multiplies by `1 / length`. Division rounds differently
+/// for some triangles and changes the emitted contact normal by one ULP.
+#[inline]
+fn triangle_normal(a: Vec3A, b: Vec3A, c: Vec3A) -> Vec3A {
+    let e1 = b - a;
+    let e2 = c - a;
+    let n = e1.cross(e2);
+    let inv_len = 1.0 / (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+    Vec3A::new(n.x * inv_len, n.y * inv_len, n.z * inv_len)
+}
+
 /// A triangle made from 3 points.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TriangleShape {
@@ -58,13 +71,7 @@ impl TriangleShape {
 
     /// Create a new triangle from 3 points.
     pub fn new(points: [Vec3A; 3]) -> Self {
-        let edges = [
-            points[1] - points[0],
-            points[2] - points[1],
-            points[0] - points[2],
-        ];
-
-        let normal = edges[0].cross(-edges[2]).normalize();
+        let normal = triangle_normal(points[0], points[1], points[2]);
 
         Self { points, normal }
     }
