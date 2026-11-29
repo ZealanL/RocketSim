@@ -90,25 +90,44 @@ fn quantize_quat_components(components: Vec3A) -> Vec3A {
 
 fn quantize_quat(q_in: Quat) -> Quat {
     let q = normalize_quat(q_in, 1e-8);
-    let c = [q.x, q.y, q.z, q.w];
-    let a = [c[0].abs(), c[1].abs(), c[2].abs(), c[3].abs()];
 
-    let i01 = if a[0] < a[1] { 1 } else { 0 };
-    let i23 = if a[2] < a[3] { 3 } else { 2 };
-    let big = if a[i01] >= a[i23] { i01 } else { i23 };
-    let sign = if c[big] < 0.0 { -1.0 } else { 1.0 };
+    let c0 = q.x;
+    let c1 = q.y;
+    let c2 = q.z;
+    let c3 = q.w;
+    let a0 = c0.abs();
+    let a1 = c1.abs();
+    let a2 = c2.abs();
+    let a3 = c3.abs();
 
-    let mut d_input = [0.0; 3];
-    let mut n = 0;
-    for (i, &value) in c.iter().enumerate() {
-        if i != big {
-            d_input[n] = value * sign;
-            n += 1;
-        }
-    }
+    // Keep the original comparison order and tie rules. A tie between the
+    // first pair picks the first lane. A tie between the two pairs picks the
+    // first pair.
+    let i01 = if a0 < a1 { 1 } else { 0 };
+    let i23 = if a2 < a3 { 3 } else { 2 };
+    let best01 = if i01 == 1 { a1 } else { a0 };
+    let best23 = if i23 == 3 { a3 } else { a2 };
+    let pick01 = best01 >= best23;
+    let big = if pick01 { i01 } else { i23 };
+    let big_c = if pick01 {
+        if i01 == 0 { c0 } else { c1 }
+    } else if i23 == 2 {
+        c2
+    } else {
+        c3
+    };
+    let sign = if big_c < 0.0 { -1.0 } else { 1.0 };
 
-    let d = quantize_quat_components(Vec3A::from_array(d_input)).to_array();
+    // Pack the three lanes that are not the largest one. The order is the
+    // ascending source order that the removed-index loop produced. Keep the
+    // same value times sign multiply.
+    let d0 = if big == 0 { c1 } else { c0 };
+    let d1 = if big <= 1 { c2 } else { c1 };
+    let d2 = if big < 3 { c3 } else { c2 };
 
+    let d = quantize_quat_components(Vec3A::new(d0 * sign, d1 * sign, d2 * sign)).to_array();
+
+    // Keep the left-to-right subtraction order for the rest term.
     let rest = ((1.0 - d[0] * d[0]) - d[1] * d[1]) - d[2] * d[2];
 
     debug_assert!(
@@ -117,20 +136,27 @@ fn quantize_quat(q_in: Quat) -> Quat {
     );
 
     let dropped = rest.sqrt();
-    let mut o = [0.0; 4];
-    n = 0;
 
-    for (i, slot) in o.iter_mut().enumerate() {
-        *slot = if i == big {
-            dropped
-        } else {
-            let value = d[n];
-            n += 1;
-            value
-        };
-    }
+    // Scatter the packed lanes back around the dropped lane. Each source
+    // index keeps the same lane value that the scatter loop gave it.
+    let o0 = if big == 0 { dropped } else { d[0] };
+    let o1 = if big == 1 {
+        dropped
+    } else if big == 0 {
+        d[0]
+    } else {
+        d[1]
+    };
+    let o2 = if big == 2 {
+        dropped
+    } else if big == 3 {
+        d[2]
+    } else {
+        d[1]
+    };
+    let o3 = if big == 3 { dropped } else { d[2] };
 
-    normalize_quat(Quat::from_xyzw(o[0], o[1], o[2], o[3]), 1e-8)
+    normalize_quat(Quat::from_xyzw(o0, o1, o2, o3), 1e-8)
 }
 
 /// Snap a position in Unreal units to the tick-start grid.
