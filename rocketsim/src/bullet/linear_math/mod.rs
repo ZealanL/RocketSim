@@ -9,6 +9,7 @@ pub(super) use affine_ext::AffineExt;
 pub(super) use game_rotation::bullet_quat_from_basis_columns;
 pub(crate) use game_rotation::{
     basis_columns_from_quat, integrate_orientation_basis, normalize_quat, quat_from_basis_columns,
+    rot_mat_from_quat,
 };
 pub(super) use obb::Obb;
 pub(super) use quat_ext::QuatExt;

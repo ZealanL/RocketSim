@@ -629,6 +629,14 @@ pub mod curves {
         (4600., 0.30),
     ]);
 
+    // Interpolate the impulse before scaling by mass to retain its low bits.
+    pub(crate) const BUMP_IMPULSE_GROUND: LinearPieceCurve<3> =
+        LinearPieceCurve::new([(0.0, 150.0), (1400.0, 200_000.0), (2200.0, 275_000.0)]);
+    pub(crate) const BUMP_IMPULSE_AIR: LinearPieceCurve<3> =
+        LinearPieceCurve::new([(0.0, 150.0), (1400.0, 250_000.0), (2200.0, 350_000.0)]);
+    pub(crate) const BUMP_IMPULSE_UP: LinearPieceCurve<3> =
+        LinearPieceCurve::new([(0.0, 50.0), (1400.0, 50_000.0), (2200.0, 75_000.0)]);
+
     pub const BUMP_VEL_AMOUNT_GROUND: LinearPieceCurve<3> = LinearPieceCurve::new([
         (0., (150.0 / 180.0)),
         (1400., (200000.0 / 180.0)),

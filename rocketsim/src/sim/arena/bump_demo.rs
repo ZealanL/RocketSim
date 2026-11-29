@@ -9,8 +9,14 @@ use sweep::get_time_of_impact_poses;
 use super::{Arena, ContactGeometry};
 use crate::{
     CarBodyConfig, CarState, DemoMode,
-    consts::{self, BT_TO_UU, TICK_TIME, UU_TO_BT},
-    sim::{ArenaEvent, CarHitCarEvent},
+    consts::{
+        self, BT_TO_UU, TICK_TIME, UU_TO_BT,
+        curves::{BUMP_IMPULSE_AIR, BUMP_IMPULSE_GROUND, BUMP_IMPULSE_UP},
+    },
+    sim::{
+        ArenaEvent, CarHitCarEvent,
+        quantize::{demolished_rot_mat, tick_start_up_axis},
+    },
 };
 
 /// Result of the same-tick demolition gate for one contact direction.
@@ -171,6 +177,7 @@ impl Arena {
             if is_demo {
                 let contact_point = event_point();
 
+                victim.state.phys.rot_mat = demolished_rot_mat(victim.state.cache.tick_start_basis);
                 victim.demolish(self.config.mutators.respawn_delay);
                 victim.state.cache.demo_tick = self.tick_count;
                 victim.state.cache.demoer_idx = Some(attacker_idx);
@@ -210,24 +217,23 @@ impl Arena {
             );
 
             if bumper {
-                use consts::curves;
-
                 let ground_hit = victim_state.cache.is_on_ground;
                 let attacker_speed = attacker_state.phys.vel.length().min(2200.0);
                 let bump_impulse = if ground_hit {
                     // Grounded victim: Ground and Z curves on total attacker speed.
-                    let base_scale = curves::BUMP_VEL_AMOUNT_GROUND.get_output(attacker_speed);
-                    let upward_force = curves::BUMP_UPWARD_VEL_AMOUNT.get_output(attacker_speed);
-                    let hit_up_dir = victim_state.phys.rot_mat.z_axis;
+                    let base_scale = BUMP_IMPULSE_GROUND.get_output(attacker_speed);
+                    let upward_force = BUMP_IMPULSE_UP.get_output(attacker_speed);
+                    let hit_up_dir = tick_start_up_axis(victim_state.cache.tick_start_basis);
 
                     (vel_dir * base_scale) + (hit_up_dir * upward_force)
                 } else {
                     // Airborne victim: Air curve on total attacker speed; no up term.
-                    vel_dir * curves::BUMP_VEL_AMOUNT_AIR.get_output(attacker_speed)
+                    vel_dir * BUMP_IMPULSE_AIR.get_output(attacker_speed)
                 };
 
                 victim.vel_impulse_cache +=
-                    bump_impulse * self.config.mutators.bump_force_scale * UU_TO_BT;
+                    ((bump_impulse * self.config.mutators.bump_force_scale) * UU_TO_BT)
+                        * (1.0 / self.config.mutators.car_mass);
             }
 
             // The game's next bump needs the physics time strictly past the cooldown: half a tick longer.

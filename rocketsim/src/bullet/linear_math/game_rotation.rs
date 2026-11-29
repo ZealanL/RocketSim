@@ -142,6 +142,37 @@ pub(crate) fn basis_columns_from_quat(q: Quat) -> Mat3A {
     )
 }
 
+/// Convert a quaternion to the exported rotation matrix.
+///
+/// Normalize the quaternion, then build each column from the doubled-product
+/// form. A demolished car exports this matrix form of its frozen rotation.
+#[must_use]
+pub(crate) fn rot_mat_from_quat(q: Quat) -> Mat3A {
+    let n = (q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z).sqrt();
+    let s = if n > 0.0 { 1.0 / n } else { 1.0 };
+    let w = q.w * s;
+    let x = q.x * s;
+    let y = q.y * s;
+    let z = q.z * s;
+    Mat3A::from_cols(
+        Vec3A::new(
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y + w * z),
+            2.0 * (x * z - w * y),
+        ),
+        Vec3A::new(
+            2.0 * (x * y - w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z + w * x),
+        ),
+        Vec3A::new(
+            2.0 * (x * z + w * y),
+            2.0 * (y * z - w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ),
+    )
+}
+
 /// Normalize a quaternion with scalar arithmetic.
 ///
 /// Return the identity when the squared length is NaN or is not greater than

@@ -1,11 +1,13 @@
 use std::f32::consts::SQRT_2;
 
-use glam::{Quat, Vec3A};
+use glam::{Mat3A, Quat, Vec3A};
 
 use crate::{
     bullet::{
         dynamics::rigid_body::{CollisionFlags, RigidBody},
-        linear_math::{basis_columns_from_quat, normalize_quat, quat_from_basis_columns},
+        linear_math::{
+            basis_columns_from_quat, normalize_quat, quat_from_basis_columns, rot_mat_from_quat,
+        },
     },
     consts::{
         BT_TO_UU, UU_TO_BT,
@@ -13,6 +15,7 @@ use crate::{
         quantize,
     },
     shared::round_ties_even_vec3a,
+    sim::ue3::auto_flip_up,
 };
 
 /// An extension of `Vec3A::signum` that keeps zero-components as zero (regardless of sign bit).
@@ -175,6 +178,30 @@ pub(super) fn velocity_uu(vel: Vec3A) -> Vec3A {
 /// Leave orientation unchanged when angular motion is disabled.
 pub(super) fn quantize(body: &mut RigidBody) {
     quantize_from_vel_uu(body, body.lin_vel * BT_TO_UU);
+}
+
+/// Exported rotation matrix for a car that becomes demolished in this tick.
+///
+/// Build the matrix from the frozen tick-start quaternion, not from the
+/// tick-start basis.
+pub(super) fn demolished_rot_mat(tick_start_basis: Mat3A) -> Mat3A {
+    let rot = tick_start_quat(tick_start_basis);
+    rot_mat_from_quat(rot)
+}
+
+/// Up direction for a grounded bump at the tick start.
+///
+/// Use the rotator form of the tick-start quaternion, not the basis columns.
+pub(super) fn tick_start_up_axis(tick_start_basis: Mat3A) -> Vec3A {
+    auto_flip_up(tick_start_quat(tick_start_basis))
+}
+
+fn tick_start_quat(tick_start_basis: Mat3A) -> Quat {
+    quantize_quat(quat_from_basis_columns(
+        tick_start_basis.x_axis,
+        tick_start_basis.y_axis,
+        tick_start_basis.z_axis,
+    ))
 }
 
 /// Cap the car's speed in Unreal units before snapping to the grid.
