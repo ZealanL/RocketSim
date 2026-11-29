@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import compare
+import matrix
 
 
 SCHEMA = """# RGPARITY-TRACE 1
@@ -33,6 +35,82 @@ def write_trace(path: Path, ball_bits: str, car_bits: str = "0x00000000") -> Non
         + f"record 0 ball -1 {ball_bits}\n"
         + f"record 0 car 0 {car_bits}\n",
         encoding="utf-8",
+    )
+
+
+def scenario_fixture(
+    root: Path,
+    names: tuple[str, ...],
+    checks: tuple[compare.TraceCheck, ...] = (),
+    ticks: int = 0,
+    cars: int = 1,
+) -> list[tuple[compare.Scenario, Path]]:
+    written = []
+    for name in names:
+        scenario_path = root / f"{name}.rgp"
+        scenario_path.write_bytes(b"scenario")
+        scenario = compare.Scenario(
+            name=name,
+            mode=0,
+            ticks=ticks,
+            no_ball_rot=0,
+            ball=compare.BallInput(),
+            cars=[
+                compare.CarSpec(team=0, state=compare.grounded_state())
+                for _ in range(cars)
+            ],
+            controls=lambda tick, index: compare.Controls(),
+            checks=checks,
+        )
+        written.append((scenario, scenario_path))
+    return written
+
+
+def fake_worker(fail: set[Path] | None = None, ball_bits: str = "0x3f800000"):
+    """Mock the worker subprocess. Record executables and write valid traces."""
+    calls: list[Path] = []
+    failed = fail or set()
+
+    def run(command, **kwargs):
+        executable = Path(command[0])
+        trace_path = Path(command[command.index("--trace") + 1])
+        calls.append(executable)
+        if executable in failed:
+            return SimpleNamespace(
+                returncode=1, stdout="worker stdout\n", stderr="worker stderr\n"
+            )
+        write_trace(trace_path, ball_bits)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    return run, calls
+
+
+def summary_run(
+    name: str,
+    stepped: dict[str, dict[str, int]] | None = None,
+    *,
+    ok: bool = True,
+    error: str | None = None,
+    comparison_error: str | None = None,
+    comparison_missing: bool = False,
+) -> compare.ScenarioRun:
+    """Build one run for the car stepped-tick score."""
+    comparison = None
+    if not comparison_missing:
+        comparison = compare.Comparison(
+            reference_path=Path(f"{name}.reference.trace"),
+            candidate_path=Path(f"{name}.candidate.trace"),
+            ok=ok,
+            stepped_physical_by_entity=stepped or {},
+            error=comparison_error,
+        )
+    return compare.ScenarioRun(
+        name=name,
+        scenario_path=Path(f"{name}.rgp"),
+        reference_trace=Path(f"{name}.reference.trace"),
+        candidate_trace=Path(f"{name}.candidate.trace"),
+        comparison=comparison,
+        error=error,
     )
 
 
@@ -67,6 +145,12 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(result.physical_exact, 4)
             self.assertEqual(result.physical_records, 4)
             self.assertEqual(result.whole_records_exact, 3)
+            # The stepped boost mismatch is not a physical field. Each body
+            # still has an exact stepped physical tick. Tick 0 is excluded.
+            self.assertEqual(
+                result.stepped_physical_by_entity,
+                {"ball": {"exact": 1, "total": 1}, "car": {"exact": 1, "total": 1}},
+            )
             assert result.first is not None
             self.assertEqual(result.first.tick, 1)
             self.assertEqual(result.first.field_name, "boost")
@@ -93,6 +177,13 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(result.tick0_exact, 1)
             self.assertEqual(result.tick0_records, 2)
             self.assertEqual(result.stepping_records, 0)
+            # The import difference is visible in the all-tick physical
+            # summary and absent from the stepped summary.
+            self.assertEqual(
+                result.physical_by_entity,
+                {"ball": {"exact": 0, "total": 1}, "car": {"exact": 1, "total": 1}},
+            )
+            self.assertEqual(result.stepped_physical_by_entity, {})
             assert result.tick0_first is not None
             self.assertEqual(result.tick0_first.field_name, "pos.x")
 
@@ -112,8 +203,22 @@ class CompareTests(unittest.TestCase):
             root = Path(tmp)
             reference = root / "reference.trace"
             candidate = root / "candidate.trace"
-            write_trace(reference, "0x00000000")
-            write_trace(candidate, "0x80000000")
+            reference.write_text(
+                SCHEMA
+                + "record 0 ball -1 0x00000000\n"
+                + "record 0 car 0 0x00000000\n"
+                + "record 1 ball -1 0x00000000\n"
+                + "record 1 car 0 0x00000000\n",
+                encoding="utf-8",
+            )
+            candidate.write_text(
+                SCHEMA
+                + "record 0 ball -1 0x80000000\n"
+                + "record 0 car 0 0x00000000\n"
+                + "record 1 ball -1 0x80000000\n"
+                + "record 1 car 0 0x00000000\n",
+                encoding="utf-8",
+            )
             result = compare.compare_traces(reference, candidate)
             self.assertFalse(result.ok)
             self.assertIsNotNone(result.first)
@@ -121,6 +226,12 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(result.first.field_name, "pos.x")
             self.assertEqual(result.first.reference, 0x00000000)
             self.assertEqual(result.first.candidate, 0x80000000)
+            # Signed zero is a physical mismatch at the stepped tick. The
+            # identical tick 0 sign difference is not part of this summary.
+            self.assertEqual(
+                result.stepped_physical_by_entity,
+                {"ball": {"exact": 0, "total": 1}, "car": {"exact": 1, "total": 1}},
+            )
 
     def test_missing_record_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -189,6 +300,98 @@ class CompareTests(unittest.TestCase):
             self.assertIsNotNone(result.error)
 
 
+class CarTickScoreTests(unittest.TestCase):
+    def test_weighted_car_counts(self) -> None:
+        self.assertEqual(
+            matrix.car_tick_score(
+                [
+                    summary_run("one", {"car": {"exact": 1, "total": 1}}),
+                    summary_run("two", {"car": {"exact": 0, "total": 1}}),
+                ],
+                {"one", "two"},
+            ),
+            "50.00% (1/2)",
+        )
+        self.assertEqual(
+            matrix.car_tick_score(
+                [
+                    summary_run("large", {"car": {"exact": 999, "total": 1000}}),
+                    summary_run("other", {"car": {"exact": 1, "total": 1000}}),
+                ],
+                {"large", "other"},
+            ),
+            "50.00% (1,000/2,000)",
+        )
+
+    def test_unrelated_errors_and_results_are_excluded(self) -> None:
+        runs = [
+            summary_run(
+                "named",
+                {"car": {"exact": 1, "total": 2}, "ball": {"exact": 0, "total": 5}},
+                ok=False,
+            ),
+            summary_run("worker-failure", {"car": {"exact": 0, "total": 9}}, error="failed"),
+            summary_run(
+                "trace-failure",
+                {"car": {"exact": 0, "total": 9}},
+                comparison_error="bad trace",
+            ),
+            summary_run("other", {"car": {"exact": 0, "total": 100}}, ok=False),
+        ]
+        self.assertEqual(matrix.car_tick_score(runs, {"named"}), "50.00% (1/2)")
+
+    def test_missing_or_invalid_named_run_is_incomplete(self) -> None:
+        valid = summary_run("valid", {"car": {"exact": 2, "total": 3}})
+        cases = (
+            ("missing", [valid], {"valid", "missing"}),
+            (
+                "worker failure",
+                [valid, summary_run("bad", {"car": {"exact": 2, "total": 3}}, error="failed")],
+                {"valid", "bad"},
+            ),
+            (
+                "trace failure",
+                [
+                    valid,
+                    summary_run(
+                        "bad",
+                        {"car": {"exact": 2, "total": 3}},
+                        comparison_error="bad trace",
+                    ),
+                ],
+                {"valid", "bad"},
+            ),
+            (
+                "no comparison",
+                [valid, summary_run("bad", comparison_missing=True)],
+                {"valid", "bad"},
+            ),
+            ("no runs", [], {"missing"}),
+        )
+        for label, runs, names in cases:
+            with self.subTest(label=label):
+                self.assertEqual(matrix.car_tick_score(runs, names), "incomplete")
+
+    def test_n_a_without_relevant_car_steps(self) -> None:
+        cases = (
+            ("empty names", [summary_run("a", {"car": {"exact": 1, "total": 1}})], set()),
+            ("empty runs", [], set()),
+            ("zero car total", [summary_run("a", {"car": {"exact": 0, "total": 0}})], {"a"}),
+            ("ball only", [summary_run("a", {"ball": {"exact": 0, "total": 4}})], {"a"}),
+            (
+                "unrelated car steps",
+                [
+                    summary_run("a", {"car": {"exact": 0, "total": 0}}),
+                    summary_run("b", {"car": {"exact": 9, "total": 9}}),
+                ],
+                {"a"},
+            ),
+        )
+        for label, runs, names in cases:
+            with self.subTest(label=label):
+                self.assertEqual(matrix.car_tick_score(runs, names), "n/a")
+
+
 class TraceCommandTests(unittest.TestCase):
     def test_trace_command_uses_the_strict_comparator(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -213,6 +416,145 @@ class ExitCodeTests(unittest.TestCase):
         self.assertEqual(compare.overall_exit_code([different], False), 1)
         self.assertEqual(compare.overall_exit_code([different], True), 0)
         self.assertEqual(compare.overall_exit_code([invalid], True), 1)
+
+
+class RunCandidatesTests(unittest.TestCase):
+    def test_one_reference_run_is_shared_by_every_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenarios = scenario_fixture(root, ("first", "second"))
+            reference_bin = root / "reference"
+            candidate_bins = {"sat": root / "sat", "gjk": root / "gjk"}
+            worker, calls = fake_worker()
+            with (
+                mock.patch.object(compare.subprocess, "run", side_effect=worker),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                runs = compare.run_candidates(
+                    scenarios, reference_bin, candidate_bins, None,
+                    root / "out", 5.0, 0,
+                )
+
+            # Each scenario runs the reference once, before both candidates.
+            self.assertEqual(
+                calls,
+                [
+                    reference_bin,
+                    candidate_bins["sat"],
+                    candidate_bins["gjk"],
+                    reference_bin,
+                    candidate_bins["sat"],
+                    candidate_bins["gjk"],
+                ],
+            )
+            for index, (scenario, _) in enumerate(scenarios):
+                shared = root / "out" / "reference" / f"{scenario.name}.trace"
+                sat = runs["sat"][index]
+                gjk = runs["gjk"][index]
+                self.assertEqual(sat.reference_trace, shared)
+                self.assertEqual(gjk.reference_trace, shared)
+                self.assertEqual(sat.reference_trace, gjk.reference_trace)
+                for run in (sat, gjk):
+                    self.assertIsNone(run.error)
+                    assert run.comparison is not None
+                    self.assertTrue(run.comparison.ok)
+
+    def test_reference_coverage_checks_apply_to_every_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            check = compare.TraceCheck(
+                0, "ball", -1, "pos.x",
+                lambda value: value < 0, "wall rebound",
+            )
+            scenarios = scenario_fixture(root, ("coverage",), checks=(check,))
+            candidate_bins = {"sat": root / "sat", "gjk": root / "gjk"}
+            worker, _ = fake_worker()
+            with (
+                mock.patch.object(compare.subprocess, "run", side_effect=worker),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                runs = compare.run_candidates(
+                    scenarios, root / "reference", candidate_bins, None,
+                    root / "out", 5.0, 0,
+                )
+
+            # A consumed check would leave the second candidate unchecked.
+            for label in candidate_bins:
+                run = runs[label][0]
+                self.assertIsNone(run.error)
+                assert run.comparison is not None
+                self.assertIsNotNone(run.comparison.error)
+                self.assertIn("wall rebound", run.comparison.error)
+                self.assertEqual(compare.overall_exit_code([run], True), 1)
+
+    def test_reference_failure_rejects_stale_trace_and_skips_candidates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenarios = scenario_fixture(root, ("broken_reference",))
+            reference_bin = root / "reference"
+            candidate_bins = {"sat": root / "sat", "gjk": root / "gjk"}
+            stale = root / "out" / "reference" / "broken_reference.trace"
+            stale.parent.mkdir(parents=True)
+            write_trace(stale, "0x3f800000")
+            worker, calls = fake_worker(fail={reference_bin})
+            with (
+                mock.patch.object(compare.subprocess, "run", side_effect=worker),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                runs = compare.run_candidates(
+                    scenarios, reference_bin, candidate_bins, None,
+                    root / "out", 5.0, 0,
+                )
+
+            # A failed reference is not rerun per candidate.
+            self.assertEqual(calls, [reference_bin])
+            # The stale trace is removed, so it cannot be accepted.
+            self.assertFalse(stale.exists())
+            for label in candidate_bins:
+                run = runs[label][0]
+                self.assertIsNone(run.comparison)
+                self.assertIsNotNone(run.error)
+                self.assertIn("failed with exit 1", run.error)
+                self.assertEqual(run.reference_trace, stale)
+                self.assertEqual(compare.overall_exit_code([run], True), 1)
+
+    def test_candidate_failure_rejects_stale_trace_and_keeps_other_results(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenarios = scenario_fixture(root, ("broken_candidate",))
+            reference_bin = root / "reference"
+            candidate_bins = {"sat": root / "sat", "gjk": root / "gjk"}
+            stale = root / "out" / "sat" / "broken_candidate.trace"
+            stale.parent.mkdir(parents=True)
+            write_trace(stale, "0x3f800000")
+            worker, calls = fake_worker(fail={candidate_bins["sat"]})
+            with (
+                mock.patch.object(compare.subprocess, "run", side_effect=worker),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                runs = compare.run_candidates(
+                    scenarios, reference_bin, candidate_bins, None,
+                    root / "out", 5.0, 0,
+                )
+
+            self.assertEqual(
+                calls,
+                [reference_bin, candidate_bins["sat"], candidate_bins["gjk"]],
+            )
+            failed = runs["sat"][0]
+            # The stale candidate trace is removed, so it cannot be accepted.
+            self.assertFalse(stale.exists())
+            self.assertIsNone(failed.comparison)
+            self.assertIsNotNone(failed.error)
+            self.assertIn("failed with exit 1", failed.error)
+            self.assertEqual(compare.overall_exit_code([failed], True), 1)
+
+            passed = runs["gjk"][0]
+            self.assertIsNone(passed.error)
+            assert passed.comparison is not None
+            self.assertTrue(passed.comparison.ok)
+            self.assertTrue(failed.reference_trace.is_file())
+            self.assertEqual(failed.reference_trace, passed.reference_trace)
 
 
 class OutputLocationTests(unittest.TestCase):

@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
@@ -242,6 +243,7 @@ class Scenario:
     seed: int = 0
     notes: str = ""
     checks: tuple[TraceCheck, ...] = ()
+    exercises_mesh_contact: bool = False
 
 
 def airborne_state(**overrides) -> CarStateInput:
@@ -619,6 +621,254 @@ def scenario_definitions() -> list[Scenario]:
     ]
 
 
+def _rot_yaw(yaw_rad: float) -> tuple[float, ...]:
+    """Build a rotation matrix in the trace's forward/right/up column order."""
+    c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+    return (c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0)
+
+
+def _rot_yaw_roll(yaw_rad: float, roll_rad: float) -> tuple[float, ...]:
+    """Yaw around world Z, then roll around the local forward axis."""
+    cy, sy = math.cos(yaw_rad), math.sin(yaw_rad)
+    cr, sr = math.cos(roll_rad), math.sin(roll_rad)
+    return (cy, sy, 0.0, -sy * cr, cy * cr, sr, sy * sr, -cy * sr, cr)
+
+
+def _mesh_checks(tick: int, car: int, x_limit: float = 4010.0) -> tuple[TraceCheck, ...]:
+    return (
+        TraceCheck(tick, "car", car, "has_world_contact", bool, "car contacts mesh"),
+        TraceCheck(tick, "car", car, "pos.x", lambda v: v < x_limit, "contact occurs before the analytic side-wall plane"),
+        TraceCheck(tick, "car", car, "world_contact_normal.x", lambda v: v < 0.0, "mesh normal points away from the +X wall"),
+        TraceCheck(tick, "car", car, "world_contact_normal.z", lambda v: abs(v) > 0.1, "mesh normal has a vertical component"),
+    )
+
+
+def _corner_checks(tick: int, car: int) -> tuple[TraceCheck, ...]:
+    return (
+        TraceCheck(tick, "car", car, "has_world_contact", bool, "car contacts corner mesh"),
+        TraceCheck(tick, "car", car, "pos.x", lambda v: v < 3950.0, "corner contact starts before the analytic side-wall plane"),
+        TraceCheck(tick, "car", car, "pos.y", lambda v: v > 4000.0, "car is in the corner region"),
+        TraceCheck(tick, "car", car, "world_contact_normal.x", lambda v: v < -0.1, "corner normal has a negative X component"),
+        TraceCheck(tick, "car", car, "world_contact_normal.y", lambda v: v < -0.1, "corner normal has a negative Y component"),
+    )
+
+
+def _boost_controls(tick: int, car: int) -> Controls:
+    return Controls(boost=1)
+
+
+def _air_car(team: int, body: int, pos, vel, rot: tuple[float, ...] = IDENTITY_ROT) -> CarSpec:
+    return CarSpec(team, airborne_state(pos=pos, vel=vel, rot=rot, boost=100.0), body)
+
+
+def _ground_car(team: int, body: int, pos, vel=ZERO3) -> CarSpec:
+    return CarSpec(team, grounded_state(pos=pos, vel=vel), body)
+
+
+def _soccar(
+    name: str, ticks: int, cars: list[CarSpec], controls, notes: str, checks=(),
+    *, exercises_mesh_contact: bool = False,
+) -> Scenario:
+    return Scenario(
+        name=name,
+        mode=0,
+        ticks=ticks,
+        no_ball_rot=0,
+        ball=BallInput(pos=(0.0, -3000.0, 93.15)),
+        cars=cars,
+        controls=controls,
+        notes=notes,
+        checks=checks,
+        exercises_mesh_contact=exercises_mesh_contact,
+    )
+
+
+def _mesh_case(name: str, ticks: int, body: int, pos, vel, checks, notes: str, rot=IDENTITY_ROT) -> Scenario:
+    return _soccar(
+        name, ticks, [_air_car(0, body, pos, vel, rot)], _boost_controls, notes, checks,
+        exercises_mesh_contact=True,
+    )
+
+
+def extended_scenario_definitions() -> list[Scenario]:
+    """Return only the extended parity cases.
+
+    These cases add Soccar car-versus-mesh coverage, multi-body contact, and
+    control-edge coverage. The original 21 smoke cases stay in
+    [`scenario_definitions`]. The matrix combines both lists.
+    """
+    yaw10 = _rot_yaw(math.radians(10.0))
+    yaw15 = _rot_yaw(math.radians(15.0))
+    yaw45 = _rot_yaw(math.radians(45.0))
+    roll20 = _rot_yaw_roll(math.radians(45.0), math.radians(20.0))
+    roll30 = _rot_yaw_roll(math.radians(45.0), math.radians(30.0))
+    only_roll20 = _rot_yaw_roll(0.0, math.radians(20.0))
+    only_roll_neg25 = _rot_yaw_roll(0.0, math.radians(-25.0))
+    demo_speed = 2300.0 / math.sqrt(2.0)
+    demo_offset = 110.0 / math.sqrt(2.0)
+
+    return [
+        # Long Soccar car-versus-mesh cases.
+        _mesh_case("ext_soccar_mesh_lower_ramp", 90, 0, (3850.0, 1000.0, 100.0), (600.0, 0.0, 0.0),
+                   _mesh_checks(25, 0),
+                   "Octane boosts into the lower +X side-wall mesh near y=1000. "
+                   "The mesh contact is below x=4010, before the analytic x=4096 plane."),
+        _mesh_case("ext_soccar_mesh_seam", 90, 1, (3850.0, 0.0, 100.0), (600.0, 0.0, 0.0),
+                   _mesh_checks(20, 0),
+                   "Dominus spans the y=0 seam between the two lower +X mesh "
+                   "components. Contact occurs before the analytic side-wall plane."),
+        _mesh_case("ext_soccar_mesh_upper", 100, 3, (3820.0, 1000.0, 1800.0), (600.0, 100.0, 0.0),
+                   _mesh_checks(22, 0),
+                   "Breakout boosts into the upper +X side-wall mesh with yaw. "
+                   "The mesh contact is below x=4010, before the analytic plane.",
+                   rot=yaw10),
+        _mesh_case("ext_soccar_mesh_corner_rotated", 140, 2, (3300.0, 3800.0, 300.0), (800.0, 800.0, 0.0),
+                   _corner_checks(54, 0),
+                   "Plank boosts into the +X/+Y corner mesh with yaw 45 and roll 20. "
+                   "The corner is reached before any analytic side-wall plane.",
+                   rot=roll20),
+        _mesh_case(
+            "ext_soccar_mesh_goal_backboard", 20, 0, (0.0, 5000.0, 900.0), (0.0, 1500.0, 0.0),
+            checks=(
+                TraceCheck(8, "car", 0, "has_world_contact", bool, "car contacts the backboard"),
+                TraceCheck(8, "car", 0, "pos.x", lambda v: abs(v) < 893.0, "car is within the goal width"),
+                TraceCheck(8, "car", 0, "pos.z", lambda v: v > 800.0, "car is above the goal mouth"),
+                TraceCheck(8, "car", 0, "world_contact_normal.y", lambda v: v < -0.9, "normal points into the arena"),
+                TraceCheck(12, "car", 0, "has_world_contact", lambda v: not v, "car separates from the backboard"),
+                TraceCheck(12, "car", 0, "world_contact_normal.y", lambda v: v < -0.9, "last normal survives separation"),
+            ),
+            notes="Hit the +Y goal backboard above the goal mouth, then separate.",
+        ),
+
+        # Multi-body cases.
+        _soccar(
+            name="ext_soccar_multi_mesh_press", ticks=120,
+            cars=[
+                _air_car(0, 0, (3900.0, 0.0, 100.0), (300.0, 0.0, 0.0)),
+                _air_car(1, 4, (3850.0, -1000.0, 1800.0), (600.0, 100.0, 0.0), yaw10),
+                _air_car(0, 6, (3300.0, 3800.0, 300.0), (800.0, 800.0, 0.0), roll20),
+            ],
+            controls=_boost_controls,
+            notes=("Three cars press the lower seam, upper wall, and rotated corner. "
+                   "Checks use different contact ticks: car 0 at 20, car 1 at 30, and car 2 at 54."),
+            checks=_mesh_checks(20, 0) + _mesh_checks(30, 1) + _corner_checks(54, 2),
+            exercises_mesh_contact=True,
+        ),
+        _soccar(
+            name="ext_soccar_multi_chain", ticks=100,
+            cars=[
+                _ground_car(0, 0, (0.0, 2000.0, 17.0), (900.0, 0.0, 0.0)),
+                _ground_car(1, 1, (220.0, 2000.0, 17.0), (500.0, 0.0, 0.0)),
+                _ground_car(0, 2, (440.0, 2000.0, 17.0), (100.0, 0.0, 0.0)),
+                _ground_car(1, 3, (660.0, 2000.0, 17.0), (-100.0, 0.0, 0.0)),
+            ],
+            controls=lambda tick, car: NEUTRAL,
+            notes=("Four grounded cars close along +X and touch in sequence. "
+                   "This covers multiple car bodies and contact ordering on the floor."),
+            checks=(TraceCheck(40, "car", 0, "bump_cooldown_victim", lambda v: v != 0,
+                               "front car starts a bump cooldown"),),
+        ),
+
+        Scenario(
+            name="ext_thevoid_rotated_demo",
+            mode=1,
+            ticks=15,
+            no_ball_rot=0,
+            ball=BallInput(pos=(0.0, 3000.0, 800.0)),
+            cars=[
+                CarSpec(0, airborne_state(pos=(0.0, 0.0, 100.0), rot=yaw45,
+                                          vel=(demo_speed, demo_speed, 0.0), is_supersonic=1)),
+                CarSpec(1, airborne_state(pos=(demo_offset, demo_offset, 100.0), rot=yaw45)),
+            ],
+            controls=lambda tick, car: NEUTRAL,
+            notes="Demolish a rotated car along a 45-degree path.",
+            checks=(TraceCheck(1, "car", 1, "is_demoed", bool, "rotated victim is demoed"),),
+        ),
+
+        # Control edges.
+        _soccar(
+            name="ext_soccar_controls_ground_edges", ticks=120,
+            cars=[_ground_car(0, 0, (0.0, 0.0, 17.0))],
+            controls=lambda tick, car: (
+                Controls(throttle=1.0, steer=1.0) if tick < 30
+                else Controls(throttle=1.0, steer=-1.0, handbrake=1) if tick < 60
+                else Controls(throttle=-1.0) if tick < 90
+                else Controls(handbrake=1)
+            ),
+            notes=("Grounded throttle and steer, then opposite steer with handbrake, "
+                   "then reverse throttle, then handbrake only."),
+            checks=(TraceCheck(45, "car", 0, "handbrake_val", lambda v: v > 0.0,
+                               "handbrake state reaches the car"),),
+        ),
+        _soccar(
+            name="ext_soccar_controls_jump_flip", ticks=80,
+            cars=[_ground_car(0, 0, (0.0, 0.0, 17.0))],
+            controls=lambda tick, car: (
+                Controls(jump=1) if tick <= 2
+                else Controls(jump=1, pitch=1.0, yaw=1.0) if 9 <= tick <= 11
+                else NEUTRAL
+            ),
+            notes=("Grounded jump, release, then a second jump with pitch and yaw "
+                   "inside the flip window."),
+            checks=(TraceCheck(10, "car", 0, "has_flipped", bool, "second jump flips"),
+                    TraceCheck(10, "car", 0, "is_flipping", bool, "flip state is active")),
+        ),
+        _soccar(
+            name="ext_soccar_controls_prev_jump_clear", ticks=8,
+            cars=[CarSpec(0, grounded_state(pos=(0.0, 0.0, 17.0), has_prev_controls=1,
+                                            prev_controls=Controls(jump=0)))],
+            controls=lambda tick, car: Controls(jump=1) if tick == 0 else NEUTRAL,
+            notes="First-tick jump with a clear previous jump input.",
+            checks=(TraceCheck(1, "car", 0, "has_jumped", bool, "clear prior jump permits the jump"),),
+        ),
+        _soccar(
+            name="ext_soccar_controls_prev_jump_held", ticks=8,
+            cars=[CarSpec(0, grounded_state(pos=(0.0, 0.0, 17.0), has_prev_controls=1,
+                                            prev_controls=Controls(jump=1)))],
+            controls=lambda tick, car: Controls(jump=1) if tick == 0 else NEUTRAL,
+            notes="First-tick jump with a held previous jump input. No rising edge exists.",
+            checks=(TraceCheck(1, "car", 0, "has_jumped", lambda v: not v,
+                               "held prior jump blocks the jump"),),
+        ),
+        _soccar(
+            name="ext_soccar_controls_quantized_edges", ticks=40,
+            cars=[_ground_car(0, 0, (0.0, 0.0, 17.0)), _ground_car(1, 0, (1000.0, 0.0, 17.0))],
+            controls=lambda tick, car: (
+                Controls(throttle=0.01, steer=0.01, pitch=0.01, yaw=0.01, roll=0.01) if car == 0
+                else Controls(throttle=1.0001, steer=1.0001, pitch=1.0001, yaw=1.0001, roll=1.0001)
+            ),
+            notes=("Two cars probe the low analog boundary and the over-range clamp "
+                   "on the same tick. The cars stay far apart."),
+        ),
+
+        # Fresh one-tick probes across mesh paths, poses, speeds, and body presets.
+        _mesh_case("ext_probe_mesh_lower_ramp_octane", 1, 0, (3970.0, 1000.0, 100.0), (1200.0, 0.0, 0.0),
+                   _mesh_checks(1, 0),
+                   "One-step fresh probe: Octane reaches the lower mesh before the analytic plane."),
+        _mesh_case("ext_probe_mesh_lower_ramp_dominus_yaw", 1, 1, (3965.0, 1200.0, 100.0), (1400.0, 0.0, 0.0),
+                   _mesh_checks(1, 0),
+                   "One-step fresh probe: yawed Dominus reaches the lower mesh.", rot=yaw15),
+        _mesh_case("ext_probe_mesh_seam_plank", 1, 2, (3965.0, 0.0, 100.0), (1000.0, 0.0, 0.0),
+                   _mesh_checks(1, 0),
+                   "One-step fresh probe: Plank spans the lower mesh seam at y=0."),
+        _mesh_case("ext_probe_mesh_seam_breakout_roll", 1, 3, (3955.0, 0.0, 100.0), (1400.0, 0.0, 0.0),
+                   _mesh_checks(1, 0),
+                   "One-step fresh probe: rolled Breakout reaches the lower seam.", rot=only_roll20),
+        _mesh_case("ext_probe_mesh_upper_hybrid_yaw", 1, 4, (3945.0, 1000.0, 1770.0), (1400.0, 100.0, 0.0),
+                   _mesh_checks(1, 0),
+                   "One-step fresh probe: yawed Hybrid reaches the upper mesh.", rot=yaw10),
+        _mesh_case("ext_probe_mesh_upper_merc_roll", 1, 5, (3960.0, 1000.0, 1760.0), (1800.0, 0.0, 0.0),
+                   _mesh_checks(1, 0),
+                   "One-step fresh probe: rolled Merc reaches the upper mesh.", rot=only_roll_neg25),
+        _mesh_case("ext_probe_mesh_corner_octane_yaw", 1, 0, (3727.0, 4227.0, 250.0), (2300.0, 2300.0, 0.0),
+                   _corner_checks(1, 0),
+                   "One-step fresh probe: yawed and rolled Octane reaches the rotated corner.", rot=roll30),
+        _mesh_case("ext_probe_mesh_corner_psyclops_roll", 1, 6, (3727.0, 4227.0, 250.0), (3000.0, 3000.0, 0.0),
+                   _corner_checks(1, 0),
+                   "One-step fresh probe: rolled and yawed Psyclops reaches the corner.", rot=roll30),
+    ]
+
+
 def serialize_scenario(scenario: Scenario, scenario_id: int, max_ticks: int) -> bytes:
     ticks = min(scenario.ticks, max_ticks)
     car_count = len(scenario.cars)
@@ -780,6 +1030,7 @@ class Comparison:
     physical_exact: int = 0
     physical_first: Difference | None = None
     physical_by_entity: dict[str, dict[str, int]] = field(default_factory=dict)
+    stepped_physical_by_entity: dict[str, dict[str, int]] = field(default_factory=dict)
 
     # Tick 0 is the import stage. Later ticks are the stepping stage.
     tick0_records: int = 0
@@ -921,6 +1172,13 @@ def compare_traces(
             result.stepping_records += 1
             if not record_mismatch:
                 result.stepping_exact += 1
+
+            stepped_stats = result.stepped_physical_by_entity.setdefault(
+                entity, {"exact": 0, "total": 0}
+            )
+            stepped_stats["total"] += 1
+            if not record_physical_mismatch:
+                stepped_stats["exact"] += 1
 
     result.ok = not result.field_counts
     return result
@@ -1198,35 +1456,56 @@ def run_scenarios(
     timeout: float,
     max_ticks: int,
 ) -> list[ScenarioRun]:
-    reference_dir = output_dir / "reference"
-    candidate_dir = output_dir / "candidate"
-    reference_dir.mkdir(parents=True, exist_ok=True)
-    candidate_dir.mkdir(parents=True, exist_ok=True)
+    return run_candidates(
+        scenarios, reference_bin, {"candidate": candidate_bin}, mesh_dir,
+        output_dir, timeout, max_ticks,
+    )["candidate"]
 
-    runs: list[ScenarioRun] = []
+
+def run_candidates(
+    scenarios: list[tuple[Scenario, Path]],
+    reference_bin: Path,
+    candidate_bins: dict[str, Path],
+    mesh_dir: Path | None,
+    output_dir: Path,
+    timeout: float,
+    max_ticks: int,
+) -> dict[str, list[ScenarioRun]]:
+    reference_dir = output_dir / "reference"
+    reference_dir.mkdir(parents=True, exist_ok=True)
+    runs: dict[str, list[ScenarioRun]] = {label: [] for label in candidate_bins}
+    for label in candidate_bins:
+        (output_dir / label).mkdir(parents=True, exist_ok=True)
+
     for scenario, scenario_path in scenarios:
         name = scenario.name
         reference_trace = reference_dir / f"{name}.trace"
-        candidate_trace = candidate_dir / f"{name}.trace"
-        run = ScenarioRun(
-            name=name,
-            scenario_path=scenario_path,
-            reference_trace=reference_trace,
-            candidate_trace=candidate_trace,
-            comparison=None,
-        )
+        ticks = min(scenario.ticks, max_ticks)
+        keys = expected_record_keys(ticks, len(scenario.cars))
+        checks = tuple(check for check in scenario.checks if check.tick <= ticks)
+
+        reference_error = None
         try:
             print(f"[run] {name}: RocketGPU reference", flush=True)
             run_program(reference_bin, scenario_path, reference_trace, mesh_dir, timeout)
-            print(f"[run] {name}: RocketSim candidate", flush=True)
-            run_program(candidate_bin, scenario_path, candidate_trace, mesh_dir, timeout)
-            ticks = min(scenario.ticks, max_ticks)
-            keys = expected_record_keys(ticks, len(scenario.cars))
-            checks = (check for check in scenario.checks if check.tick <= ticks)
-            run.comparison = compare_traces(reference_trace, candidate_trace, keys, checks)
-        except (RuntimeError, subprocess.TimeoutExpired) as error:
-            run.error = str(error)
-        runs.append(run)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            reference_error = str(error)
+
+        for label, candidate_bin in candidate_bins.items():
+            candidate_trace = output_dir / label / f"{name}.trace"
+            run = ScenarioRun(name, scenario_path, reference_trace, candidate_trace, None)
+            runs[label].append(run)
+            if reference_error is not None:
+                run.error = reference_error
+                continue
+
+            try:
+                print(f"[run] {name}: RocketSim {label}", flush=True)
+                run_program(candidate_bin, scenario_path, candidate_trace, mesh_dir, timeout)
+                run.comparison = compare_traces(reference_trace, candidate_trace, keys, checks)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                run.error = str(error)
+
     return runs
 
 
@@ -1539,6 +1818,7 @@ def write_manifest(
                     "total": run.comparison.physical_records,
                     "first": difference_to_dict(run.comparison.physical_first),
                     "by_entity": run.comparison.physical_by_entity,
+                    "stepped_by_entity": run.comparison.stepped_physical_by_entity,
                 },
                 "tick0_import": {
                     "exact": run.comparison.tick0_exact,
@@ -1611,8 +1891,12 @@ def selected_scenarios(
     names: list[str] | None,
     mesh_dir: Path | None,
     skip_missing_soccar: bool,
+    *,
+    extended: bool = False,
 ) -> list[Scenario]:
     all_scenarios = scenario_definitions()
+    if extended:
+        all_scenarios.extend(extended_scenario_definitions())
     if names:
         wanted = set(names)
         unknown = wanted - {scenario.name for scenario in all_scenarios}
@@ -1635,6 +1919,7 @@ def selected_scenarios(
 
 def add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scenario", action="append", metavar="NAME")
+    parser.add_argument("--extended", action="store_true", help="include the extended parity cases")
     parser.add_argument("--max-ticks", type=int, default=1200)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--mesh-dir", type=Path)
@@ -1802,7 +2087,7 @@ def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict]:
     )
     if args.require_soccar and not soccar_available:
         raise SystemExit("Soccar collision meshes not found; cannot run Soccar scenarios")
-    scenarios = selected_scenarios(args.scenario, paths["mesh_dir"], True)
+    scenarios = selected_scenarios(args.scenario, paths["mesh_dir"], True, extended=args.extended)
     if not scenarios:
         raise SystemExit("no scenarios selected")
 
@@ -2041,7 +2326,10 @@ def command_traces(args, root: Path) -> int:
 
 
 def command_list(args, root: Path) -> int:
-    for scenario in scenario_definitions():
+    scenarios = scenario_definitions()
+    if getattr(args, "extended", False):
+        scenarios = scenarios + extended_scenario_definitions()
+    for scenario in scenarios:
         print(
             f"{scenario.name:28s} mode={'soccar' if scenario.mode == 0 else 'void':6s} "
             f"ticks={scenario.ticks:4d} cars={len(scenario.cars)} "
@@ -2055,7 +2343,7 @@ def command_list(args, root: Path) -> int:
 def command_write(args, root: Path) -> int:
     out_dir = (args.out or root / "target" / "rocketgpu-parity" / "scenarios").resolve()
     check_output_location(out_dir, root)
-    scenarios = selected_scenarios(args.scenario, None, False)
+    scenarios = selected_scenarios(args.scenario, None, False, extended=args.extended)
     written = write_scenario_files(scenarios, out_dir, args.max_ticks)
     for scenario, path in written:
         print(f"{scenario.name}: {path}")
@@ -2094,6 +2382,11 @@ def main() -> int:
     traces.set_defaults(func=command_traces)
 
     list_parser = subparsers.add_parser("list", help="list scenario definitions")
+    list_parser.add_argument(
+        "--extended",
+        action="store_true",
+        help="include the extended parity cases",
+    )
     list_parser.set_defaults(func=command_list)
 
     write = subparsers.add_parser("write", help="write scenario files only")

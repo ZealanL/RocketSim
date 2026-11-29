@@ -43,10 +43,55 @@ uses `--locked`.
 
 ---
 
-## Build
+## Compare SAT and GJK in one run
 
-Run these commands from the RocketSim root. Use a clean local checkout at the
-pin and an explicit mesh root.
+Run this command from the RocketSim root:
+
+```sh
+uv run --no-project tools/rocketgpu-parity/matrix.py \
+  --reference-source /path/to/RocketGPU \
+  --mesh-dir /path/to/collision_meshes \
+  --out target/rocketgpu-parity/matrix/local
+```
+
+The runner builds the pinned reference and two release Rust workers. The
+SAT worker uses the default collision path. The GJK worker adds
+`box-triangle-gjk`. Both builds keep the default Cargo features. The runner
+uses one scenario file and one reference trace for both workers in each case.
+
+Read the **Bit-perfect car physics** scores in the console or `REPORT.md`.
+One car tick passes only when all 18 pose and motion values match bit for bit.
+The score excludes the ball and tick 0. Each stepped car tick has equal weight.
+The report shows scores for the mesh cases, the fresh one-tick mesh probes,
+and all cases. A failed run makes its score `incomplete`.
+
+The mesh score counts every step in a mesh case, not just contact steps.
+Differences can carry forward from earlier steps or from import. Use the
+fresh one-tick probes to see results without earlier solver history. These
+scores count exact matches. They do not measure the size of an error.
+
+The report also shows strict all-field results and the first differing field
+for each build pair. Read `sat/manifest.json` and `gjk/manifest.json` for raw
+bits, field counts, binary hashes, and build features. The `scenarios/` and
+`reference/` directories hold the shared inputs and traces.
+
+- Repeat `--scenario NAME` to select cases. List names with
+  `compare.py list --extended`.
+- Omit `--out` to use a timestamped directory. An explicit output directory
+  must not exist. `--build-dir` sets the separate build cache directory.
+- Add `--allow-mismatch` to collect results without failing on bit
+  differences. Worker failures, invalid traces, and failed reference
+  coverage checks still fail the command.
+
+The matrix runs each selected case for its full length. It does not skip
+Soccar cases when meshes are missing.
+
+---
+
+## Build one Rust worker
+
+Use these commands for a single-build capture. Run them from the RocketSim
+root. Use a clean local checkout at the pin and an explicit mesh root.
 
 Check the pin:
 
@@ -85,7 +130,7 @@ compare with SAT, the default.
 
 ---
 
-## Run
+## Capture or compare one build
 
 Capture a baseline with the two binaries:
 
@@ -129,6 +174,9 @@ unless `--allow-unpinned-reference` is set. Pass the same `--rust-features`
 value to `compare` that the baseline used. `compare` compares the current
 candidate with the saved reference and with the saved candidate.
 
+Add `--extended` to `capture`, `compare`, or `write` to select the same cases
+as the matrix. These commands use only the smoke cases by default.
+
 ---
 
 ## Status and bit rules
@@ -158,7 +206,7 @@ runner runs a coverage check only when `--max-ticks` includes the check tick.
 
 ## Coverage
 
-The scenario set covers:
+The smoke cases cover:
 
 - TheVoid free motion and ball drag.
 - A rotating car, air controls, and boost.
@@ -178,8 +226,25 @@ state, respawn timer, ground and wheel contact, world contact, and previous
 controls. The ball fields include pose, rotation, velocity, and angular
 velocity.
 
-Use `compare.py list` to print the scenario names, modes, tick counts, and car
-counts.
+The extended cases add:
+
+- Continuous Soccar car contacts on the lower ramp, the side-wall seam, the
+  upper wall, the rotated corner, and the goal backboard. The backboard case
+  also checks separation and retention of the last normal.
+- A three-car mesh run, a four-car bump chain, and a 45-degree demolition.
+- Steering, handbrake, reversal, jump release, flip, and prior-input edges.
+- Eight fresh one-tick mesh probes across all seven body presets. Each probe
+  starts a new arena. It steps once near impact without earlier solver history.
+
+Reference coverage checks require contact at specific ticks and check the
+contact direction. They distinguish sloped mesh contacts from analytic plane
+contacts. The comparison still checks all candidate fields at all ticks.
+
+These cases are synthetic. They do not measure accuracy against recorded play
+or cover every contact shape and state.
+
+Use `compare.py list --extended` to print the full case list, with modes, tick
+counts, and car counts.
 
 ---
 
@@ -220,6 +285,7 @@ The committed harness is:
 - `.gitignore`
 - `CMakeLists.txt`
 - `compare.py`
+- `matrix.py`
 - `rg_parity_reference.cpp`
 - `test_compare.py`
 - `rocketsim_test/examples/rocketgpu_parity.rs`
@@ -270,5 +336,5 @@ uv run --no-project tools/rocketgpu-parity/test_compare.py
 ```
 
 The tests cover signed zero, malformed traces, missing records, schema
-mismatches, reference coverage checks, Cargo feature forwarding, reference
-pinning, and manifest feature provenance.
+mismatches, reference coverage checks, shared reference runs, worker failures,
+Cargo feature forwarding, reference pinning, and manifest feature provenance.
