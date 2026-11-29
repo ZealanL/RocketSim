@@ -17,7 +17,7 @@ use glam::{Mat3A, Vec3A};
 use super::air_control::BodyAxes;
 use crate::{
     bullet::dynamics::rigid_body::RigidBody,
-    consts::{BT_TO_UU, TICK_TIME, car::three_wheel as tuning},
+    consts::{BT_TO_UU, car::three_wheel as tuning},
     shared::math::sinf,
 };
 
@@ -72,14 +72,11 @@ pub(super) fn apply_jump_torque(rb: &mut RigidBody, tick_start_basis: Mat3A, axe
     rb.ang_vel += delta;
 }
 
-/// Apply the airborne boost angular acceleration for one tick.
+/// Return the airborne boost torque for one tick.
 ///
-/// The caller must call this only for a three-wheel body, only while it is
-/// airborne with no world contact, and only while it is boosting.
-pub(super) fn apply_air_torque(rb: &mut RigidBody, axes: BodyAxes) {
-    let Some(torque) = seeded_torque(rb.get_world_pos(), axes, tuning::BOOST_AIR_TORQUE) else {
-        return;
-    };
-
-    rb.ang_vel += torque * TICK_TIME;
+/// The caller must use this only for a three-wheel body, only while it is
+/// airborne with no world contact, and only while it is boosting. The torque
+/// is a world torque. The caller adds it through the inertia round trip.
+pub(super) fn air_torque(pos_bt: Vec3A, axes: BodyAxes) -> Option<Vec3A> {
+    seeded_torque(pos_bt, axes, tuning::BOOST_AIR_TORQUE)
 }

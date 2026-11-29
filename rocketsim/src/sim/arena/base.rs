@@ -786,7 +786,7 @@ impl Arena {
         if !self.ball_only {
             // Apply flip damping before another car's wheels read its velocity.
             for car in &mut self.cars {
-                car.apply_flip_zdamp_prepass(&mut self.bullet_world);
+                car.apply_flip_zdamp_prepass(&mut self.bullet_world, self.config.mutators.car_mass);
             }
 
             let car_config = CarTickConfig::new(&self.config.mutators);

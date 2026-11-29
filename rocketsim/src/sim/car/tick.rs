@@ -106,7 +106,11 @@ impl Car {
 
     /// Apply ongoing-flip vertical damping before wheel updates.
     /// Keep flip timers unchanged until the per-car update.
-    pub(crate) fn apply_flip_zdamp_prepass(&mut self, collision_world: &mut DiscreteDynamicsWorld) {
+    pub(crate) fn apply_flip_zdamp_prepass(
+        &mut self,
+        collision_world: &mut DiscreteDynamicsWorld,
+        car_mass: f32,
+    ) {
         if self.state.is_demoed || self.state.cache.is_on_ground || !self.state.is_flipping {
             return;
         }
@@ -119,7 +123,15 @@ impl Car {
 
         let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
         if rb.lin_vel.z < 0.0 || self.state.flip_time < car_consts::flip::Z_DAMP_END {
-            rb.lin_vel.z *= 1.0 - car_consts::flip::Z_DAMP_120;
+            // Use the quantized start velocity, not the Bullet round trip of it.
+            // The difference is one bit and it reaches the damped result.
+            let vel_uu = velocity_uu(rb.lin_vel * BT_TO_UU);
+            let dv_uu = (-vel_uu.z) * car_consts::flip::Z_DAMP_120;
+            if dv_uu.abs() >= car_consts::flip::Z_DAMP_MIN_SPEED {
+                let inv_mass = 1.0 / car_mass;
+                let impulse = (dv_uu * UU_TO_BT) * (1.0 / inv_mass);
+                rb.lin_vel.z += impulse * inv_mass;
+            }
         }
     }
 

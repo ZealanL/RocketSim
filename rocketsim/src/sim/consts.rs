@@ -303,6 +303,7 @@ pub mod car {
         use glam::Vec3A;
 
         pub const Z_DAMP_120: f32 = 0.35;
+        pub const Z_DAMP_MIN_SPEED: f32 = 1.0e-4;
         pub const Z_DAMP_START: f32 = 0.15;
         pub const Z_DAMP_END: f32 = 0.21;
         pub const TORQUE_TIME: f32 = 0.65;

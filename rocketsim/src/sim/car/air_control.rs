@@ -34,7 +34,10 @@ pub(crate) struct BodyAxes {
 ///
 /// `ang_vel` is the quantized angular velocity at tick start. `inputs` holds
 /// the quantized pitch, yaw, and roll commands. A zero `pitch_scale` removes
-/// the pitch command.
+/// the pitch command. `lead_torque` is a world torque that is added before the
+/// control and damping torque. `deferred_torque` is a world torque that is
+/// added after them. All three use torque units and join one inertia round
+/// trip, so one conversion covers them.
 ///
 /// The body keeps its world inverse inertia tensor. This function does not
 /// rebuild the tensor from the body geometry.
@@ -44,6 +47,8 @@ pub(crate) fn apply(
     ang_vel: Vec3A,
     inputs: Vec3A,
     pitch_scale: f32,
+    lead_torque: Vec3A,
+    deferred_torque: Vec3A,
 ) {
     let pitch_input = inputs.x * pitch_scale;
 
@@ -69,8 +74,10 @@ pub(crate) fn apply(
     let gate = Vec3A::splat(TORQUE_GATE);
     let apply_control = control.abs().cmpge(gate).any();
     let apply_damping = damping.abs().cmpge(gate).any();
+    let apply_lead = lead_torque != Vec3A::ZERO;
+    let apply_deferred = deferred_torque != Vec3A::ZERO;
 
-    if !apply_control && !apply_damping {
+    if !apply_lead && !apply_control && !apply_damping && !apply_deferred {
         return;
     }
 
@@ -81,6 +88,10 @@ pub(crate) fn apply(
     let inertia = world_inertia_columns(inverse_inertia);
 
     let mut torque = Vec3A::ZERO;
+    if apply_lead {
+        torque += inertia * lead_torque;
+    }
+
     if apply_control {
         torque += inertia * control;
     }
@@ -89,7 +100,28 @@ pub(crate) fn apply(
         torque += inertia * damping;
     }
 
+    if apply_deferred {
+        torque += inertia * deferred_torque;
+    }
+
     let angular_delta = inverse_inertia * torque * TICK_TIME;
+
+    body.add_impulse(Impulse::Angular(angular_delta), false, true);
+}
+
+/// Add a world torque in torque units to a body.
+///
+/// The torque keeps the world inverse inertia round trip. Use this when no air
+/// control torque applies in the same tick.
+pub(crate) fn apply_world_torque(body: &mut RigidBody, torque: Vec3A) {
+    if torque == Vec3A::ZERO {
+        return;
+    }
+
+    let inverse_inertia = body.inv_inertia_tensor_world;
+    let inertia = world_inertia_columns(inverse_inertia);
+    let torque_bt = inertia * torque;
+    let angular_delta = inverse_inertia * torque_bt * TICK_TIME;
 
     body.add_impulse(Impulse::Angular(angular_delta), false, true);
 }

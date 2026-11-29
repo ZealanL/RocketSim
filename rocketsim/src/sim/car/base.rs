@@ -270,45 +270,50 @@ impl Car {
 
         // The three-wheel body uses a position-seeded angular acceleration
         // while it is airborne and boosting with no world contact.
-        if self.config.three_wheels()
+        let lead_torque = if self.config.three_wheels()
             && allow_air
             && self.state.is_boosting
             && self.state.cache.world_contact_normal.is_none()
         {
-            super::three_wheel::apply_air_torque(rb, rotation.axes());
-        }
+            super::three_wheel::air_torque(rb.get_world_pos(), rotation.axes())
+                .unwrap_or(Vec3A::ZERO)
+        } else {
+            Vec3A::ZERO
+        };
 
-        if self.state.is_flipping && allow_dodge && self.state.flip_rel_torque != Vec3A::ZERO {
-            let rel_dodge_torque = self.state.flip_rel_torque;
+        let flip_world_torque =
+            if self.state.is_flipping && allow_dodge && self.state.flip_rel_torque != Vec3A::ZERO {
+                let rel_dodge_torque = self.state.flip_rel_torque;
 
-            let mut pitch_scale = 1.0;
+                let mut pitch_scale = 1.0;
 
-            if rel_dodge_torque.y != 0.0
-                && self.state.controls.pitch != 0.0
-                && rel_dodge_torque.y.signum() == self.state.controls.pitch.signum()
-                && phase.prev_flip_time >= flip::PITCH_CANCEL_GATE_MIN_TIME
-            {
-                pitch_scale = 1.0
-                    - quantize_axis_input(-self.state.controls.pitch)
-                        .abs()
-                        .min(1.0);
-            }
+                if rel_dodge_torque.y != 0.0
+                    && self.state.controls.pitch != 0.0
+                    && rel_dodge_torque.y.signum() == self.state.controls.pitch.signum()
+                    && phase.prev_flip_time >= flip::PITCH_CANCEL_GATE_MIN_TIME
+                {
+                    pitch_scale = 1.0
+                        - quantize_axis_input(-self.state.controls.pitch)
+                            .abs()
+                            .min(1.0);
+                }
 
-            // Round each torque component to whole units before the pitch-cancel scale.
-            let mut dodge_torque = round_ties_even_vec3a(Vec3A::new(
-                rel_dodge_torque.x * flip::TORQUE.x,
-                rel_dodge_torque.y * flip::TORQUE.y,
-                0.0,
-            ));
-            dodge_torque.y *= pitch_scale;
-            dodge_torque *= TICK_TIME;
+                // Round each torque component to whole units before the pitch-cancel scale.
+                let mut dodge_torque = round_ties_even_vec3a(Vec3A::new(
+                    rel_dodge_torque.x * flip::TORQUE.x,
+                    rel_dodge_torque.y * flip::TORQUE.y,
+                    0.0,
+                ));
+                dodge_torque.y *= pitch_scale;
 
-            let axes = rotation.axes();
-            let world_torque = (dodge_torque.y * axes.right + dodge_torque.x * axes.forward)
-                + dodge_torque.z * axes.up;
-
-            rb.add_impulse(Impulse::Angular(world_torque), false, true);
-        }
+                let axes = rotation.axes();
+                Some(
+                    (dodge_torque.y * axes.right + dodge_torque.x * axes.forward)
+                        + dodge_torque.z * axes.up,
+                )
+            } else {
+                None
+            };
 
         if allow_air && !air_blocked {
             let inputs = quantize_axis_inputs(self.state.controls.pyr());
@@ -319,12 +324,16 @@ impl Car {
             let pitch_torque_scale = if pitch_locked { 0.0 } else { 1.0 };
 
             let axes = rotation.axes();
+            // Add the seeded and flip torques to the same inertia round trip
+            // as the air control torque. One conversion keeps the low bits.
             super::air_control::apply(
                 rb,
                 axes,
                 self.state.phys.ang_vel,
                 inputs,
                 pitch_torque_scale,
+                lead_torque,
+                flip_world_torque.unwrap_or(Vec3A::ZERO),
             );
 
             let throttle_scale = if self.state.is_boosting {
@@ -341,6 +350,8 @@ impl Car {
                     * UU_TO_BT;
                 *linear_force += force;
             }
+        } else if let Some(flip_torque) = flip_world_torque {
+            super::air_control::apply_world_torque(rb, flip_torque);
         }
     }
 
