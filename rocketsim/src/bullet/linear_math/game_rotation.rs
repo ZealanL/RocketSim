@@ -10,7 +10,7 @@
 
 use std::f32::consts::FRAC_PI_4;
 
-use glam::{Mat3A, Quat, Vec3A};
+use glam::{Mat3A, Quat, Vec3A, Vec3Swizzles};
 
 use crate::shared::math::{cosf, sinf};
 
@@ -173,6 +173,38 @@ pub(crate) fn integrate_orientation_basis(
     dt: f32,
     basis_rot: Option<Quat>,
 ) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("fma") {
+            // SAFETY: The runtime check reported FMA support.
+            unsafe {
+                integrate_orientation_basis_fma(
+                    fwd,
+                    right,
+                    up,
+                    q_mirror,
+                    ang_vel_world,
+                    dt,
+                    basis_rot,
+                );
+            }
+            return;
+        }
+    }
+
+    integrate_orientation_basis_impl(fwd, right, up, q_mirror, ang_vel_world, dt, basis_rot);
+}
+
+#[inline(always)]
+fn integrate_orientation_basis_impl(
+    fwd: &mut Vec3A,
+    right: &mut Vec3A,
+    up: &mut Vec3A,
+    q_mirror: &mut Quat,
+    ang_vel_world: Vec3A,
+    dt: f32,
+    basis_rot: Option<Quat>,
+) {
     let angle_sq = (ang_vel_world.x * ang_vel_world.x + ang_vel_world.y * ang_vel_world.y)
         + ang_vel_world.z * ang_vel_world.z;
     let mut angle = angle_sq.sqrt();
@@ -187,17 +219,24 @@ pub(crate) fn integrate_orientation_basis(
         sinf(half_angle) / angle
     };
 
-    let ax = ang_vel_world.x * f;
-    let ay = ang_vel_world.y * f;
-    let az = ang_vel_world.z * f;
+    let a = ang_vel_world * f;
     let c = cosf((angle * dt) * 0.5);
 
     let o = basis_rot.unwrap_or_else(|| quat_from_basis_columns(*fwd, *right, *up));
+    // Pack the three vector terms into one lane-wise operation. Each lane keeps
+    // the product and addition order of the scalar form. Addition and
+    // multiplication are commutative in IEEE-754, so swapping the first two
+    // operands in the y and z lanes does not change the result bits.
+    let o_xyz = Vec3A::new(o.x, o.y, o.z);
+    let term0 = a * o.w + o_xyz * c;
+    let term1 = a.yzx() * o_xyz.zxy();
+    let term2 = a.zxy() * o_xyz.yzx();
+    let xyz = (term0 + term1) - term2;
     let p = Quat::from_xyzw(
-        ((ax * o.w + c * o.x) + ay * o.z) - az * o.y,
-        ((c * o.y + ay * o.w) + az * o.x) - ax * o.z,
-        ((c * o.z + az * o.w) + ax * o.y) - ay * o.x,
-        ((c * o.w - ax * o.x) - ay * o.y) - az * o.z,
+        xyz.x,
+        xyz.y,
+        xyz.z,
+        ((c * o.w - a.x * o.x) - a.y * o.y) - a.z * o.z,
     );
     *q_mirror = normalize_quat(p, -1.0);
 
@@ -205,4 +244,18 @@ pub(crate) fn integrate_orientation_basis(
     *fwd = columns.x_axis;
     *right = columns.y_axis;
     *up = columns.z_axis;
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "fma")]
+unsafe fn integrate_orientation_basis_fma(
+    fwd: &mut Vec3A,
+    right: &mut Vec3A,
+    up: &mut Vec3A,
+    q_mirror: &mut Quat,
+    ang_vel_world: Vec3A,
+    dt: f32,
+    basis_rot: Option<Quat>,
+) {
+    integrate_orientation_basis_impl(fwd, right, up, q_mirror, ang_vel_world, dt, basis_rot);
 }
