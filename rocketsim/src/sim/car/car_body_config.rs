@@ -391,6 +391,7 @@ impl CarBodyConfig {
     /// This ignores the dodge deadzone, the steering curves, and the stored
     /// preset. It returns `None` when no preset matches or when more than one
     /// preset matches.
+    #[cfg(feature = "serde")]
     pub(crate) fn infer_preset(&self) -> Option<CarBodyPreset> {
         self.preset_index().map(|idx| CarBodyPreset::ALL[idx])
     }
