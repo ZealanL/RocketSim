@@ -23,21 +23,13 @@ The frame uses the Dropshot game mode. It contains:
 - Two collision meshes in the scene metadata.
 - A non-zero `debug_tick`.
 
-## Generation
-
-Use `representative_frame()` from `rocketsim_vis/tests/support/mod.rs` in a
-copy of the 0.3 source. Call `encode_sim(&SimMsg::Frame(representative_frame()))`
-to get the expected bytes. Call `decode_sim` on those bytes and check the
-values with `assert_representative_frame`. Write the bytes to a separate
-file. Do not update the fixture from the 0.4 encoder.
-
 ## Test
 
-`rocketsim_vis/tests/protocol1_frame_fixture.rs` checks both directions:
-
-- The current encoder must reproduce the fixture bytes.
-- The current decoder must accept the bytes, report the expected values, and
-  re-encode them to the same bytes.
+`rocketsim_vis/tests/protocol1_frame_fixture.rs` decodes the fixture, checks
+selected field values, and re-encodes the frame to the same bytes. It checks the
+recorded car geometry, not the current car presets. A physics change can alter
+a preset without changing the wire layout. Do not regenerate this fixture from
+the current presets.
 
 Run it with:
 
