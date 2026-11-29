@@ -35,6 +35,10 @@ Heatseeker share the Soccar set. `TheVoid` does not need meshes.
 working directory. Use `rocketsim::init` for another directory. Use
 `init_from_mem` to supply `.cmf` byte buffers.
 
+RocketSim restores the local collision coordinates for the four matching
+Soccar goal files. This does not change the stored world vertices or require
+a separate mesh export.
+
 Load all required modes on the first successful initialization. Later calls
 do not replace the loaded meshes. You can retry a failed initialization.
 Handle its error before you create an arena. Creating an arena for an

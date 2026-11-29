@@ -17,6 +17,7 @@ use crate::{
         GameMode,
         collision_mesh_file::{
             COLLISION_MESH_BASE_PATH, COLLISION_MESH_FILE_EXTENSION, CollisionMeshFile,
+            CollisionMeshLocalFrame,
         },
     },
 };
@@ -40,7 +41,8 @@ pub(crate) static ARENA_COLLISION_MESH_FILES: RwLock<
     Option<FxHashMap<GameMode, Vec<CollisionMeshFile>>>,
 > = RwLock::new(None);
 
-/// Returns `true` after a successful [`init`]/[`init_from_default`]/[`init_from_mem`] call.
+/// Returns `true` after a successful [`init`]/[`init_from_default`]/[`init_from_mem`]/
+/// [`init_from_mem_with_local_frames`] call.
 ///
 /// Use this function to guard one-time setup in a binary that can start
 /// initialization from more than one entry point.
@@ -199,6 +201,56 @@ where
     V: IntoIterator<Item = B>,
     B: AsRef<[u8]>,
 {
+    init_from_mem_with_local_frames(
+        byte_mesh_file_map,
+        std::iter::empty::<((GameMode, u32), CollisionMeshLocalFrame)>(),
+        silent,
+    )
+}
+
+/// Returns the canonical mesh mode for a game mode.
+///
+/// `Heatseeker` and `Snowday` use the `Soccar` mesh set. Other modes keep
+/// their own set.
+fn canonical_mesh_mode(game_mode: GameMode) -> GameMode {
+    match game_mode {
+        GameMode::Heatseeker | GameMode::Snowday => GameMode::Soccar,
+        mode => mode,
+    }
+}
+
+/// Initializes RocketSim from `.cmf` bytes and exact component-local frames.
+///
+/// This function behaves like [`init_from_mem`], but it lets you supply exact
+/// local coordinates for selected components. A supplied frame replaces any
+/// built-in frame for that component.
+///
+/// Frame keys are `(game_mode, mesh_hash)`. Use the canonical mesh mode:
+/// `Heatseeker` and `Snowday` map to `Soccar`. The frame must supply one
+/// vertex per mesh vertex, in mesh order. The world vertices and the mesh
+/// hash do not change. The frame only overrides the local mesh and the
+/// component translation.
+///
+/// # Errors
+///
+/// Returns an I/O error on truncated data. Returns `InvalidInput` for a
+/// duplicate mesh mode or a duplicate frame key. Returns `InvalidData` for
+/// incomplete meshes, a frame with the wrong vertex count, a frame with a
+/// non-finite value, or a frame that matches no supplied mesh component.
+/// The function publishes no meshes on failure.
+///
+/// See [`init`] for the once-only semantics and the `silent` flag.
+pub fn init_from_mem_with_local_frames<I, V, B, F>(
+    byte_mesh_file_map: I,
+    local_frames: F,
+    silent: bool,
+) -> IoResult<()>
+where
+    I: IntoIterator<Item = (GameMode, V)>,
+    V: IntoIterator<Item = B>,
+    B: AsRef<[u8]>,
+    F: IntoIterator<Item = ((GameMode, u32), CollisionMeshLocalFrame)>,
+{
     if !silent {
         let _ = logging::try_init();
     }
@@ -214,6 +266,21 @@ where
         return Ok(());
     }
 
+    let mut local_frames_by_key: FxHashMap<(GameMode, u32), CollisionMeshLocalFrame> =
+        FxHashMap::default();
+    for ((game_mode, hash), frame) in local_frames {
+        let key = (canonical_mesh_mode(game_mode), hash);
+        if local_frames_by_key.insert(key, frame).is_some() {
+            return Err(IoError::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "local frame for {} mesh {hash:#010x} was supplied more than once",
+                    key.0.name()
+                ),
+            ));
+        }
+    }
+
     info!("Initializing RocketSim, originally by ZealanL and ported to Rust by VirxEC...");
 
     let start_time = Instant::now();
@@ -223,11 +290,10 @@ where
     let mut arena_collision_mesh_files = FxHashMap::default();
 
     for (game_mode, byte_mesh_files) in byte_mesh_file_map {
-        let game_mode = match game_mode {
-            GameMode::Heatseeker | GameMode::Snowday => GameMode::Soccar,
-            GameMode::TheVoid => continue,
-            mode => mode,
-        };
+        if game_mode == GameMode::TheVoid {
+            continue;
+        }
+        let game_mode = canonical_mesh_mode(game_mode);
         if arena_collision_mesh_files.contains_key(&game_mode) {
             return Err(IoError::new(
                 ErrorKind::InvalidInput,
@@ -240,7 +306,7 @@ where
         let mut target_hashes = game_mode.get_hashes();
 
         for (i, entry) in byte_mesh_files.into_iter().enumerate() {
-            let mesh_file = CollisionMeshFile::read_from_bytes(entry.as_ref())?;
+            let mut mesh_file = CollisionMeshFile::read_from_bytes(entry.as_ref())?;
             let hash = mesh_file.get_hash();
             let Some(hash_count) = target_hashes.get_mut(&hash) else {
                 warn!(
@@ -251,6 +317,10 @@ where
                 );
                 continue;
             };
+
+            if let Some(frame) = local_frames_by_key.remove(&(game_mode, hash)) {
+                mesh_file.set_local_frame(frame)?;
+            }
 
             if *hash_count > 0 {
                 return Err(IoError::new(
@@ -295,6 +365,21 @@ where
         }
 
         arena_collision_mesh_files.insert(game_mode, mesh_files);
+    }
+
+    if !local_frames_by_key.is_empty() {
+        let mut unused: Vec<_> = local_frames_by_key
+            .keys()
+            .map(|(mode, hash)| format!("{} {hash:#010x}", mode.name()))
+            .collect();
+        unused.sort_unstable();
+        return Err(IoError::new(
+            ErrorKind::InvalidData,
+            format!(
+                "local frame data has components that are not in the mesh set: {}",
+                unused.join(", ")
+            ),
+        ));
     }
 
     let mut arena_collision_shapes = FxHashMap::default();

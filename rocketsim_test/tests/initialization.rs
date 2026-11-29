@@ -2,7 +2,8 @@ use std::{
     collections::HashMap, fs, io::ErrorKind, path::Path, sync::mpsc, thread, time::Duration,
 };
 
-use rocketsim::{Arena, GameMode};
+use rocketsim::{Arena, CollisionMeshFile, GameMode};
+use sha2::{Digest, Sha256};
 
 type MeshMap = Vec<(GameMode, Vec<Vec<u8>>)>;
 
@@ -184,4 +185,69 @@ fn initialization_is_atomic_complete_retryable_and_once_only() {
         rocketsim::get_arena_collision_mesh_files(GameMode::Snowday).len(),
         16
     );
+}
+
+#[test]
+fn built_in_goal_frames_preserve_world_vertices() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../collision_meshes/soccar");
+    let expected = [
+        (
+            0x94fb_0d5c,
+            "92c3224da44f1a359140647845a44457df35541458b92485e7a3232bb596566a",
+        ),
+        (
+            0xdea0_7102,
+            "776c24b1231b4f7ab5437af68e4cc1cc4d5cd7875b8cb386a67487162c3941a3",
+        ),
+        (
+            0xbd4f_bea8,
+            "a2262bfa2bfacca3caf3a8334f02b9b52624056853cc33a1340a23c3a33804e6",
+        ),
+        (
+            0x39a4_7f63,
+            "c887df022d6a2b33e78a3cf8f5dd65d9cd61f4d72009781d40c32091119a06f3",
+        ),
+    ];
+
+    let mut goals = 0;
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "cmf") {
+            continue;
+        }
+        let mut bytes = fs::read(&path).unwrap();
+        let mesh = CollisionMeshFile::read_from_bytes(&bytes).unwrap();
+        let Some((_, digest)) = expected.iter().find(|(hash, _)| *hash == mesh.get_hash()) else {
+            continue;
+        };
+        goals += 1;
+
+        let actual: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != *digest {
+            assert!(mesh.local_frame().is_none(), "{}", path.display());
+            continue;
+        }
+        let frame = mesh.local_frame().unwrap();
+        for (index, (&world, &local)) in mesh.get_vertices().iter().zip(&frame.vertices).enumerate()
+        {
+            assert!(
+                (local + frame.translation).abs_diff_eq(world, 4.0e-6),
+                "{} vertex {index}: stored {world:?}, reconstructed {:?}",
+                path.display(),
+                local + frame.translation,
+            );
+        }
+
+        // A one-bit change in the first world X keeps the rounded ID but
+        // must disable the table.
+        let first_vertex = 8 + mesh.get_indices().len() * size_of::<u32>();
+        bytes[first_vertex] ^= 1;
+        let altered = CollisionMeshFile::read_from_bytes(&bytes).unwrap();
+        assert_eq!(altered.get_hash(), mesh.get_hash());
+        assert!(altered.local_frame().is_none());
+    }
+    assert_eq!(goals, 4);
 }

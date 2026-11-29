@@ -20,7 +20,7 @@ pub use arena::*;
 pub use ball::*;
 pub use boost_pad::*;
 pub use car::*;
-pub use collision_mesh_file::CollisionMeshFile;
+pub use collision_mesh_file::{CollisionMeshFile, CollisionMeshLocalFrame};
 pub use dropshot_tiles::*;
 pub use game_mode::*;
 pub use mutator_config::*;
