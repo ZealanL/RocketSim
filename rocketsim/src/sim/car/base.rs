@@ -20,7 +20,7 @@ use crate::{
             vehicle::{NUM_WHEELS, VehicleRL, WheelInfo},
         },
     },
-    consts::{TICK_TIME, UU_TO_BT, car as car_consts, uu_to_bt_round_trip_vec},
+    consts::{BT_TO_UU, TICK_TIME, UU_TO_BT, car as car_consts, uu_to_bt_round_trip_vec},
     shared::{round_ties_even, round_ties_even_vec3a},
     sim::{UserInfoType, car::car_info::CarInfo, ue3},
 };
@@ -222,13 +222,20 @@ impl Car {
         debug_assert_eq!(rb.user_idx, UserInfoType::Car);
         debug_assert_eq!(rb.world_array_idx, self.rigid_body_idx);
 
+        // Report the uu value that maps back to the stored BT value, as the
+        // per-tick update does. This keeps an imported state stable.
+        let pos_bt = uu_to_bt_round_trip_vec(self.state.phys.pos);
+        let vel_bt = uu_to_bt_round_trip_vec(self.state.phys.vel);
+        self.state.phys.pos = pos_bt * BT_TO_UU;
+        self.state.phys.vel = vel_bt * BT_TO_UU;
+
         rb.set_world_trans(Affine3A {
             matrix3: self.state.phys.rot_mat,
-            translation: self.state.phys.pos * UU_TO_BT,
+            translation: pos_bt,
         });
         rb.interp_world_trans = *rb.get_world_trans();
 
-        rb.lin_vel = uu_to_bt_round_trip_vec(self.state.phys.vel);
+        rb.lin_vel = vel_bt;
         rb.ang_vel = self.state.phys.ang_vel;
         rb.clear_accum_vels();
         rb.update_inertia_tensor();

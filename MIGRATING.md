@@ -42,6 +42,10 @@ contacts and the sticky gate. None of the three clears retained collision
 manifolds. Call `clear_persistent_manifolds` after a far teleport. Use
 `refresh_car_contacts` if you need fresh contact state before the next tick.
 
+Position and linear velocity pass through the physics units on import. Values
+that cannot round-trip exactly can change when you read them back. This
+applies even if an `edit_car_state` call leaves those fields untouched.
+
 Use `get_arena_state` for a public snapshot. To branch a simulation, call
 `arena.clone()`. The clone copies the physics world, retained contacts,
 events, and random generator state. It keeps static meshes shared. Reattach

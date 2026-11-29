@@ -1316,11 +1316,11 @@ impl Arena {
 
     /// Seed the public car state from a replay or snapshot.
     ///
-    /// Copies the supplied core, tuning, and cache without validation or
-    /// normalization. Synchronizes the body pose and velocities, resets its
-    /// interpolation pose, and clears cached impulses and accumulated
-    /// velocities. Leaves internal wheel contacts, the sticky gate, and
-    /// retained collision manifolds in the arena.
+    /// Copies the supplied core, tuning, and cache. Position and linear
+    /// velocity go through the physics units before the arena reports them.
+    /// Resets the interpolation pose and clears cached impulses and
+    /// accumulated velocities. Keeps the internal wheel contacts, the prior
+    /// sticky-force gate, and retained collision manifolds.
     ///
     /// For replay corrections, use [`Arena::refresh_car_sticky_gate`] when
     /// the prior wheel-contact gate is unknown. For a far teleport, also
@@ -1342,9 +1342,9 @@ impl Arena {
 
     /// Edit the public car state in place and synchronize the body.
     ///
-    /// Keeps unedited state fields unchanged. Does not validate or normalize
-    /// values. Clears cached impulses and synchronizes the body as in
-    /// [`Arena::seed_car_state`].
+    /// Synchronizes the body and clears cached impulses. Position and linear
+    /// velocity go through the same unit conversion as in [`Arena::seed_car_state`].
+    /// Keeps the prior sticky-force gate and leaves other unedited fields unchanged.
     ///
     /// # Panics
     ///
