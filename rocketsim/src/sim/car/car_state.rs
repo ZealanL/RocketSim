@@ -579,9 +579,8 @@ impl CarState {
 
     /// Return the combined world-contact normal, if present.
     ///
-    /// Each world object's contact normal sum is normalized. The sum of those
-    /// object normals is normalized again. An unusable total keeps the last
-    /// contact normal. A tick with no world contact returns `None`.
+    /// The arena adds the contact normals and normalizes the sum once. A tick
+    /// with no world contact returns `None`.
     #[must_use]
     pub const fn world_contact_normal(&self) -> Option<Vec3A> {
         self.cache.world_contact_normal
