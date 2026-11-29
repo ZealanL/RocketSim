@@ -236,14 +236,16 @@ impl Tree {
             }
 
             let node = &self.wide_nodes[work.branch_idx()];
-            let mask = node.intersection_mask(aabb);
-            for lane in (0..node.child_count as usize).rev() {
-                if mask & (1 << lane) != 0 {
-                    std::hint::cold_path();
-                    debug_assert!(stack_len < Self::TRAVERSAL_STACK_SIZE);
-                    stack[stack_len].write(node.children[lane]);
-                    stack_len += 1;
-                }
+            let mut mask = node.intersection_mask(aabb);
+            // Highest lane first keeps the existing push and pop order.
+            while mask != 0 {
+                let lane = mask.ilog2() as usize;
+                mask &= !(1u32 << lane);
+                std::hint::cold_path();
+                debug_assert!(lane < node.child_count as usize);
+                debug_assert!(stack_len < Self::TRAVERSAL_STACK_SIZE);
+                stack[stack_len].write(node.children[lane]);
+                stack_len += 1;
             }
         }
         false
@@ -269,14 +271,16 @@ impl Tree {
             }
 
             let node = &self.wide_nodes[work.branch_idx()];
-            let mask = node.intersection_mask(aabb);
-            for lane in (0..node.child_count as usize).rev() {
-                if mask & (1 << lane) != 0 {
-                    std::hint::cold_path();
-                    debug_assert!(stack_len < Self::TRAVERSAL_STACK_SIZE);
-                    stack[stack_len].write(node.children[lane]);
-                    stack_len += 1;
-                }
+            let mut mask = node.intersection_mask(aabb);
+            // Highest lane first keeps the existing push and pop order.
+            while mask != 0 {
+                let lane = mask.ilog2() as usize;
+                mask &= !(1u32 << lane);
+                std::hint::cold_path();
+                debug_assert!(lane < node.child_count as usize);
+                debug_assert!(stack_len < Self::TRAVERSAL_STACK_SIZE);
+                stack[stack_len].write(node.children[lane]);
+                stack_len += 1;
             }
         }
     }
@@ -318,14 +322,16 @@ impl Tree {
             }
 
             let node = &self.wide_nodes[work.branch_idx()];
-            let mask = node.intersection_mask(&ray_info.aabb);
-            for lane in (0..node.child_count as usize).rev() {
-                if mask & (1 << lane) != 0 {
-                    std::hint::cold_path();
-                    debug_assert!(stack_len < Self::TRAVERSAL_STACK_SIZE);
-                    stack[stack_len].write(node.children[lane]);
-                    stack_len += 1;
-                }
+            let mut mask = node.intersection_mask(&ray_info.aabb);
+            // Highest lane first keeps the existing push and pop order.
+            while mask != 0 {
+                let lane = mask.ilog2() as usize;
+                mask &= !(1u32 << lane);
+                std::hint::cold_path();
+                debug_assert!(lane < node.child_count as usize);
+                debug_assert!(stack_len < Self::TRAVERSAL_STACK_SIZE);
+                stack[stack_len].write(node.children[lane]);
+                stack_len += 1;
             }
         }
     }
