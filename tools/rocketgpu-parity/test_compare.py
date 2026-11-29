@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 import compare
-import matrix
 
 
 SCHEMA = """# RGPARITY-TRACE 1
@@ -44,6 +43,7 @@ def scenario_fixture(
     checks: tuple[compare.TraceCheck, ...] = (),
     ticks: int = 0,
     cars: int = 1,
+    exercises_mesh_contact: bool = False,
 ) -> list[tuple[compare.Scenario, Path]]:
     written = []
     for name in names:
@@ -61,6 +61,7 @@ def scenario_fixture(
             ],
             controls=lambda tick, index: compare.Controls(),
             checks=checks,
+            exercises_mesh_contact=exercises_mesh_contact,
         )
         written.append((scenario, scenario_path))
     return written
@@ -303,7 +304,7 @@ class CompareTests(unittest.TestCase):
 class CarTickScoreTests(unittest.TestCase):
     def test_weighted_car_counts(self) -> None:
         self.assertEqual(
-            matrix.car_tick_score(
+            compare.car_tick_score(
                 [
                     summary_run("one", {"car": {"exact": 1, "total": 1}}),
                     summary_run("two", {"car": {"exact": 0, "total": 1}}),
@@ -313,7 +314,7 @@ class CarTickScoreTests(unittest.TestCase):
             "50.00% (1/2)",
         )
         self.assertEqual(
-            matrix.car_tick_score(
+            compare.car_tick_score(
                 [
                     summary_run("large", {"car": {"exact": 999, "total": 1000}}),
                     summary_run("other", {"car": {"exact": 1, "total": 1000}}),
@@ -338,7 +339,7 @@ class CarTickScoreTests(unittest.TestCase):
             ),
             summary_run("other", {"car": {"exact": 0, "total": 100}}, ok=False),
         ]
-        self.assertEqual(matrix.car_tick_score(runs, {"named"}), "50.00% (1/2)")
+        self.assertEqual(compare.car_tick_score(runs, {"named"}), "50.00% (1/2)")
 
     def test_missing_or_invalid_named_run_is_incomplete(self) -> None:
         valid = summary_run("valid", {"car": {"exact": 2, "total": 3}})
@@ -370,7 +371,7 @@ class CarTickScoreTests(unittest.TestCase):
         )
         for label, runs, names in cases:
             with self.subTest(label=label):
-                self.assertEqual(matrix.car_tick_score(runs, names), "incomplete")
+                self.assertEqual(compare.car_tick_score(runs, names), "incomplete")
 
     def test_n_a_without_relevant_car_steps(self) -> None:
         cases = (
@@ -389,7 +390,30 @@ class CarTickScoreTests(unittest.TestCase):
         )
         for label, runs, names in cases:
             with self.subTest(label=label):
-                self.assertEqual(matrix.car_tick_score(runs, names), "n/a")
+                self.assertEqual(compare.car_tick_score(runs, names), "n/a")
+
+    def test_rows_group_all_mesh_and_fresh_probes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            written = (
+                scenario_fixture(root, ("plain",), ticks=5)
+                + scenario_fixture(root, ("mesh",), ticks=5, exercises_mesh_contact=True)
+                + scenario_fixture(root, ("probe",), ticks=1, exercises_mesh_contact=True)
+            )
+            scenarios = [scenario for scenario, _ in written]
+        runs = [
+            summary_run("plain", {"car": {"exact": 8, "total": 10}}),
+            summary_run("mesh", {"car": {"exact": 3, "total": 4}}),
+            summary_run("probe", {"car": {"exact": 1, "total": 2}}),
+        ]
+        self.assertEqual(
+            compare.car_tick_score_rows(scenarios, runs),
+            [
+                ("All scenarios", "75.00% (12/16)"),
+                ("Mesh scenarios", "66.67% (4/6)"),
+                ("Fresh one-tick mesh probes", "50.00% (1/2)"),
+            ],
+        )
 
 
 class TraceCommandTests(unittest.TestCase):
@@ -610,8 +634,8 @@ class RustFeatureTests(unittest.TestCase):
             compare.cargo_features(), [compare.RUST_WORKER_FEATURE]
         )
         self.assertEqual(
-            compare.cargo_features(["box-triangle-gjk", compare.RUST_WORKER_FEATURE]),
-            [compare.RUST_WORKER_FEATURE, "box-triangle-gjk"],
+            compare.cargo_features(["parallel", compare.RUST_WORKER_FEATURE]),
+            [compare.RUST_WORKER_FEATURE, "parallel"],
         )
 
     def test_reference_pin_metadata_names_the_pinned_revision(self) -> None:
@@ -634,16 +658,16 @@ class RustFeatureTests(unittest.TestCase):
         cases = [
             (None, [], False, "declared-not-verified"),
             ("", [], False, "declared-not-verified"),
-            (" box-triangle-gjk ", ["box-triangle-gjk"], True, "built-with-selected-features"),
+            (" parallel ", ["parallel"], True, "built-with-selected-features"),
             (
-                "box-triangle-gjk,parallel",
-                ["box-triangle-gjk", "parallel"],
+                "rlbot,parallel",
+                ["rlbot", "parallel"],
                 True,
                 "built-with-selected-features",
             ),
             (
-                "box-triangle-gjk, box-triangle-gjk,,parallel",
-                ["box-triangle-gjk", "parallel"],
+                "rlbot, rlbot,,parallel",
+                ["rlbot", "parallel"],
                 True,
                 "built-with-selected-features",
             ),

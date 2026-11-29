@@ -4,9 +4,7 @@
 //! start-of-tick poses. The sweep advances toward the allowed penetration.
 //! Without a hit, the caller keeps the start-of-tick poses.
 //!
-//! Without `box-triangle-gjk`, distance queries use SAT and analytic closest
-//! features. With that feature, distance queries use GJK/EPA. Both paths use
-//! the same motion, margins, advancement rules, and output interpolation.
+//! Distance queries use the shared GJK/EPA pair detector.
 //!
 //! Orientation math uses the engine scalar functions.
 //! Values are in Bullet units during the sweep.

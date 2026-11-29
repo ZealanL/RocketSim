@@ -43,51 +43,6 @@ uses `--locked`.
 
 ---
 
-## Compare SAT and GJK in one run
-
-Run this command from the RocketSim root:
-
-```sh
-uv run --no-project tools/rocketgpu-parity/matrix.py \
-  --reference-source /path/to/RocketGPU \
-  --mesh-dir /path/to/collision_meshes \
-  --out target/rocketgpu-parity/matrix/local
-```
-
-The runner builds the pinned reference and two release Rust workers. The
-SAT worker uses the default collision path. The GJK worker adds
-`box-triangle-gjk`. Both builds keep the default Cargo features. The runner
-uses one scenario file and one reference trace for both workers in each case.
-
-Read the **Bit-perfect car physics** scores in the console or `REPORT.md`.
-One car tick passes only when all 18 pose and motion values match bit for bit.
-The score excludes the ball and tick 0. Each stepped car tick has equal weight.
-The report shows scores for the mesh cases, the fresh one-tick mesh probes,
-and all cases. A failed run makes its score `incomplete`.
-
-The mesh score counts every step in a mesh case, not just contact steps.
-Differences can carry forward from earlier steps or from import. Use the
-fresh one-tick probes to see results without earlier solver history. These
-scores count exact matches. They do not measure the size of an error.
-
-The report also shows strict all-field results and the first differing field
-for each build pair. Read `sat/manifest.json` and `gjk/manifest.json` for raw
-bits, field counts, binary hashes, and build features. The `scenarios/` and
-`reference/` directories hold the shared inputs and traces.
-
-- Repeat `--scenario NAME` to select cases. List names with
-  `compare.py list --extended`.
-- Omit `--out` to use a timestamped directory. An explicit output directory
-  must not exist. `--build-dir` sets the separate build cache directory.
-- Add `--allow-mismatch` to collect results without failing on bit
-  differences. Worker failures, invalid traces, and failed reference
-  coverage checks still fail the command.
-
-The matrix runs each selected case for its full length. It does not skip
-Soccar cases when meshes are missing.
-
----
-
 ## Build one Rust worker
 
 Use these commands for a single-build capture. Run them from the RocketSim
@@ -117,16 +72,14 @@ Build the Rust worker:
 
 ```sh
 cargo build --locked --release -p rocketsim_test --example rocketgpu_parity \
-  --features rocketgpu-parity,box-triangle-gjk \
+  --features rocketgpu-parity \
   --target-dir target/rocketgpu-parity/rust-target
 ```
 
 The `rocketgpu-parity` marker feature enables the example and selects no
 simulation code. The runner adds this feature to its own Cargo command.
-Engine-style scalar math is unconditional. For bit-level investigations,
-start with `--rust-features box-triangle-gjk`. This selects GJK/EPA for arena
-triangle contacts and demolition impact poses. Omit `--rust-features` to
-compare with SAT, the default.
+The Rust worker uses GJK/EPA for arena triangle contacts and demolition impact
+poses without a collision feature.
 
 ---
 
@@ -140,7 +93,6 @@ uv run --no-project tools/rocketgpu-parity/compare.py capture --force \
   --reference-source /path/to/RocketGPU \
   --reference-bin target/rocketgpu-parity/reference-build/rg_parity_reference \
   --rust-bin target/rocketgpu-parity/rust-target/release/examples/rocketgpu_parity \
-  --rust-features box-triangle-gjk \
   --mesh-dir /path/to/collision_meshes \
   --require-soccar \
   --out target/rocketgpu-parity/baseline
@@ -162,7 +114,6 @@ Compare a later build with the saved baseline:
 uv run --no-project tools/rocketgpu-parity/compare.py compare \
   --baseline target/rocketgpu-parity/baseline \
   --reference-source /path/to/RocketGPU \
-  --rust-features box-triangle-gjk \
   --mesh-dir /path/to/collision_meshes \
   --require-soccar \
   --out target/rocketgpu-parity/runs/gate
@@ -174,8 +125,34 @@ unless `--allow-unpinned-reference` is set. Pass the same `--rust-features`
 value to `compare` that the baseline used. `compare` compares the current
 candidate with the saved reference and with the saved candidate.
 
-Add `--extended` to `capture`, `compare`, or `write` to select the same cases
-as the matrix. These commands use only the smoke cases by default.
+Add `--extended` to `capture`, `compare`, or `write` to include the extended
+mesh, demolition, and control cases. These commands use only the smoke cases
+by default. Use `compare.py traces` to compare two existing trace files.
+
+---
+
+## Bit-perfect car physics score
+
+`capture` and `compare` print a **Bit-perfect car physics** score. The score
+also appears in `REPORT.md`. A car tick is bit-perfect only when all 18
+position, rotation, linear velocity, and angular velocity values match. The
+score excludes the ball and the tick 0 import. Each stepped car tick has equal
+weight.
+
+The score has three scopes:
+
+- All scenarios.
+- Mesh scenarios.
+- Fresh one-tick mesh probes.
+
+The mesh score counts every step in a mesh case, not only contact steps. A
+difference in an earlier step or in the import can change a later step. The
+fresh probes start a new arena and step once near impact. They show results
+without earlier solver history. The mesh scopes need `--extended` cases.
+
+A failed run makes its score `incomplete`. A scope with no stepped car ticks
+shows `n/a`. The score is a count of exact matches. It does not measure the
+size of a difference.
 
 ---
 
@@ -285,7 +262,6 @@ The committed harness is:
 - `.gitignore`
 - `CMakeLists.txt`
 - `compare.py`
-- `matrix.py`
 - `rg_parity_reference.cpp`
 - `test_compare.py`
 - `rocketsim_test/examples/rocketgpu_parity.rs`
@@ -337,4 +313,5 @@ uv run --no-project tools/rocketgpu-parity/test_compare.py
 
 The tests cover signed zero, malformed traces, missing records, schema
 mismatches, reference coverage checks, shared reference runs, worker failures,
-Cargo feature forwarding, reference pinning, and manifest feature provenance.
+weighted car-tick scores, Cargo feature forwarding, reference pinning, and
+manifest feature provenance.

@@ -9,7 +9,7 @@ mod subsimplex_convex_cast;
 
 pub use closest_point_input::ClosestPointInput;
 pub use gjk_pair_detector::GjkPairDetector;
-pub(crate) use gjk_pair_detector::ball_car_gjk_contact;
+pub(crate) use gjk_pair_detector::{BoxTriangleGjk, ball_car_gjk_contact};
 pub use point_convex_cast::calc_point_time_of_impact;
 pub use subsimplex_convex_cast::calc_time_of_impact;
 

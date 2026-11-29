@@ -35,7 +35,6 @@ sha2 = "0.11.1"
 
 [features]
 default = ["rlbot"]
-box-triangle-gjk = ["rocketsim/box-triangle-gjk"]
 parallel = ["rocketsim/parallel"]
 rlbot = ["rocketsim/rlbot"]
 # Marker feature for the opt-in RocketGPU parity example. It selects no code.

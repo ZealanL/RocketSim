@@ -695,7 +695,7 @@ def extended_scenario_definitions() -> list[Scenario]:
 
     These cases add Soccar car-versus-mesh coverage, multi-body contact, and
     control-edge coverage. The original 21 smoke cases stay in
-    [`scenario_definitions`]. The matrix combines both lists.
+    `scenario_definitions`.
     """
     yaw10 = _rot_yaw(math.radians(10.0))
     yaw15 = _rot_yaw(math.radians(15.0))
@@ -1266,8 +1266,7 @@ def rust_build_command(
     """Build the Cargo command for the Rust candidate.
 
     The worker feature is always present because the example has a required
-    feature. Physics features go into the subprocess argument vector only. An
-    empty list keeps the default build: platform math and SAT.
+    feature. An empty list adds no other features to the default build.
     """
     command = [
         "cargo",
@@ -1656,6 +1655,50 @@ def print_aggregate(runs: list[ScenarioRun]) -> None:
     )
 
 
+def bit_score(exact: int, total: int) -> str:
+    """Format an exact-count score. Return n/a when there is no count."""
+    if not total:
+        return "n/a"
+    return f"{100 * exact / total:.2f}% ({exact:,}/{total:,})"
+
+
+def car_tick_score(runs: list[ScenarioRun], names: set[str]) -> str:
+    """Score stepped car body-ticks for the named scenarios."""
+    by_name = {run.name: run for run in runs}
+    exact = 0
+    total = 0
+    for name in names:
+        run = by_name.get(name)
+        if (
+            run is None
+            or run.error is not None
+            or run.comparison is None
+            or run.comparison.error is not None
+        ):
+            return "incomplete"
+        stats = run.comparison.stepped_physical_by_entity.get("car")
+        if stats is not None:
+            exact += stats["exact"]
+            total += stats["total"]
+    return bit_score(exact, total)
+
+
+def car_tick_score_rows(
+    scenarios: list[Scenario], runs: list[ScenarioRun]
+) -> list[tuple[str, str]]:
+    """Score stepped car ticks for the all, mesh, and probe scopes."""
+    mesh_scenarios = [scenario for scenario in scenarios if scenario.exercises_mesh_contact]
+    scopes = (
+        ("All scenarios", {scenario.name for scenario in scenarios}),
+        ("Mesh scenarios", {scenario.name for scenario in mesh_scenarios}),
+        (
+            "Fresh one-tick mesh probes",
+            {scenario.name for scenario in mesh_scenarios if scenario.ticks == 1},
+        ),
+    )
+    return [(scope, car_tick_score(runs, names)) for scope, names in scopes]
+
+
 def overall_exit_code(runs: list[ScenarioRun], allow_mismatch: bool) -> int:
     for run in runs:
         if run.error or run.comparison is None or run.comparison.error:
@@ -1670,6 +1713,7 @@ def write_report(
     command: str,
     reference_bin: Path,
     candidate_bin: Path,
+    scenarios: list[Scenario],
     runs: list[ScenarioRun],
 ) -> None:
     exact = sum(1 for run in runs if run.comparison is not None and run.comparison.ok)
@@ -1687,6 +1731,7 @@ def write_report(
         for run in runs
     )
     aggregate = aggregate_runs(runs)
+    scores = car_tick_score_rows(scenarios, runs)
     by_entity_agg = ", ".join(
         f"{entity} {stats['exact']}/{stats['total']}"
         for entity, stats in sorted(aggregate["physical_by_entity"].items())
@@ -1720,6 +1765,22 @@ def write_report(
         "",
         "Tick 0 import exact in every scenario: "
         + ("yes" if tick0_all_exact else "no"),
+        "",
+        "## Bit-perfect car physics",
+        "",
+        "A car tick counts as bit-perfect only when all 18 position, rotation,",
+        "linear velocity, and angular velocity values match. The score excludes",
+        "the ball and the tick 0 import. Each stepped car tick has equal weight.",
+        "",
+        "| Scope | Bit-perfect car ticks |",
+        "| --- | ---: |",
+        *(f"| {scope} | {score} |" for scope, score in scores),
+        "",
+        "The mesh score includes all steps in those cases, not just contact",
+        "ticks. Earlier differences, including differences on import, can affect",
+        "later steps. The fresh probes each step a new arena once near impact.",
+        "",
+        "## Per-scenario results",
         "",
         "| Scenario | Whole exact | Physical body-ticks | Tick 0 import | First car difference | First ball difference |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -1943,7 +2004,7 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
         "--rust-features",
         metavar="FEATURES",
         help="comma-separated Cargo features for a tool-built Rust candidate "
-        "(default empty: platform math and SAT). With --no-build-rust, the "
+        "(default: no extra features). With --no-build-rust, the "
         "values are recorded as declared but not verified.",
     )
     parser.add_argument(
@@ -2078,7 +2139,7 @@ def prepare_binaries(args, root: Path, paths: dict) -> None:
         paths["rust_features_verified"] = True
 
 
-def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict]:
+def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict, list[Scenario]]:
     paths = resolve_paths(args, root)
     prepare_binaries(args, root, paths)
 
@@ -2133,7 +2194,12 @@ def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict]:
     for run in runs:
         print_comparison(run.name, run.comparison, run.error)
 
-    return runs, paths
+    print()
+    print("Bit-perfect car physics vs RocketGPU (steps only)")
+    for scope, score in car_tick_score_rows(scenarios, runs):
+        print(f"{scope}: {score}")
+
+    return runs, paths, scenarios
 
 
 def check_output_location(out_dir: Path, root: Path) -> None:
@@ -2160,7 +2226,7 @@ def command_capture(args, root: Path) -> int:
             raise SystemExit(f"refusing to replace a directory that is not a capture: {out_dir}")
         shutil.rmtree(out_dir)
 
-    runs, paths = execute(args, out_dir, root)
+    runs, paths, scenarios = execute(args, out_dir, root)
     write_manifest(
         out_dir / "manifest.json",
         " ".join(sys.argv),
@@ -2183,6 +2249,7 @@ def command_capture(args, root: Path) -> int:
         " ".join(sys.argv),
         paths["reference_bin"],
         paths["rust_bin"],
+        scenarios,
         runs,
     )
 
@@ -2226,7 +2293,7 @@ def command_compare(args, root: Path) -> int:
             raise SystemExit(f"baseline has no reference traces: {baseline_dir}")
         check_baseline_revision(baseline_dir, args.allow_unpinned_reference)
 
-    runs, paths = execute(args, out_dir, root)
+    runs, paths, scenarios = execute(args, out_dir, root)
 
     baseline_results: list[Comparison | None] = []
     if baseline_dir is not None:
@@ -2291,6 +2358,7 @@ def command_compare(args, root: Path) -> int:
         " ".join(sys.argv),
         paths["reference_bin"],
         paths["rust_bin"],
+        scenarios,
         runs,
     )
 

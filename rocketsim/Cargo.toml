@@ -28,8 +28,6 @@ default = ["rlbot"]
 # dependencies and does not change the physics path. Use
 # `default-features = false` to omit the module.
 rlbot = []
-# Use GJK for arena triangle contacts and car/car impact-pose queries.
-box-triangle-gjk = []
 
 # Step many arenas in parallel with Rayon. This feature is off by default.
 parallel = ["dep:rayon"]

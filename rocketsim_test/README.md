@@ -42,15 +42,8 @@ cargo test --locked --workspace --all-targets -- --test-threads=1
 cargo test --locked --workspace --doc
 ```
 
-These commands use the engine-style scalar math and SAT. Enable `box-triangle-gjk`
-to test GJK/EPA for both arena triangle contacts and car/car demolition
-impact-pose queries. Without it, both queries use SAT. `rocketsim_test`
-forwards this feature to the core crate:
-
-```sh
-cargo test --locked -p rocketsim --lib --features box-triangle-gjk
-cargo test --locked -p rocketsim_test --test mod --features box-triangle-gjk -- --test-threads=1
-```
+These commands test GJK/EPA for arena triangle contacts and car-to-car
+demolition impact poses. No Cargo feature is required.
 
 Use `cargo test --locked -p rocketsim --lib --no-default-features` to test the
 core without the RLBot observation adapter. To omit the adapter from this
@@ -78,9 +71,7 @@ Run the replay metric against the available bundled match recordings:
 cargo run --release -p rocketsim_test --example rlpr_metric -- --per-recording
 ```
 
-The metric uses the engine-style scalar math and SAT by default. Add
-`--features box-triangle-gjk` before `--` to use GJK/EPA. Run both segmented
-and reset modes with the same collision feature selection.
+Run both segmented and reset modes when you compare collision changes.
 
 The metric creates a fresh arena for each recording. It restores supported
 recorded state at the start of each segment. It then applies recorded inputs

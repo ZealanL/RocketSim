@@ -18,9 +18,12 @@ continuation. Build car bodies with presets or `CarBodyConfig::custom`.
 Engine-style scalar math is now unconditional. Remove `native-math` from every
 Cargo feature list. Cargo rejects an unknown feature name.
 
-`box-triangle-gjk` remains optional. Keep it if you select GJK/EPA for arena
-triangle contacts and car/car demolition impact-pose queries. Without it, both
-queries use SAT.
+### Remove the `box-triangle-gjk` feature
+
+GJK/EPA now handles arena triangle contacts and car-to-car demolition impact
+poses in every build. Remove `box-triangle-gjk` from Cargo feature lists and
+build commands. The custom SAT path is no longer available. If your build used
+SAT, contact points and demolition outcomes can differ.
 
 ### Choose the car state operation
 

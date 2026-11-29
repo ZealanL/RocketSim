@@ -1,7 +1,4 @@
 //! GJK/EPA query for the car-to-car time-of-impact sweep.
-//!
-//! Enable the `box-triangle-gjk` feature to use this path. It keeps the shared
-//! Bullet GJK pair detector behavior and its output values.
 
 use glam::{Affine3A, Vec3A};
 

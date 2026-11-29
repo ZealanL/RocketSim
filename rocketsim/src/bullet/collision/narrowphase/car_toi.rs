@@ -4,24 +4,12 @@
 //! distance and one unit normal that points from the second box toward the
 //! first box. The distance is negative during penetration.
 //!
-//! Query selection is a compile-time choice:
-//!
-//! - The `box-triangle-gjk` feature uses the shared GJK/EPA pair detector.
-//! - Without the feature, use the analytic SAT query in `sat_query`.
-//!
-//! Both queries use the same box core, the same `BoxShape` margins, and the
-//! same output sign rules.
+//! The query uses the shared GJK/EPA pair detector and the `BoxShape` margins.
 
-#[cfg(feature = "box-triangle-gjk")]
 mod gjk_query;
-#[cfg(not(feature = "box-triangle-gjk"))]
-mod sat_query;
 
-#[cfg(feature = "box-triangle-gjk")]
 pub(crate) use gjk_query::closest_points as box_sweep_closest_points;
 use glam::{Affine3A, Vec3A};
-#[cfg(not(feature = "box-triangle-gjk"))]
-pub(crate) use sat_query::closest_points as box_sweep_closest_points;
 
 use crate::bullet::collision::shapes::{
     box_shape::BoxShape, collision_shape::CollisionShapes, compound_shape::CompoundShape,
