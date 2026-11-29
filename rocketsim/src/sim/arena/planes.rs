@@ -10,7 +10,7 @@ use crate::{
         arena::{
             SOCCAR_AXIS_ALIGNED_BASIS_ROWS, SOCCAR_CEILING_BASIS_ROWS,
             SOCCAR_NEG_X_NORMAL_BASIS_ROWS, SOCCAR_POS_X_NORMAL_BASIS_ROWS,
-            SOCCAR_SIDE_WALL_ORIGIN_Z_UU,
+            SOCCAR_POS_X_WALL_INWARD_NORMAL, SOCCAR_SIDE_WALL_ORIGIN_Z_UU,
         },
     },
 };
@@ -39,10 +39,17 @@ pub(super) fn arena_plane(
 
     // Bound the wall by its arena axis. Rounding in the sphere contact
     // frame must not turn an axis-aligned wall into a world-wide pair.
-    (
-        StaticPlaneShape::new(trans, axis_normal, contact_frame),
-        pos_bt,
-    )
+    let mut plane = StaticPlaneShape::new(trans, axis_normal, contact_frame);
+    if game_mode == GameMode::Soccar {
+        // Use origin-relative fractions for arena plane rays. The +X wall
+        // also reports a small Z component. Keep the contact normal and the
+        // axis-aligned bounds unchanged.
+        plane = plane.with_plane_offset_fraction();
+        if axis_normal.x < -0.5 {
+            plane = plane.with_ray_normal(SOCCAR_POS_X_WALL_INWARD_NORMAL);
+        }
+    }
+    (plane, pos_bt)
 }
 
 /// Build the Soccar plane contact frame for a plane normal and origin.

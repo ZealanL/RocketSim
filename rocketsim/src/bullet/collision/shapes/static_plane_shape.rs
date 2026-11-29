@@ -13,9 +13,23 @@ pub struct PlaneContactFrame {
     pub origin: Vec3A,
 }
 
+/// How a plane ray computes its hit fraction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum PlaneRayFraction {
+    /// Normalize the ray and divide the plane distance by the ray length.
+    #[default]
+    UnitDirection,
+    /// Use origin-relative dot products and one plane fraction division.
+    PlaneOffset,
+}
+
 #[derive(Clone, Copy)]
 pub struct StaticPlaneShape {
     plane_normal: Vec3A,
+    /// Normal reported by ray tests. It can differ from the contact normal at
+    /// the last bits. The contact normal keeps the axis-aligned bounds.
+    ray_normal: Vec3A,
+    ray_fraction: PlaneRayFraction,
     is_single_axis: bool,
     single_axis_idx: usize,
     single_axis_backwards: bool,
@@ -47,6 +61,8 @@ impl StaticPlaneShape {
 
         let mut plane = Self {
             plane_normal,
+            ray_normal: plane_normal,
+            ray_fraction: PlaneRayFraction::UnitDirection,
             is_single_axis,
             single_axis_idx,
             single_axis_backwards,
@@ -89,6 +105,20 @@ impl StaticPlaneShape {
 
     pub const fn get_plane_normal(&self) -> Vec3A {
         self.plane_normal
+    }
+
+    /// Use a separate normal for ray tests.
+    #[must_use]
+    pub const fn with_ray_normal(mut self, ray_normal: Vec3A) -> Self {
+        self.ray_normal = ray_normal;
+        self
+    }
+
+    /// Use origin-relative dot products for the ray hit fraction.
+    #[must_use]
+    pub const fn with_plane_offset_fraction(mut self) -> Self {
+        self.ray_fraction = PlaneRayFraction::PlaneOffset;
+        self
     }
 
     pub const fn contact_frame(&self) -> Option<PlaneContactFrame> {
@@ -134,39 +164,70 @@ impl StaticPlaneShape {
             return;
         }
 
-        let dist = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
-        let inv_dist = Vec4::ONE / dist;
+        let normal = self.ray_normal;
+        let (hit_fraction, hit_mask) = match self.ray_fraction {
+            PlaneRayFraction::UnitDirection => {
+                let dist = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
+                let inv_dist = Vec4::ONE / dist;
 
-        let dir_x = delta_x * inv_dist;
-        let dir_y = delta_y * inv_dist;
-        let dir_z = delta_z * inv_dist;
+                let dir_x = delta_x * inv_dist;
+                let dir_y = delta_y * inv_dist;
+                let dir_z = delta_z * inv_dist;
 
-        let dir_align =
-            dir_x * self.plane_normal.x + dir_y * self.plane_normal.y + dir_z * self.plane_normal.z;
-        let dir_align_mask = dir_align.abs().cmpge(Vec4::splat(f32::EPSILON));
-        if !dir_align_mask.any() {
-            return;
-        }
+                let dir_align = dir_x * normal.x + dir_y * normal.y + dir_z * normal.z;
+                let dir_align_mask = dir_align.abs().cmpge(Vec4::splat(f32::EPSILON));
+                if !dir_align_mask.any() {
+                    return;
+                }
 
-        let normal_start = source_x * self.plane_normal.x
-            + source_y * self.plane_normal.y
-            + source_z * self.plane_normal.z;
+                let normal_start = source_x * normal.x + source_y * normal.y + source_z * normal.z;
 
-        let t = -normal_start / dir_align;
+                let t = -normal_start / dir_align;
 
-        let t_mask = t.cmpge(Vec4::ZERO) & t.cmplt(dist);
-        let hit_mask = ray_mask & (dir_align_mask & t_mask).bitmask() as u8;
+                let t_mask = t.cmpge(Vec4::ZERO) & t.cmplt(dist);
+                let hit_mask = ray_mask & (dir_align_mask & t_mask).bitmask() as u8;
+                (t / dist, hit_mask)
+            }
+            PlaneRayFraction::PlaneOffset => {
+                let (numer, denom) = plane_offset_terms(
+                    [source_x, source_y, source_z],
+                    [delta_x, delta_y, delta_z],
+                    normal,
+                );
+                // Keep the scalar plane checks: the numerator is the source
+                // distance to the plane and the denominator is the full
+                // segment distance along the normal.
+                let epsilon = Vec4::splat(f32::EPSILON);
+                let valid = denom.cmpgt(epsilon) & numer.cmpgt(epsilon) & numer.cmple(denom);
+                let hit_mask = ray_mask & valid.bitmask() as u8;
+                (numer / denom, hit_mask)
+            }
+        };
         if hit_mask == 0 {
             return;
         }
 
-        let hit_fraction = t / dist;
         for (i, hit_fraction) in hit_fraction.to_array().into_iter().enumerate() {
             if (hit_mask & (1 << i)) == 0 {
                 continue;
             }
 
-            result_callback.report_hit(self.plane_normal, hit_fraction, i);
+            result_callback.report_hit(normal, hit_fraction, i);
         }
     }
+}
+
+/// Origin-relative plane ray terms.
+///
+/// Sum each dot product in Y, X, Z order and use one division for the
+/// fraction. Keep the subtraction order. Rounding changes the hit point.
+fn plane_offset_terms(sources: [Vec4; 3], deltas: [Vec4; 3], normal: Vec3A) -> (Vec4, Vec4) {
+    let nx = Vec4::splat(normal.x);
+    let ny = Vec4::splat(normal.y);
+    let nz = Vec4::splat(normal.z);
+    let [source_x, source_y, source_z] = sources;
+    let [delta_x, delta_y, delta_z] = deltas;
+    let numer = (source_y * ny + source_x * nx) + source_z * nz;
+    let denom = -((delta_y * ny + delta_x * nx) + delta_z * nz);
+    (numer, denom)
 }

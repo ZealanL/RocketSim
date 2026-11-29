@@ -162,6 +162,16 @@ pub mod arena {
         ),
     ];
 
+    /// Inward ray normal of the Soccar +X side wall.
+    ///
+    /// The wall ray carries a small Z component. The contact normal stays
+    /// axis aligned. Use the matching basis rows for contacts.
+    pub(crate) const SOCCAR_POS_X_WALL_INWARD_NORMAL: Vec3A = Vec3A::new(
+        f32::from_bits(0xbf7f_ffff),
+        0.0,
+        f32::from_bits(0x3440_0000),
+    );
+
     /// Identity contact basis rows for the Soccar floor.
     pub(crate) const SOCCAR_AXIS_ALIGNED_BASIS_ROWS: [Vec3A; 3] = [Vec3A::X, Vec3A::Y, Vec3A::Z];
 
