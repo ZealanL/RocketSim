@@ -1391,7 +1391,8 @@ impl Arena {
 
     /// Sets the inputs applied on the next [`Arena::step_tick`].
     ///
-    /// [`Arena::step_tick`] clamps analog inputs to `-1..1` (see [`CarControls::clamp`]).
+    /// Stored controls stay raw. Force consumers clamp analog inputs to
+    /// `-1..1` (see [`CarControls::clamp`]).
     /// `jump` is edge-triggered (only the rising edge jumps/flips).
     pub fn set_car_controls(&mut self, car_idx: usize, controls: CarControls) {
         self.cars[car_idx].state.controls = controls;

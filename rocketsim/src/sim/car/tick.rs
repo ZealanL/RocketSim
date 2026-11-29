@@ -5,7 +5,7 @@ use glam::{Quat, Vec3A};
 
 use super::{air_control::BodyAxes, base::Car, car_controls::quantize_axis_input};
 use crate::{
-    GameMode, MutatorConfig,
+    GameMode, MutatorConfig, UserInfoType,
     bullet::dynamics::{
         discrete_dynamics_world::DiscreteDynamicsWorld,
         rigid_body::{ActivationState, CollisionFlags, Impulse, RigidBody},
@@ -146,8 +146,6 @@ impl Car {
             self.bullet_vehicle.get_num_wheels() == 4 || self.bullet_vehicle.get_num_wheels() == 3
         );
 
-        // One body lookup per tick: wheel impulses only change velocities,
-        // never the body slot, so `rb` stays valid for the whole pre-tick.
         let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
 
         if !self.activate_for_tick(rb, rng, game_mode, config.mutators) {
@@ -175,13 +173,43 @@ impl Car {
             rotation.forward.dot(velocity_uu(rb.lin_vel * BT_TO_UU))
         };
 
-        self.apply_pre_tick_forces(
+        self.update_wheel_controls(wheel_forward_speed_uu, quant_throttle);
+
+        let refresh_sticky = std::mem::take(&mut self.refresh_sticky_on_step);
+        // On a continuous tick, sticky force and auto-roll use the same
+        // previous wheel contacts. Reuse their direction.
+        let prior_up = if refresh_sticky {
+            None
+        } else if self.sticky_gate_prev {
+            Some(self.bullet_vehicle.get_upwards_dir_from_wheel_contacts(rb))
+        } else {
+            let hits = &self.state.cache.wheels_with_contact;
+            let has_world = self.state.cache.is_on_ground
+                && hits
+                    .iter()
+                    .flatten()
+                    .any(|hit| hit.user_info == UserInfoType::None);
+            has_world.then(|| {
+                let sum = hits
+                    .iter()
+                    .flatten()
+                    .map(|hit| hit.hit_normal)
+                    .sum::<Vec3A>();
+                sum.try_normalize().unwrap_or_else(|| rb.get_up_vector())
+            })
+        };
+        let prior_sticky = prior_up.map(|dir| {
+            let force =
+                self.sticky_force(dir, wheel_forward_speed_uu, quant_throttle, config.mutators);
+            (dir, force)
+        });
+        let mut linear_force = self.apply_pre_tick_forces(
             rb,
             config,
             &mut rotation,
-            wheel_forward_speed_uu,
             quant_throttle,
             flip,
+            prior_sticky,
         );
 
         // Use the same quantized throttle for wheel friction and drive.
@@ -193,8 +221,31 @@ impl Car {
             self.info.config.three_wheels(),
         );
 
+        let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
+        if refresh_sticky && self.bullet_vehicle.num_world_contacts() != 0 {
+            // Imported contact flags can be placeholders. Use the wheel rays
+            // from this tick instead of applying a force from stale normals.
+            let upwards_dir = self.bullet_vehicle.get_upwards_dir_from_wheel_contacts(rb);
+            let sticky_force = self.sticky_force(
+                upwards_dir,
+                forward_speed_uu,
+                quant_throttle,
+                config.mutators,
+            );
+            linear_force = sticky_force + linear_force;
+        }
+
+        // Separate impulses would change the rounding of the total force.
+        let total_force = linear_force + config.gravity_force;
+        if total_force != Vec3A::ZERO {
+            rb.add_impulse(
+                Impulse::Linear((total_force * rb.inv_mass) * TICK_TIME),
+                false,
+                true,
+            );
+        }
+
         if self.state.is_auto_flipping {
-            let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
             rb.set_ang_vel(limit_length(rb.ang_vel, car_consts::MAX_ANG_SPEED));
         }
 
@@ -228,8 +279,6 @@ impl Car {
 
         rb.force_activate();
         rb.collision_flags &= !(CollisionFlags::NoContactResponse as u8);
-
-        self.state.controls = self.state.controls.clamp();
 
         true
     }
@@ -288,23 +337,16 @@ impl Car {
         rb: &mut RigidBody,
         config: &CarTickConfig<'_>,
         rotation: &mut TickRotation,
-        wheel_forward_speed_uu: f32,
         quant_throttle: f32,
         flip: FlipPhase,
-    ) {
-        // The wheel contacts only change in `bullet_vehicle.update` below, so
-        // the sticky force and auto-roll share one upwards direction.
+        prior_sticky: Option<(Vec3A, Vec3A)>,
+    ) -> Vec3A {
         let mut cached_upwards_dir = None;
         let mut linear_force = Vec3A::ZERO;
-
-        self.update_wheels(
-            rb,
-            wheel_forward_speed_uu,
-            quant_throttle,
-            config.mutators,
-            &mut cached_upwards_dir,
-            &mut linear_force,
-        );
+        if let Some((dir, force)) = prior_sticky {
+            cached_upwards_dir = Some(dir);
+            linear_force += force;
+        }
 
         if !self.state.cache.is_on_ground {
             self.update_air_torque(
@@ -336,17 +378,7 @@ impl Car {
 
         self.update_boost(rotation.forward, config, &mut linear_force);
 
-        // Convert the force sum to a velocity delta once. Separate impulses
-        // change the rounding.
-        let total_force = linear_force + config.gravity_force;
-
-        if total_force != Vec3A::ZERO {
-            rb.add_impulse(
-                Impulse::Linear((total_force * rb.inv_mass) * TICK_TIME),
-                false,
-                true,
-            );
-        }
+        linear_force
     }
 
     pub(crate) fn post_tick_update(&mut self, collision_world: &mut DiscreteDynamicsWorld) {

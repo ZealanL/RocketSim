@@ -40,6 +40,7 @@ pub struct Car {
     pub(crate) vel_impulse_cache: Vec3A,
     pub(crate) state: CarState,
     pub(crate) sticky_gate_prev: bool,
+    pub(super) refresh_sticky_on_step: bool,
 }
 
 impl Deref for Car {
@@ -114,6 +115,7 @@ impl Car {
             bullet_vehicle: VehicleRL::new(rigid_body_idx, wheels, min_hit_dist_sq),
             vel_impulse_cache: Vec3A::ZERO,
             sticky_gate_prev: false,
+            refresh_sticky_on_step: false,
             state: {
                 let mut state = CarState::from(CarCore::grounded(
                     CarCore::DEFAULT.phys,
@@ -187,6 +189,7 @@ impl Car {
         new_state.cache.is_on_ground = !self.state.is_demoed;
 
         self.set_state(rb, &new_state);
+        self.refresh_sticky_on_step = true;
 
         // Fresh spawn must not inherit pre-demo/drive wheel contacts
         self.bullet_vehicle.reset_transient_contacts();

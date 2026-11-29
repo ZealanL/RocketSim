@@ -47,6 +47,7 @@ impl Car {
 
     pub(crate) fn reset_transient_contacts(&mut self) {
         self.bullet_vehicle.reset_transient_contacts();
+        self.refresh_sticky_on_step = false;
         self.sticky_gate_prev = false;
         self.state.cache.world_wheels_prev = 0;
         self.state.cache.is_on_ground = false;

@@ -7,8 +7,7 @@ use super::{
     car_controls::{quantize_axis_input, quantize_axis_inputs},
 };
 use crate::{
-    MutatorConfig, UserInfoType,
-    bullet::dynamics::rigid_body::RigidBody,
+    MutatorConfig,
     consts::{
         TICK_TIME, UU_TO_BT,
         car::{self as car_consts, drive as drive_consts},
@@ -109,15 +108,7 @@ impl Car {
         }
     }
 
-    pub(super) fn update_wheels(
-        &mut self,
-        rb: &mut RigidBody,
-        forward_speed_uu: f32,
-        quant_throttle: f32,
-        mutator_config: &MutatorConfig,
-        cached_upwards_dir: &mut Option<Vec3A>,
-        linear_force: &mut Vec3A,
-    ) {
+    pub(super) fn update_wheel_controls(&mut self, forward_speed_uu: f32, quant_throttle: f32) {
         let handbrake_delta = if self.state.controls.handbrake {
             drive_consts::POWERSLIDE_RISE_RATE
         } else {
@@ -200,61 +191,29 @@ impl Car {
 
         self.bullet_vehicle.wheels[0].steer_angle = steer_angle;
         self.bullet_vehicle.wheels[1].steer_angle = steer_angle;
+    }
 
-        // fresh raycast contact must not produce sticky force within its own tick
-        // Imported state can report world wheel contacts before the first raycast.
-        let imported_world_contact = !self.sticky_gate_prev
-            && self.state.cache.is_on_ground
-            && self
-                .state
-                .cache
-                .wheels_with_contact
-                .iter()
-                .any(|hit| hit.is_some_and(|h| h.user_info == UserInfoType::None));
+    pub(super) fn sticky_force(
+        &self,
+        upwards_dir: Vec3A,
+        forward_speed_uu: f32,
+        throttle: f32,
+        mutators: &MutatorConfig,
+    ) -> Vec3A {
+        let full_stick =
+            throttle != 0.0 || forward_speed_uu.abs() > car_consts::drive::STOPPING_FORWARD_VEL;
+        let sticky_base = if self.config.three_wheels() { 0.0 } else { 0.5 };
+        let sticky_full = if self.config.three_wheels() {
+            1.5
+        } else {
+            sticky_base + 1.0
+        };
+        let sticky_target = if full_stick { sticky_full } else { sticky_base };
+        let sticky_force_scale =
+            upwards_dir.z.abs() * (sticky_base - sticky_target) + sticky_target;
+        let gravity_z = mutators.gravity.z;
+        let sticky_accel = -gravity_z.abs() * sticky_force_scale;
 
-        if self.sticky_gate_prev || imported_world_contact {
-            // The wheel contacts are unchanged between the sticky force and
-            // auto-roll in one tick, so share one cached upwards direction.
-            let upwards_dir = match *cached_upwards_dir {
-                Some(dir) => dir,
-                None => {
-                    let dir = if self.bullet_vehicle.num_world_contacts() > 0 {
-                        self.bullet_vehicle.get_upwards_dir_from_wheel_contacts(rb)
-                    } else if imported_world_contact {
-                        let mut sum = Vec3A::ZERO;
-                        for hit in self.state.cache.wheels_with_contact.iter().flatten() {
-                            sum += hit.hit_normal;
-                        }
-                        sum.try_normalize().unwrap_or_else(|| rb.get_up_vector())
-                    } else {
-                        rb.get_up_vector()
-                    };
-
-                    *cached_upwards_dir = Some(dir);
-
-                    dir
-                }
-            };
-
-            // Sticky keeps the quantized throttle gate. The full-stick scale
-            // uses one expression: three-wheel cars use 1.5 * (1 - |up.z|),
-            // four-wheel cars use 1.5 - |up.z|.
-            let full_stick = proc_throttle != 0.0
-                || abs_forward_speed_uu > car_consts::drive::STOPPING_FORWARD_VEL;
-            let sticky_base = if self.config.three_wheels() { 0.0 } else { 0.5 };
-            let sticky_full = if self.config.three_wheels() {
-                1.5
-            } else {
-                sticky_base + 1.0
-            };
-            let sticky_target = if full_stick { sticky_full } else { sticky_base };
-            let sticky_force_scale =
-                upwards_dir.z.abs() * (sticky_base - sticky_target) + sticky_target;
-
-            let gravity_z = mutator_config.gravity.z;
-            let sticky_accel = -gravity_z.abs() * sticky_force_scale;
-
-            *linear_force += ((upwards_dir * sticky_accel) * UU_TO_BT) * mutator_config.car_mass;
-        }
+        ((upwards_dir * sticky_accel) * UU_TO_BT) * mutators.car_mass
     }
 }

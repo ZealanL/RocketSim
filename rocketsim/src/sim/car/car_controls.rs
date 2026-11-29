@@ -4,9 +4,12 @@ use crate::shared::round_ties_even;
 
 /// Driver inputs applied on the next [`crate::Arena::step_tick`].
 ///
-/// Analog axes are `-1..1` (clamped by [`CarControls::clamp`]); booleans are
-/// edge- or level-triggered per field. `jump` only fires on the rising edge
-/// (hold to charge, release or 24 ticks to end); `boost`/`handbrake` are level.
+/// Analog axes are normally `-1..1`. The simulation stores them unchanged and
+/// clamps them only in the force consumers. Use [`CarControls::clamp`] when you
+/// need clamped values.
+///
+/// `jump` only fires on the rising edge. Hold it to charge. Release it or wait
+/// 24 ticks to end the charge. `boost` and `handbrake` stay active while held.
 /// `steer` doubles as ground yaw; in air use `yaw/pitch/roll` (-1..1).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -45,8 +48,8 @@ impl CarControls {
 
     /// Clamps analog axes to `-1..1` (booleans untouched).
     ///
-    /// [`crate::Arena::step_tick`] clamps inputs from [`crate::Arena::set_car_controls`].
-    /// Call it yourself when you blend or network inputs.
+    /// [`crate::Arena::step_tick`] stores controls raw and clamps them only in
+    /// the force consumers. Call this yourself when you blend or network inputs.
     #[must_use]
     pub const fn clamp(mut self) -> Self {
         self.throttle = self.throttle.clamp(-1.0, 1.0);
