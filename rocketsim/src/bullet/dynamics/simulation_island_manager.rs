@@ -1,8 +1,11 @@
 use arrayvec::ArrayVec;
 
 use crate::bullet::{
-    collision::narrowphase::persistent_manifold::PersistentManifold,
-    dynamics::rigid_body::{ActivationState, RigidBody},
+    collision::{
+        narrowphase::persistent_manifold::PersistentManifold,
+        shapes::collision_shape::CollisionShapes,
+    },
+    dynamics::rigid_body::{ActivationState, CollisionFlags, RigidBody},
 };
 
 /// This limit applies only to the sort cache. Physics inputs remain unbounded.
@@ -93,6 +96,46 @@ impl SimulationIslandManager {
                 manifold_island_key(tag0, tag1)
             },
         );
+
+        // Keep dispatch order across adjacent world-space mesh contacts for
+        // the same car. Local-frame shapes keep the existing island order.
+        let mesh_contact = |index: usize| {
+            let manifold = &manifolds[index];
+            let a = manifold.body0_idx;
+            let b = manifold.body1_idx;
+            match (
+                bodies[a].get_collision_shape(),
+                bodies[b].get_collision_shape(),
+            ) {
+                (CollisionShapes::Compound(_), CollisionShapes::TriangleMesh(_))
+                    if bodies[b].collision_flags & CollisionFlags::IdentityTransform != 0 =>
+                {
+                    Some(a)
+                }
+                (CollisionShapes::TriangleMesh(_), CollisionShapes::Compound(_))
+                    if bodies[a].collision_flags & CollisionFlags::IdentityTransform != 0 =>
+                {
+                    Some(b)
+                }
+                _ => None,
+            }
+        };
+        let mut rest = active_manifold_indices;
+        while let Some(&index) = rest.first() {
+            let Some(car) = mesh_contact(index) else {
+                rest = &mut rest[1..];
+                continue;
+            };
+            let len = 1 + rest[1..]
+                .iter()
+                .take_while(|&&index| mesh_contact(index) == Some(car))
+                .count();
+            let (run, tail) = rest.split_at_mut(len);
+            if len > 1 {
+                run.sort_unstable();
+            }
+            rest = tail;
+        }
     }
 
     fn update_body_mapping(&mut self, body_count: usize, dynamic_body_indices: &[usize]) {

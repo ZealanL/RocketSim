@@ -607,10 +607,10 @@ impl RigidBody {
 
     pub fn compute_impulse_denominator_at_offset(&self, offset: Vec3A, normal: Vec3A) -> f32 {
         let torque_axis = offset.cross(normal);
-        let vec = self
-            .inv_inertia_tensor_world
-            .transpose_mul_vec3a(torque_axis)
-            .cross(offset);
+        // The tensor stores the inverse inertia with the local scale on the
+        // right-hand matrix. Use its columns without transposing them. The
+        // two products need not agree in the low bits.
+        let vec = (self.inv_inertia_tensor_world * torque_axis).cross(offset);
 
         self.inv_mass + normal.dot(vec)
     }

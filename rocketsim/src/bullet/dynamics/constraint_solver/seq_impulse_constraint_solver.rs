@@ -476,6 +476,35 @@ impl SeqImpulseConstraintSolver {
             return;
         }
 
+        if self
+            .tmp_solver_contact_constraint_pool
+            .iter()
+            .any(|contact| contact.is_car_car)
+        {
+            // Car-car split rows stay active for every iteration. Retiring a
+            // row early can miss a later change from another row on a shared
+            // body. Stop only when an iteration applies no impulse.
+            for _ in 0..contact_solver_info::NUM_ITERATIONS {
+                let mut changed = false;
+                for contact in &mut self.tmp_solver_contact_constraint_pool {
+                    debug_assert_ne!(contact.solver_body_id_a, contact.solver_body_id_b);
+                    let [body_a, body_b] = unsafe {
+                        self.tmp_solver_body_pool.get_disjoint_unchecked_mut([
+                            contact.solver_body_id_a,
+                            contact.solver_body_id_b,
+                        ])
+                    };
+
+                    let residual = contact.resolve_split_penetration_impulse(body_a, body_b);
+                    changed |= residual != 0.0;
+                }
+                if !changed {
+                    break;
+                }
+            }
+            return;
+        }
+
         let row_count = self.tmp_solver_contact_constraint_pool.len();
         self.tmp_split_should_run.clear();
         self.tmp_split_should_run.resize(row_count, true);
