@@ -12,8 +12,15 @@ use crate::{
     consts::{
         TICK_TIME, UU_TO_BT,
         car::{self as car_consts, drive as drive_consts},
-        curves::{STEER_ANGLE_FROM_SPEED_THREEWHEEL, THREE_WHEEL_STEER_DEG},
+        curves::{
+            PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED, PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
+            PLANK_STEER_ANGLE_FROM_SPEED, PLANK_STEER_ANGLE_FROM_SPEED_DEG,
+            POWERSLIDE_STEER_ANGLE_FROM_SPEED, POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
+            STEER_ANGLE_FROM_SPEED, STEER_ANGLE_FROM_SPEED_DEG, STEER_ANGLE_FROM_SPEED_THREEWHEEL,
+            STEER_ANGLE_FROM_SPEED_THREEWHEEL_DEG,
+        },
     },
+    shared::LinearPieceCurve,
 };
 
 impl Car {
@@ -66,6 +73,39 @@ impl Car {
             (throttle, steer)
         } else {
             (quant_throttle, quantize_axis_input(raw_steer))
+        }
+    }
+
+    /// Degree curves for a stock body.
+    ///
+    /// The public curves are radians. These degree curves give the stock
+    /// physics the exact recorded values. A custom curve does not match and
+    /// stays in radians.
+    fn stock_steer_curves(&self) -> Option<(&LinearPieceCurve<6>, &LinearPieceCurve<2>)> {
+        let steer = self.config.steer_angle_curve();
+        let powerslide = self.config.powerslide_steer_angle_curve();
+        if *steer == STEER_ANGLE_FROM_SPEED && *powerslide == POWERSLIDE_STEER_ANGLE_FROM_SPEED {
+            Some((
+                &STEER_ANGLE_FROM_SPEED_DEG,
+                &POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
+            ))
+        } else if *steer == PLANK_STEER_ANGLE_FROM_SPEED
+            && *powerslide == PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED
+        {
+            Some((
+                &PLANK_STEER_ANGLE_FROM_SPEED_DEG,
+                &PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
+            ))
+        } else if self.config.three_wheels()
+            && *steer == STEER_ANGLE_FROM_SPEED_THREEWHEEL
+            && *powerslide == POWERSLIDE_STEER_ANGLE_FROM_SPEED
+        {
+            Some((
+                &STEER_ANGLE_FROM_SPEED_THREEWHEEL_DEG,
+                &POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
+            ))
+        } else {
+            None
         }
     }
 
@@ -135,15 +175,19 @@ impl Car {
         let curve = self.config.steer_angle_curve();
         let handbrake = self.state.handbrake_val;
 
-        let steer_angle = if self.config.three_wheels()
-            && handbrake == 0.0
-            && *curve == STEER_ANGLE_FROM_SPEED_THREEWHEEL
-        {
-            // Apply the input in degrees before converting to radians.
-            (THREE_WHEEL_STEER_DEG.get_output(abs_forward_speed_uu) * proc_steer).to_radians()
+        let steer_angle = if proc_steer == 0.0 {
+            // Zero steer needs no curve work. Positive zero keeps the bits stable.
+            0.0
+        } else if let Some((steer_deg, powerslide_deg)) = self.stock_steer_curves() {
+            // Stock physics samples exact degrees, then converts to radians.
+            let mut angle = steer_deg.get_output(abs_forward_speed_uu);
+            if handbrake != 0.0 {
+                angle += (powerslide_deg.get_output(abs_forward_speed_uu) - angle) * handbrake;
+            }
+            (angle * proc_steer).to_radians()
         } else {
+            // A custom curve stays in radians.
             let mut angle = curve.get_output(abs_forward_speed_uu);
-
             if handbrake != 0.0 {
                 let powerslide_steer = self
                     .config
@@ -151,7 +195,6 @@ impl Car {
                     .get_output(abs_forward_speed_uu);
                 angle += (powerslide_steer - angle) * handbrake;
             }
-
             angle * proc_steer
         };
 

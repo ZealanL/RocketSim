@@ -588,10 +588,6 @@ pub mod curves {
         (2300., 0.034_837),
         (2300., 0.034_837),
     ]);
-    /// Three-wheel steering angle in degrees before input scaling.
-    pub(crate) const THREE_WHEEL_STEER_DEG: LinearPieceCurve<2> =
-        LinearPieceCurve::new([(0.0, 19.622_27), (2300.0, 1.995_935_4)]);
-
     /// Plank steering angle in radians for forward speed in uu/s.
     ///
     /// The knots match recorded wheel steering.
@@ -610,6 +606,43 @@ pub mod curves {
     /// The knots match recorded wheel steering.
     pub const PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED: LinearPieceCurve<2> =
         LinearPieceCurve::new([(0., 0.389_930), (2500., 0.125_785)]);
+
+    /// Exact degree curves for the stock steering physics.
+    ///
+    /// The public curves above keep the legacy radian values and serialized
+    /// format. The simulation samples these degree curves with the stock
+    /// bodies, then converts the scaled result to radians. Custom body curves
+    /// stay in radians and do not use this conversion.
+    pub(crate) const STEER_ANGLE_FROM_SPEED_DEG: LinearPieceCurve<6> = LinearPieceCurve::new([
+        (0.0, 30.570_51),
+        (500.0, 18.294_262),
+        (1000.0, 10.429_57),
+        (1500.0, 6.055_888),
+        (1750.0, 4.874_049),
+        (3000.0, 1.979_178_7),
+    ]);
+    pub(crate) const STEER_ANGLE_FROM_SPEED_THREEWHEEL_DEG: LinearPieceCurve<6> =
+        LinearPieceCurve::new([
+            (0.0, 19.622_27),
+            (2300.0, 1.995_935_4),
+            (2300.0, 1.995_935_4),
+            (2300.0, 1.995_935_4),
+            (2300.0, 1.995_935_4),
+            (2300.0, 1.995_935_4),
+        ]);
+    pub(crate) const PLANK_STEER_ANGLE_FROM_SPEED_DEG: LinearPieceCurve<6> =
+        LinearPieceCurve::new([
+            (0.0, 30.342_71),
+            (500.0, 18.198_126),
+            (1000.0, 10.394_84),
+            (1500.0, 6.043_498_5),
+            (1750.0, 4.865_903_4),
+            (3000.0, 1.977_787_5),
+        ]);
+    pub(crate) const POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG: LinearPieceCurve<2> =
+        LinearPieceCurve::new([(0.0, 22.478_458), (2500.0, 7.224_311_4)]);
+    pub(crate) const PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG: LinearPieceCurve<2> =
+        LinearPieceCurve::new([(0.0, 22.341_326), (2500.0, 7.206_938_7)]);
     pub const DRIVE_SPEED_TORQUE_FACTOR: LinearPieceCurve<3> =
         LinearPieceCurve::new([(0., 1.0), (1400., 0.1), (1410., 0.0)]);
     pub const NON_STICKY_FRICTION_FACTOR: LinearPieceCurve<3> =
