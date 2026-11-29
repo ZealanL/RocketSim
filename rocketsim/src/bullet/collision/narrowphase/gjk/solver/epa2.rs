@@ -1,3 +1,4 @@
+use arrayvec::ArrayVec;
 use glam::{Mat3A, Vec3A};
 
 use super::{Gjk, GjkSimplex};
@@ -21,19 +22,11 @@ pub struct EpaVertex {
     pub d: Vec3A,
 }
 
-impl EpaVertex {
-    pub const fn new() -> Self {
-        Self {
-            w: Vec3A::ZERO,
-            d: Vec3A::ZERO,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct EpaFace {
     pub n: Vec3A,
     pub d: f32,
+    distance_squared: f32,
     pub indices: [usize; 3],
     pub adj: [Option<usize>; 3],
     pub edge: [u8; 3],
@@ -47,6 +40,7 @@ impl EpaFace {
         Self {
             n: Vec3A::ZERO,
             d: 0.0,
+            distance_squared: 0.0,
             indices: [0; 3],
             adj: [None; 3],
             edge: [0; 3],
@@ -89,17 +83,15 @@ impl EpaHorizon {
     }
 }
 
-/// Single-use EPA instance. Create one per query; `new` fills the face stock
-/// and `evaluate` assumes no state from an earlier query.
+/// EPA scratch space for one query.
 pub struct Epa2 {
     pub result: GjkSimplex,
     pub normal: Vec3A,
     pub depth: f32,
-    pub sv_store: [EpaVertex; Self::STORE_VERTICES],
-    fc_store: [EpaFace; Self::MAX_FACES],
-    next_sv: usize,
+    pub sv_store: ArrayVec<EpaVertex, { Self::STORE_VERTICES }>,
+    fc_store: ArrayVec<EpaFace, { Self::MAX_FACES }>,
     hull: EpaList,
-    stock: EpaList,
+    recycled_face: Option<usize>,
 }
 
 impl Epa2 {
@@ -115,28 +107,38 @@ impl Epa2 {
     pub const MAX_FACES: usize = Self::MAX_VERTICES * 2;
 
     pub const fn new() -> Self {
-        let mut stock = EpaList::new();
-        let mut fc_store = [EpaFace::new(); Self::MAX_FACES];
-
-        let mut i = fc_store.len();
-        while i > 0 {
-            i -= 1;
-            Self::append(&mut stock, &mut fc_store, i);
-        }
-
         Self {
             result: GjkSimplex::new(),
             normal: Vec3A::ZERO,
             depth: 0.0,
-            sv_store: [EpaVertex::new(); Self::STORE_VERTICES],
-            fc_store,
-            next_sv: 0,
+            sv_store: ArrayVec::new_const(),
+            fc_store: ArrayVec::new_const(),
             hull: EpaList::new(),
-            stock,
+            recycled_face: None,
         }
     }
 
-    const fn append(list: &mut EpaList, faces: &mut [EpaFace; Self::MAX_FACES], face_idx: usize) {
+    fn allocate_face(&mut self) -> Option<usize> {
+        // Reuse retired slots before taking new slots, as in the original face stock.
+        let index = if let Some(index) = self.recycled_face {
+            self.recycled_face = self.fc_store[index].next;
+            index
+        } else {
+            let index = self.fc_store.len();
+            self.fc_store.try_push(EpaFace::new()).ok()?;
+            index
+        };
+        Self::append(&mut self.hull, &mut self.fc_store, index);
+        Some(index)
+    }
+
+    fn recycle_face(&mut self, index: usize) {
+        Self::remove(&mut self.hull, &mut self.fc_store, index);
+        self.fc_store[index].next = self.recycled_face;
+        self.recycled_face = Some(index);
+    }
+
+    fn append(list: &mut EpaList, faces: &mut [EpaFace], face_idx: usize) {
         let face = &mut faces[face_idx];
         face.prev = None;
         face.next = list.root;
@@ -147,7 +149,7 @@ impl Epa2 {
         list.count += 1;
     }
 
-    fn remove(list: &mut EpaList, faces: &mut [EpaFace; Self::MAX_FACES], face_idx: usize) {
+    fn remove(list: &mut EpaList, faces: &mut [EpaFace], face_idx: usize) {
         let (prev, next) = {
             let face = &faces[face_idx];
             (face.prev, face.next)
@@ -169,7 +171,7 @@ impl Epa2 {
         list.count -= 1;
     }
 
-    const fn bind(&mut self, fa: usize, ea: usize, fb: usize, eb: usize) {
+    fn bind(&mut self, fa: usize, ea: usize, fb: usize, eb: usize) {
         self.fc_store[fa].edge[ea] = eb as u8;
         self.fc_store[fa].adj[ea] = Some(fb);
         self.fc_store[fb].edge[eb] = ea as u8;
@@ -213,13 +215,10 @@ impl Epa2 {
         c_idx: usize,
         status: &mut EpaStatus,
     ) -> Option<usize> {
-        let Some(face_idx) = self.stock.root else {
+        let Some(face_idx) = self.allocate_face() else {
             *status = EpaStatus::OutOfFaces;
             return None;
         };
-
-        Self::remove(&mut self.stock, &mut self.fc_store, face_idx);
-        Self::append(&mut self.hull, &mut self.fc_store, face_idx);
 
         let a = self.sv_store[a_idx];
         let b = self.sv_store[b_idx];
@@ -243,6 +242,7 @@ impl Epa2 {
             face.edge = [0, 0, 0];
             face.n = n * (1.0 / l);
             face.d = dist;
+            face.distance_squared = dist * dist;
 
             if face.d >= -Self::PLANE_EPS {
                 return Some(face_idx);
@@ -253,17 +253,13 @@ impl Epa2 {
             *status = EpaStatus::Degenerated;
         }
 
-        Self::remove(&mut self.hull, &mut self.fc_store, face_idx);
-        Self::append(&mut self.stock, &mut self.fc_store, face_idx);
+        self.recycle_face(face_idx);
         None
     }
 
     /// `newface(..., true)`. A failure makes the caller use the fallback.
     fn new_face_forced(&mut self, a_idx: usize, b_idx: usize, c_idx: usize) -> Option<usize> {
-        let face_idx = self.stock.root?;
-
-        Self::remove(&mut self.stock, &mut self.fc_store, face_idx);
-        Self::append(&mut self.hull, &mut self.fc_store, face_idx);
+        let face_idx = self.allocate_face()?;
 
         let a = self.sv_store[a_idx];
         let b = self.sv_store[b_idx];
@@ -288,22 +284,22 @@ impl Epa2 {
             face.edge = [0, 0, 0];
             face.n = n * (1.0 / l);
             face.d = dist;
+            face.distance_squared = dist * dist;
 
             return Some(face_idx);
         }
 
-        Self::remove(&mut self.hull, &mut self.fc_store, face_idx);
-        Self::append(&mut self.stock, &mut self.fc_store, face_idx);
+        self.recycle_face(face_idx);
         None
     }
 
     fn find_best(&self) -> usize {
         let mut minf = self.hull.root.unwrap();
-        let mut mind = self.fc_store[minf].d * self.fc_store[minf].d;
+        let mut mind = self.fc_store[minf].distance_squared;
         let mut current = self.fc_store[minf].next;
 
         while let Some(idx) = current {
-            let sqd = self.fc_store[idx].d * self.fc_store[idx].d;
+            let sqd = self.fc_store[idx].distance_squared;
             if sqd < mind {
                 minf = idx;
                 mind = sqd;
@@ -369,8 +365,7 @@ impl Epa2 {
             if self.expand(pass, w_index, f1, edge1, horizon, status, depth + 1)
                 && self.expand(pass, w_index, f2, edge2, horizon, status, depth + 1)
             {
-                Self::remove(&mut self.hull, &mut self.fc_store, face_idx);
-                Self::append(&mut self.stock, &mut self.fc_store, face_idx);
+                self.recycle_face(face_idx);
                 return true;
             }
         } else {
@@ -404,36 +399,20 @@ impl Epa2 {
             // The fallback keeps the GJK vertex object. Copy that vertex
             // into EPA slot 0 so the witness reads the right direction.
             let [w, d] = gjk.vertex_w_d(simplex_before.c[0]);
-            self.sv_store[0].w = w;
-            self.sv_store[0].d = d;
+            self.sv_store.push(EpaVertex { w, d });
             return self.fallback(0, guess);
         }
 
         let simplex = *gjk.simplex();
         if simplex.rank != 4 {
             let [w, d] = gjk.vertex_w_d(simplex.c[0]);
-            self.sv_store[0].w = w;
-            self.sv_store[0].d = d;
+            self.sv_store.push(EpaVertex { w, d });
             return self.fallback(0, guess);
         }
 
-        while let Some(face) = self.hull.root {
-            Self::remove(&mut self.hull, &mut self.fc_store, face);
-            Self::append(&mut self.stock, &mut self.fc_store, face);
-        }
-
-        self.next_sv = 0;
-        let mut sv_indices = [0usize; 4];
-        for (i, [w, d]) in gjk.simplex_w_d().enumerate() {
-            let sv_index = self.next_sv;
-            self.next_sv += 1;
-            self.sv_store[sv_index].w = w;
-            self.sv_store[sv_index].d = d;
-            sv_indices[i] = sv_index;
-        }
-
-        // The tetra slots do not count against the expansion budget.
-        self.next_sv = Self::TETRA_VERTICES;
+        let mut sv_indices = [0, 1, 2, 3];
+        self.sv_store
+            .extend(gjk.simplex_w_d().map(|[w, d]| EpaVertex { w, d }));
 
         let w0 = self.sv_store[sv_indices[0]].w - self.sv_store[sv_indices[3]].w;
         let w1 = self.sv_store[sv_indices[1]].w - self.sv_store[sv_indices[3]].w;
@@ -476,13 +455,12 @@ impl Epa2 {
         let mut pass: u8 = 0;
 
         for _ in 0..Self::MAX_ITERATIONS {
-            if self.next_sv >= Self::STORE_VERTICES {
+            if self.sv_store.is_full() {
                 status = EpaStatus::OutOfVertices;
                 break;
             }
 
-            let w_index = self.next_sv;
-            self.next_sv += 1;
+            let w_index = self.sv_store.len();
 
             pass += 1;
             self.fc_store[best].pass = pass;
@@ -490,8 +468,7 @@ impl Epa2 {
             let n = self.fc_store[best].n;
             let dir = n * (1.0 / n.length());
             let w = gjk.shape.support_with::<ENABLE_MARGIN>(dir);
-            self.sv_store[w_index].w = w;
-            self.sv_store[w_index].d = dir;
+            self.sv_store.push(EpaVertex { w, d: dir });
 
             let wdist = n.dot(w) - self.fc_store[best].d;
             let above_accuracy = wdist > Self::ACCURACY;
@@ -513,8 +490,7 @@ impl Epa2 {
 
             if valid && horizon.nf >= 3 {
                 self.bind(horizon.cf.unwrap(), 1, horizon.ff.unwrap(), 2);
-                Self::remove(&mut self.hull, &mut self.fc_store, best);
-                Self::append(&mut self.stock, &mut self.fc_store, best);
+                self.recycle_face(best);
 
                 best = self.find_best();
                 outer = self.fc_store[best];

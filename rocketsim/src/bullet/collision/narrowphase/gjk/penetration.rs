@@ -12,25 +12,11 @@ pub struct GjkEpa2Result {
 }
 
 fn penetration(
-    shape_a: &CollisionShapes,
+    shape: &MinkowskiDiff<'_>,
     trans_a: &Affine3A,
-    shape_b: &CollisionShapes,
-    trans_b: &Affine3A,
     guess: Vec3A,
 ) -> Option<GjkEpa2Result> {
-    penetration_with_status(shape_a, trans_a, shape_b, trans_b, guess).map(|(result, _)| result)
-}
-
-fn penetration_with_status(
-    shape_a: &CollisionShapes,
-    trans_a: &Affine3A,
-    shape_b: &CollisionShapes,
-    trans_b: &Affine3A,
-    guess: Vec3A,
-) -> Option<(GjkEpa2Result, EpaStatus)> {
-    let shape = MinkowskiDiff::new(shape_a, *trans_a, shape_b, *trans_b);
-
-    let mut gjk = Gjk::new(&shape);
+    let mut gjk = Gjk::new(shape);
     match gjk.evaluate::<true>(-guess) {
         GjkStatus::Inside => {}
         GjkStatus::Valid | GjkStatus::Failed => return None,
@@ -64,26 +50,15 @@ fn penetration_with_status(
 
     let normal = trans_a.matrix3 * -epa.normal;
 
-    Some((
-        GjkEpa2Result {
-            witnesses: [witness0, witness1],
-            normal,
-            penetrating: true,
-        },
-        status,
-    ))
+    Some(GjkEpa2Result {
+        witnesses: [witness0, witness1],
+        normal,
+        penetrating: true,
+    })
 }
 
-fn distance(
-    shape_a: &CollisionShapes,
-    trans_a: &Affine3A,
-    shape_b: &CollisionShapes,
-    trans_b: &Affine3A,
-    guess: Vec3A,
-) -> Option<GjkEpa2Result> {
-    let shape = MinkowskiDiff::new(shape_a, *trans_a, shape_b, *trans_b);
-
-    let mut gjk = Gjk::new(&shape);
+fn distance(shape: &MinkowskiDiff<'_>, trans_a: &Affine3A, guess: Vec3A) -> Option<GjkEpa2Result> {
+    let mut gjk = Gjk::new(shape);
     match gjk.evaluate::<false>(guess) {
         GjkStatus::Valid => {}
         GjkStatus::Inside | GjkStatus::Failed => return None,
@@ -155,9 +130,6 @@ pub fn calc_pen_depth_with_guess(
     trans_b: &Affine3A,
     guess: Vec3A,
 ) -> Option<GjkEpa2Result> {
-    if let Some(result) = penetration(shape_a, trans_a, shape_b, trans_b, guess) {
-        return Some(result);
-    }
-
-    distance(shape_a, trans_a, shape_b, trans_b, guess)
+    let shape = MinkowskiDiff::new(shape_a, *trans_a, shape_b, *trans_b);
+    penetration(&shape, trans_a, guess).or_else(|| distance(&shape, trans_a, guess))
 }

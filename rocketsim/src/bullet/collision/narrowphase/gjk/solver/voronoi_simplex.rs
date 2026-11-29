@@ -49,12 +49,6 @@ impl SubSimplexClosestResult {
         }
     }
 
-    pub const fn reset(&mut self) {
-        self.degenerate = false;
-        self.set_barycentric_coordinates(0.0, 0.0, 0.0, 0.0);
-        self.used_vertices.reset();
-    }
-
     pub fn is_valid(&self) -> bool {
         self.barycentric_coords[0] >= 0.0
             && self.barycentric_coords[1] >= 0.0
@@ -77,14 +71,12 @@ pub struct VoronoiSimplexSolver {
     simplex_points_p: [Vec3A; Self::SIMPLEX_MAX_VERTS],
     simplex_points_q: [Vec3A; Self::SIMPLEX_MAX_VERTS],
 
-    cached_p1: Vec3A,
     cached_p2: Vec3A,
     cached_v: Vec3A,
     last_w: Vec3A,
 
     cached_valid_closest: bool,
 
-    cached_bc: SubSimplexClosestResult,
     needs_update: bool,
 }
 
@@ -98,12 +90,10 @@ impl VoronoiSimplexSolver {
             simplex_vector_w: [Vec3A::ZERO; Self::SIMPLEX_MAX_VERTS],
             simplex_points_p: [Vec3A::ZERO; Self::SIMPLEX_MAX_VERTS],
             simplex_points_q: [Vec3A::ZERO; Self::SIMPLEX_MAX_VERTS],
-            cached_p1: Vec3A::ZERO,
             cached_p2: Vec3A::ZERO,
             cached_v: Vec3A::ZERO,
             last_w: Vec3A::new(f32::INFINITY, f32::INFINITY, f32::INFINITY),
             cached_valid_closest: false,
-            cached_bc: SubSimplexClosestResult::new(),
             needs_update: true,
         }
     }
@@ -130,15 +120,10 @@ impl VoronoiSimplexSolver {
     }
 
     pub fn in_simplex(&self, w: Vec3A) -> bool {
-        let found = self.simplex_vector_w[..self.num_vertices]
-            .iter()
-            .any(|vertex| (vertex - w).length_squared() <= Self::EQUAL_VERTEX_THRESHOLD);
-
-        if w == self.last_w {
-            return true;
-        }
-
-        found
+        w == self.last_w
+            || self.simplex_vector_w[..self.num_vertices]
+                .iter()
+                .any(|vertex| (vertex - w).length_squared() <= Self::EQUAL_VERTEX_THRESHOLD)
     }
 
     pub fn compute_points(&mut self) -> Vec3A {
@@ -177,56 +162,46 @@ impl VoronoiSimplexSolver {
             return self.cached_valid_closest;
         }
 
-        self.cached_bc.reset();
         self.needs_update = false;
 
         match self.num_vertices {
             1 => {
-                self.cached_p1 = self.simplex_points_p[0];
                 self.cached_p2 = self.simplex_points_q[0];
-                self.cached_v = self.cached_p1 - self.cached_p2;
-                self.cached_bc.reset();
-                self.cached_bc
-                    .set_barycentric_coordinates(1.0, 0.0, 0.0, 0.0);
-                self.cached_valid_closest = self.cached_bc.is_valid();
+                self.cached_v = self.simplex_points_p[0] - self.cached_p2;
+                self.cached_valid_closest = true;
             }
             2 => {
                 let from = self.simplex_vector_w[0];
                 let to = self.simplex_vector_w[1];
 
                 let p = Vec3A::ZERO;
-                let mut diff = p - from;
                 let v = to - from;
-                let mut t = v.dot(diff);
+                let mut t = v.dot(p - from);
+                let mut used_vertices = UsageBitfield::new();
 
                 if t > 0.0 {
                     let dot_vv = v.dot(v);
                     if t < dot_vv {
                         t /= dot_vv;
-                        diff -= t * v;
-                        self.cached_bc.used_vertices.used_vertex_a = true;
+                        used_vertices.used_vertex_a = true;
                     } else {
                         t = 1.0;
-                        diff -= v;
                     }
 
-                    self.cached_bc.used_vertices.used_vertex_b = true;
+                    used_vertices.used_vertex_b = true;
                 } else {
                     t = 0.0;
-                    self.cached_bc.used_vertices.used_vertex_a = true;
+                    used_vertices.used_vertex_a = true;
                 }
 
-                self.cached_bc
-                    .set_barycentric_coordinates(1.0 - t, t, 0.0, 0.0);
-
-                self.cached_p1 = self.simplex_points_p[0]
+                let p1 = self.simplex_points_p[0]
                     + t * (self.simplex_points_p[1] - self.simplex_points_p[0]);
                 self.cached_p2 = self.simplex_points_q[0]
                     + t * (self.simplex_points_q[1] - self.simplex_points_q[0]);
-                self.cached_v = self.cached_p1 - self.cached_p2;
+                self.cached_v = p1 - self.cached_p2;
 
-                self.reduce_vertices(self.cached_bc.used_vertices);
-                self.cached_valid_closest = self.cached_bc.is_valid();
+                self.reduce_vertices(used_vertices);
+                self.cached_valid_closest = 1.0 - t >= 0.0 && t >= 0.0;
             }
             3 => {
                 let p = Vec3A::ZERO;
@@ -235,20 +210,22 @@ impl VoronoiSimplexSolver {
                 let b = self.simplex_vector_w[1];
                 let c = self.simplex_vector_w[2];
 
-                Self::closest_pt_point_triangle(p, a, b, c, &mut self.cached_bc);
+                let mut closest = SubSimplexClosestResult::new();
+                Self::closest_pt_point_triangle::<false>(p, a, b, c, &mut closest);
+                let [u, v, w, _] = closest.barycentric_coords;
 
-                self.cached_p1 = self.simplex_points_p[0] * self.cached_bc.barycentric_coords[0]
-                    + self.simplex_points_p[1] * self.cached_bc.barycentric_coords[1]
-                    + self.simplex_points_p[2] * self.cached_bc.barycentric_coords[2];
+                let p1 = self.simplex_points_p[0] * u
+                    + self.simplex_points_p[1] * v
+                    + self.simplex_points_p[2] * w;
 
-                self.cached_p2 = self.simplex_points_q[0] * self.cached_bc.barycentric_coords[0]
-                    + self.simplex_points_q[1] * self.cached_bc.barycentric_coords[1]
-                    + self.simplex_points_q[2] * self.cached_bc.barycentric_coords[2];
+                self.cached_p2 = self.simplex_points_q[0] * u
+                    + self.simplex_points_q[1] * v
+                    + self.simplex_points_q[2] * w;
 
-                self.cached_v = self.cached_p1 - self.cached_p2;
+                self.cached_v = p1 - self.cached_p2;
 
-                self.reduce_vertices(self.cached_bc.used_vertices);
-                self.cached_valid_closest = self.cached_bc.is_valid();
+                self.reduce_vertices(closest.used_vertices);
+                self.cached_valid_closest = closest.is_valid();
             }
             4 => {
                 let p = Vec3A::ZERO;
@@ -258,11 +235,12 @@ impl VoronoiSimplexSolver {
                 let c = self.simplex_vector_w[2];
                 let d = self.simplex_vector_w[3];
 
+                let mut closest = SubSimplexClosestResult::new();
                 let has_separation =
-                    Self::closest_pt_point_tetrahedron(p, a, b, c, d, &mut self.cached_bc);
+                    Self::closest_pt_point_tetrahedron(p, a, b, c, d, &mut closest);
 
                 if !has_separation {
-                    if self.cached_bc.degenerate {
+                    if closest.degenerate {
                         self.cached_valid_closest = false;
                     } else {
                         self.cached_valid_closest = true;
@@ -272,20 +250,21 @@ impl VoronoiSimplexSolver {
                     return self.cached_valid_closest;
                 }
 
-                self.cached_p1 = self.simplex_points_p[0] * self.cached_bc.barycentric_coords[0]
-                    + self.simplex_points_p[1] * self.cached_bc.barycentric_coords[1]
-                    + self.simplex_points_p[2] * self.cached_bc.barycentric_coords[2]
-                    + self.simplex_points_p[3] * self.cached_bc.barycentric_coords[3];
+                let [u, v, w, x] = closest.barycentric_coords;
+                let p1 = self.simplex_points_p[0] * u
+                    + self.simplex_points_p[1] * v
+                    + self.simplex_points_p[2] * w
+                    + self.simplex_points_p[3] * x;
 
-                self.cached_p2 = self.simplex_points_q[0] * self.cached_bc.barycentric_coords[0]
-                    + self.simplex_points_q[1] * self.cached_bc.barycentric_coords[1]
-                    + self.simplex_points_q[2] * self.cached_bc.barycentric_coords[2]
-                    + self.simplex_points_q[3] * self.cached_bc.barycentric_coords[3];
+                self.cached_p2 = self.simplex_points_q[0] * u
+                    + self.simplex_points_q[1] * v
+                    + self.simplex_points_q[2] * w
+                    + self.simplex_points_q[3] * x;
 
-                self.cached_v = self.cached_p1 - self.cached_p2;
-                self.reduce_vertices(self.cached_bc.used_vertices);
+                self.cached_v = p1 - self.cached_p2;
+                self.reduce_vertices(closest.used_vertices);
 
-                self.cached_valid_closest = self.cached_bc.is_valid();
+                self.cached_valid_closest = closest.is_valid();
             }
             _ => {
                 self.cached_valid_closest = false;
@@ -295,13 +274,14 @@ impl VoronoiSimplexSolver {
         self.cached_valid_closest
     }
 
-    fn closest_pt_point_triangle(
+    // Only the tetrahedron solve needs the point to rank its faces.
+    fn closest_pt_point_triangle<const COMPUTE_POINT: bool>(
         p: Vec3A,
         a: Vec3A,
         b: Vec3A,
         c: Vec3A,
         result: &mut SubSimplexClosestResult,
-    ) -> bool {
+    ) {
         result.used_vertices.reset();
 
         let ab = b - a;
@@ -310,73 +290,85 @@ impl VoronoiSimplexSolver {
         let d1 = ab.dot(ap);
         let d2 = ac.dot(ap);
         if d1 <= 0.0 && d2 <= 0.0 {
-            result.closest_point_on_simplex = a;
+            if COMPUTE_POINT {
+                result.closest_point_on_simplex = a;
+            }
             result.used_vertices.used_vertex_a = true;
             result.set_barycentric_coordinates(1.0, 0.0, 0.0, 0.0);
-            return true;
+            return;
         }
 
         let bp = p - b;
         let d3 = ab.dot(bp);
         let d4 = ac.dot(bp);
         if d3 >= 0.0 && d4 <= d3 {
-            result.closest_point_on_simplex = b;
+            if COMPUTE_POINT {
+                result.closest_point_on_simplex = b;
+            }
             result.used_vertices.used_vertex_b = true;
             result.set_barycentric_coordinates(0.0, 1.0, 0.0, 0.0);
-            return true;
+            return;
         }
 
         let vc = d1 * d4 - d3 * d2;
         if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
             let v = d1 / (d1 - d3);
-            result.closest_point_on_simplex = a + v * ab;
+            if COMPUTE_POINT {
+                result.closest_point_on_simplex = a + v * ab;
+            }
             result.used_vertices.used_vertex_a = true;
             result.used_vertices.used_vertex_b = true;
             result.set_barycentric_coordinates(1.0 - v, v, 0.0, 0.0);
-            return true;
+            return;
         }
 
         let cp = p - c;
         let d5 = ab.dot(cp);
         let d6 = ac.dot(cp);
         if d6 >= 0.0 && d5 <= d6 {
-            result.closest_point_on_simplex = c;
+            if COMPUTE_POINT {
+                result.closest_point_on_simplex = c;
+            }
             result.used_vertices.used_vertex_c = true;
             result.set_barycentric_coordinates(0.0, 0.0, 1.0, 0.0);
-            return true;
+            return;
         }
 
         let vb = d5 * d2 - d1 * d6;
         if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
             let w = d2 / (d2 - d6);
-            result.closest_point_on_simplex = a + w * ac;
+            if COMPUTE_POINT {
+                result.closest_point_on_simplex = a + w * ac;
+            }
             result.used_vertices.used_vertex_a = true;
             result.used_vertices.used_vertex_c = true;
             result.set_barycentric_coordinates(1.0 - w, 0.0, w, 0.0);
-            return true;
+            return;
         }
 
         let va = d3 * d6 - d5 * d4;
         if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
             let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-            result.closest_point_on_simplex = b + w * (c - b);
+            if COMPUTE_POINT {
+                result.closest_point_on_simplex = b + w * (c - b);
+            }
             result.used_vertices.used_vertex_b = true;
             result.used_vertices.used_vertex_c = true;
             result.set_barycentric_coordinates(0.0, 1.0 - w, w, 0.0);
-            return true;
+            return;
         }
 
         let denom = 1.0 / (va + vb + vc);
         let v = vb * denom;
         let w = vc * denom;
 
-        result.closest_point_on_simplex = a + ab * v + ac * w;
+        if COMPUTE_POINT {
+            result.closest_point_on_simplex = a + ab * v + ac * w;
+        }
         result.used_vertices.used_vertex_a = true;
         result.used_vertices.used_vertex_b = true;
         result.used_vertices.used_vertex_c = true;
         result.set_barycentric_coordinates(1.0 - v - w, v, w, 0.0);
-
-        true
     }
 
     fn point_outside_of_plane(p: Vec3A, a: Vec3A, b: Vec3A, c: Vec3A, d: Vec3A) -> Option<bool> {
@@ -435,7 +427,7 @@ impl VoronoiSimplexSolver {
         let mut temp_result = SubSimplexClosestResult::new();
 
         if point_outside_abc {
-            Self::closest_pt_point_triangle(p, a, b, c, &mut temp_result);
+            Self::closest_pt_point_triangle::<true>(p, a, b, c, &mut temp_result);
             let q = temp_result.closest_point_on_simplex;
             let sq_dist = (q - p).length_squared();
             if sq_dist < best_sq_dist {
@@ -455,7 +447,7 @@ impl VoronoiSimplexSolver {
         }
 
         if point_outside_acd {
-            Self::closest_pt_point_triangle(p, a, c, d, &mut temp_result);
+            Self::closest_pt_point_triangle::<true>(p, a, c, d, &mut temp_result);
             let q = temp_result.closest_point_on_simplex;
             let sq_dist = (q - p).length_squared();
             if sq_dist < best_sq_dist {
@@ -475,7 +467,7 @@ impl VoronoiSimplexSolver {
         }
 
         if point_outside_adb {
-            Self::closest_pt_point_triangle(p, a, d, b, &mut temp_result);
+            Self::closest_pt_point_triangle::<true>(p, a, d, b, &mut temp_result);
             let q = temp_result.closest_point_on_simplex;
             let sq_dist = (q - p).length_squared();
             if sq_dist < best_sq_dist {
@@ -495,7 +487,7 @@ impl VoronoiSimplexSolver {
         }
 
         if point_outside_bdc {
-            Self::closest_pt_point_triangle(p, b, d, c, &mut temp_result);
+            Self::closest_pt_point_triangle::<true>(p, b, d, c, &mut temp_result);
             let q = temp_result.closest_point_on_simplex;
             let sq_dist = (q - p).length_squared();
             if sq_dist < best_sq_dist {
