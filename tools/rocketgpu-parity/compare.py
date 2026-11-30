@@ -40,11 +40,20 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Iterable, Sequence
+
+import ball_cases
+import car_cases
+import interaction_cases
+import mode_cases
+from scenario_input import (
+    IDENTITY_ROT, MODE_NAMES, NEUTRAL, U64_MAX, ZERO3, BallInput, CarSpec,
+    CarStateInput, Controls, Scenario, TraceCheck, airborne_state, grounded_state,
+)
 
 MAGIC = 0x31504752  # "RGP1"
 VERSION = 2
-U64_MAX = (1 << 64) - 1
+MODE_VERSION = 3
 TICK_RATE = 120.0
 
 # The reference fixture bits come from this RocketGPU revision. The runner
@@ -59,8 +68,6 @@ RUST_WORKER_FEATURE = "rocketgpu-parity"
 LOCAL_FRAMES_FILENAME = "local_frames.rgsl"
 LOCAL_FRAMES_EXPORTER = "rg_local_frames"
 LOCAL_FRAMES_COMPONENTS = 4
-IDENTITY_ROT = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-ZERO3 = (0.0, 0.0, 0.0)
 FIELD_BITS = {"bool": 1, "f32": 32, "u32": 32, "u64": 64}
 
 # These fields define a physical body state (pose and motion). They are a
@@ -89,183 +96,37 @@ PHYSICAL_FIELDS = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class Controls:
-    throttle: float = 0.0
-    steer: float = 0.0
-    pitch: float = 0.0
-    yaw: float = 0.0
-    roll: float = 0.0
-    jump: int = 0
-    boost: int = 0
-    handbrake: int = 0
-
-    def pack(self) -> bytes:
-        return struct.pack(
-            "<5fIII",
-            self.throttle,
-            self.steer,
-            self.pitch,
-            self.yaw,
-            self.roll,
-            self.jump,
-            self.boost,
-            self.handbrake,
-        )
-
-
-NEUTRAL = Controls()
-
-
-@dataclass
-class CarStateInput:
-    pos: tuple[float, float, float] = (0.0, 0.0, 17.0)
-    rot: tuple[float, ...] = IDENTITY_ROT
-    vel: tuple[float, float, float] = ZERO3
-    ang_vel: tuple[float, float, float] = ZERO3
-    controls: Controls = NEUTRAL
-    has_jumped: int = 0
-    has_double_jumped: int = 0
-    has_flipped: int = 0
-    flip_rel_torque: tuple[float, float, float] = ZERO3
-    jump_ticks: int = 0
-    flip_time: float = 0.0
-    is_flipping: int = 0
-    is_jumping: int = 0
-    jump_hold_broken: int = 0
-    air_time: float = 0.0
-    air_time_since_jump: float = 0.0
-    boost: float = 33.3
-    handbrake_val: float = 0.0
-    is_supersonic: int = 0
-    supersonic_grace_timer: float = 0.0
-    time_since_boosted: float = 0.0
-    boosting_time: float = 0.0
-    is_boosting: int = 0
-    is_auto_flipping: int = 0
-    auto_flip_timer: float = 0.0
-    auto_flip_torque_scale: float = 0.0
-    bump_cooldown_timer: float = 0.0
-    bump_cooldown_victim: int = 0
-    last_extra_hit_tick: int = U64_MAX
-    has_last_extra_hit_tick: int = 0
-    is_demoed: int = 0
-    demo_respawn_timer: float = 0.0
-    is_on_ground: int = 1
-    wheels_with_contact: tuple[int, int, int, int] = (1, 1, 1, 1)
-    has_world_contact: int = 0
-    world_contact_normal: tuple[float, float, float] = ZERO3
-    has_prev_controls: int = 1
-    prev_controls: Controls = NEUTRAL
-
-    def pack(self) -> bytes:
-        out = bytearray()
-        out += struct.pack("<3f", *self.pos)
-        out += struct.pack("<9f", *self.rot)
-        out += struct.pack("<3f", *self.vel)
-        out += struct.pack("<3f", *self.ang_vel)
-        out += self.controls.pack()
-        out += struct.pack(
-            "<III",
-            self.has_jumped,
-            self.has_double_jumped,
-            self.has_flipped,
-        )
-        out += struct.pack("<3f", *self.flip_rel_torque)
-        out += struct.pack("<I", self.jump_ticks)
-        out += struct.pack("<f", self.flip_time)
-        out += struct.pack(
-            "<III",
-            self.is_flipping,
-            self.is_jumping,
-            self.jump_hold_broken,
-        )
-        out += struct.pack("<2f", self.air_time, self.air_time_since_jump)
-        out += struct.pack("<f", self.boost)
-        out += struct.pack("<f", self.handbrake_val)
-        out += struct.pack("<I", self.is_supersonic)
-        out += struct.pack(
-            "<2f", self.supersonic_grace_timer, self.time_since_boosted
-        )
-        out += struct.pack("<f", self.boosting_time)
-        out += struct.pack("<I", self.is_boosting)
-        out += struct.pack("<I", self.is_auto_flipping)
-        out += struct.pack("<2f", self.auto_flip_timer, self.auto_flip_torque_scale)
-        out += struct.pack("<f", self.bump_cooldown_timer)
-        out += struct.pack("<I", self.bump_cooldown_victim)
-        out += struct.pack("<Q", self.last_extra_hit_tick)
-        out += struct.pack("<I", self.has_last_extra_hit_tick)
-        out += struct.pack("<I", self.is_demoed)
-        out += struct.pack("<f", self.demo_respawn_timer)
-        out += struct.pack("<I", self.is_on_ground)
-        out += struct.pack("<4I", *self.wheels_with_contact)
-        out += struct.pack("<I", self.has_world_contact)
-        out += struct.pack("<3f", *self.world_contact_normal)
-        out += struct.pack("<I", self.has_prev_controls)
-        out += self.prev_controls.pack()
-        return bytes(out)
-
-
-@dataclass
-class BallInput:
-    pos: tuple[float, float, float] = (0.0, 0.0, 93.15)
-    rot: tuple[float, ...] = IDENTITY_ROT
-    vel: tuple[float, float, float] = ZERO3
-    ang_vel: tuple[float, float, float] = ZERO3
-
-    def pack(self) -> bytes:
-        return struct.pack("<18f", *self.pos, *self.rot, *self.vel, *self.ang_vel)
-
-
-@dataclass
-class CarSpec:
-    team: int
-    state: CarStateInput
-    body: int = 0  # 0 Octane, 1 Dominus, 2 Plank, 3 Breakout, 4 Hybrid, 5 Merc, 6 Psyclops
-
-
-@dataclass(frozen=True)
-class TraceCheck:
-    tick: int
-    entity: str
-    index: int
-    field: str
-    test: Callable[[float | int | bool], bool]
-    description: str
-
-
-@dataclass
-class Scenario:
-    name: str
-    mode: int  # 0 = Soccar, 1 = TheVoid
-    ticks: int
-    no_ball_rot: int
-    ball: BallInput
-    cars: list[CarSpec]
-    controls: Callable[[int, int], Controls]
-    seed: int = 0
-    notes: str = ""
-    checks: tuple[TraceCheck, ...] = ()
-    exercises_mesh_contact: bool = False
-
-
-def airborne_state(**overrides) -> CarStateInput:
-    state = CarStateInput(
-        is_on_ground=0,
-        wheels_with_contact=(0, 0, 0, 0),
-        air_time=0.5,
-        air_time_since_jump=0.5,
-    )
-    for key, value in overrides.items():
-        setattr(state, key, value)
-    return state
-
-
-def grounded_state(**overrides) -> CarStateInput:
-    state = CarStateInput()
-    for key, value in overrides.items():
-        setattr(state, key, value)
-    return state
+# Require the full common trace schema in worker runs. Two workers that omit
+# the same field would otherwise compare equal.
+CONTROL_FIELD_TYPES = {
+    **dict.fromkeys(("throttle", "steer", "pitch", "yaw", "roll"), "f32"),
+    **dict.fromkeys(("jump", "boost", "handbrake"), "bool"),
+}
+WORKER_FIELD_TYPES = {
+    "ball": dict.fromkeys(PHYSICAL_FIELDS, "f32"),
+    "car": {
+        **dict.fromkeys(PHYSICAL_FIELDS, "f32"),
+        **{f"{prefix}.{axis}": kind for prefix in ("controls", "prev_controls")
+           for axis, kind in CONTROL_FIELD_TYPES.items()},
+        **dict.fromkeys((
+            "has_jumped", "has_double_jumped", "has_flipped", "is_flipping",
+            "is_jumping", "jump_hold_broken", "is_supersonic", "is_boosting",
+            "is_auto_flipping", "is_demoed", "is_on_ground", "has_world_contact",
+            *(f"wheel{i}_contact" for i in range(4)),
+        ), "bool"),
+        **dict.fromkeys((
+            "flip_time", "air_time", "air_time_since_jump", "boost", "handbrake_val",
+            "supersonic_grace_timer", "time_since_boosted", "boosting_time",
+            "auto_flip_timer", "auto_flip_torque_scale", "bump_cooldown_timer",
+            "demo_respawn_timer",
+            *(f"{vector}.{axis}" for vector in ("flip_rel_torque", "world_contact_normal")
+              for axis in "xyz"),
+        ), "f32"),
+        "jump_ticks": "u32",
+        "bump_cooldown_victim": "u32",
+        "last_extra_hit_tick": "u64",
+    },
+}
 
 
 def scenario_definitions() -> list[Scenario]:
@@ -873,6 +734,9 @@ def extended_scenario_definitions() -> list[Scenario]:
 
 
 def serialize_scenario(scenario: Scenario, scenario_id: int, max_ticks: int) -> bytes:
+    if scenario.mode not in MODE_NAMES:
+        raise ValueError(f"unknown game mode: {scenario.mode}")
+    version = VERSION if scenario.mode in (0, 1) else MODE_VERSION
     ticks = min(scenario.ticks, max_ticks)
     car_count = len(scenario.cars)
     control_count = ticks * car_count
@@ -881,7 +745,7 @@ def serialize_scenario(scenario: Scenario, scenario_id: int, max_ticks: int) -> 
     out += struct.pack(
         "<IIIIIIfQII",
         MAGIC,
-        VERSION,
+        version,
         scenario_id,
         scenario.mode,
         ticks,
@@ -1053,6 +917,8 @@ def compare_traces(
     candidate_path: Path,
     expected_keys: set[tuple[int, str, int]] | None = None,
     reference_checks: Iterable[TraceCheck] = (),
+    *,
+    expected_field_types: dict[str, dict[str, str]] | None = None,
 ) -> Comparison:
     result = Comparison(reference_path=reference_path, candidate_path=candidate_path, ok=False)
     try:
@@ -1065,6 +931,17 @@ def compare_traces(
     if reference.schema != candidate.schema:
         result.error = "schema mismatch between reference and candidate"
         return result
+    if expected_field_types is not None:
+        for entity, expected in expected_field_types.items():
+            actual = dict(reference.schema[entity])
+            if actual != expected:
+                field = next(name for name in sorted(expected.keys() | actual.keys())
+                             if expected.get(name) != actual.get(name))
+                result.error = (
+                    f"worker schema differs at {entity}.{field}: "
+                    f"expected {expected.get(field, 'no field')}, got {actual.get(field, 'no field')}"
+                )
+                return result
 
     reference_keys = set(reference.records)
     candidate_keys = set(candidate.records)
@@ -1618,6 +1495,7 @@ class ScenarioRun:
     candidate_trace: Path
     comparison: Comparison | None
     error: str | None = None
+    group: str = ""
 
 
 def write_scenario_files(
@@ -1653,6 +1531,7 @@ def run_scenarios(
     return run_candidates(
         scenarios, reference_bin, {"candidate": candidate_bin}, mesh_dir,
         output_dir, timeout, max_ticks, candidate_args=candidate_args,
+        expected_field_types=WORKER_FIELD_TYPES,
     )["candidate"]
 
 
@@ -1666,6 +1545,7 @@ def run_candidates(
     max_ticks: int,
     *,
     candidate_args: tuple[str, ...] = (),
+    expected_field_types: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, list[ScenarioRun]]:
     reference_dir = output_dir / "reference"
     reference_dir.mkdir(parents=True, exist_ok=True)
@@ -1689,7 +1569,9 @@ def run_candidates(
 
         for label, candidate_bin in candidate_bins.items():
             candidate_trace = output_dir / label / f"{name}.trace"
-            run = ScenarioRun(name, scenario_path, reference_trace, candidate_trace, None)
+            run = ScenarioRun(
+                name, scenario_path, reference_trace, candidate_trace, None, group=scenario.group,
+            )
             runs[label].append(run)
             if reference_error is not None:
                 run.error = reference_error
@@ -1701,7 +1583,10 @@ def run_candidates(
                     candidate_bin, scenario_path, candidate_trace, mesh_dir,
                     timeout, extra_args=candidate_args,
                 )
-                run.comparison = compare_traces(reference_trace, candidate_trace, keys, checks)
+                run.comparison = compare_traces(
+                    reference_trace, candidate_trace, keys, checks,
+                    expected_field_types=expected_field_types,
+                )
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                 run.error = str(error)
 
@@ -1899,6 +1784,21 @@ def car_tick_score_rows(
     return [(scope, car_tick_score(runs, names)) for scope, names in scopes]
 
 
+def group_score_rows(runs: list[ScenarioRun]) -> list[tuple[str, int, int, int, str]]:
+    groups: dict[str, list[ScenarioRun]] = {}
+    for run in runs:
+        if run.group:
+            groups.setdefault(run.group, []).append(run)
+
+    rows = []
+    for group, members in groups.items():
+        summary = aggregate_runs(members)
+        errors = summary["scenarios_errors"]
+        score = "incomplete" if errors else bit_score(summary["whole_exact"], summary["records"])
+        rows.append((group, len(members), summary["scenarios_exact"], errors, score))
+    return rows
+
+
 def overall_exit_code(runs: list[ScenarioRun], allow_mismatch: bool) -> int:
     for run in runs:
         if run.error or run.comparison is None or run.comparison.error:
@@ -1927,8 +1827,11 @@ def write_report(
         and run.comparison.error is None
     )
     errored = len(runs) - exact - mismatched
-    tick0_all_exact = all(
-        run.comparison is not None
+    tick0_all_exact = bool(runs) and all(
+        run.error is None
+        and run.comparison is not None
+        and run.comparison.error is None
+        and run.comparison.tick0_records > 0
         and run.comparison.tick0_exact == run.comparison.tick0_records
         for run in runs
     )
@@ -1967,6 +1870,13 @@ def write_report(
         "",
         "Tick 0 import exact in every scenario: "
         + ("yes" if tick0_all_exact else "no"),
+        "",
+        "## Exact results by group",
+        "",
+        "| Group | Exact scenarios | Errors | All-field exact records |",
+        "| --- | ---: | ---: | ---: |",
+        *(f"| {group} | {exact}/{count} | {errors} | {score} |"
+          for group, count, exact, errors, score in group_score_rows(runs)),
         "",
         "## Bit-perfect car physics",
         "",
@@ -2074,6 +1984,7 @@ def write_manifest(
     for run in runs:
         entry = {
             "name": run.name,
+            "group": run.group,
             "scenario_sha256": sha256_file(run.scenario_path),
             "reference_trace_sha256": (
                 sha256_file(run.reference_trace) if run.reference_trace.is_file() else None
@@ -2172,16 +2083,35 @@ def write_manifest(
     path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
+def suite_scenarios(*, extended: bool, comprehensive: bool) -> list[Scenario]:
+    groups = [("Smoke", scenario_definitions)]
+    if extended or comprehensive:
+        groups.append(("Extended", extended_scenario_definitions))
+    if comprehensive:
+        groups.extend((
+            ("Ball contacts", ball_cases.scenarios),
+            ("Car states and controls", car_cases.scenarios),
+            ("Interactions and seeded runs", interaction_cases.scenarios),
+            ("Heatseeker and Snowday", mode_cases.scenarios),
+        ))
+
+    scenarios = []
+    for group, make_scenarios in groups:
+        for scenario in make_scenarios():
+            scenario.group = group
+            scenarios.append(scenario)
+    return scenarios
+
+
 def selected_scenarios(
     names: list[str] | None,
     mesh_dir: Path | None,
     skip_missing_soccar: bool,
     *,
     extended: bool = False,
+    comprehensive: bool = False,
 ) -> list[Scenario]:
-    all_scenarios = scenario_definitions()
-    if extended:
-        all_scenarios.extend(extended_scenario_definitions())
+    all_scenarios = suite_scenarios(extended=extended, comprehensive=comprehensive)
     if names:
         wanted = set(names)
         unknown = wanted - {scenario.name for scenario in all_scenarios}
@@ -2191,22 +2121,42 @@ def selected_scenarios(
 
     if (
         skip_missing_soccar
-        and any(s.mode == 0 for s in all_scenarios)
+        and any(s.mode != 1 for s in all_scenarios)
         and not (mesh_dir and (mesh_dir / "soccar").is_dir())
     ):
-        if names:
-            raise SystemExit("selected Soccar scenarios need collision meshes")
+        if names or comprehensive:
+            raise SystemExit("selected scenarios need Soccar collision meshes; pass --mesh-dir")
         print("[warn] Soccar collision meshes not found; skipping Soccar scenarios")
         all_scenarios = [s for s in all_scenarios if s.mode == 1]
 
     return all_scenarios
 
 
+def validate_tick_budget(scenarios: list[Scenario], max_ticks: int, comprehensive: bool) -> None:
+    if not comprehensive or not scenarios:
+        return
+    required = max(scenario.ticks for scenario in scenarios)
+    if max_ticks < required:
+        raise SystemExit(
+            f"--comprehensive needs --max-ticks of at least {required} "
+            "for the selected scenarios; it does not truncate cases"
+        )
+
+
+def add_suite_arguments(parser: argparse.ArgumentParser) -> None:
+    tier = parser.add_mutually_exclusive_group()
+    tier.add_argument("--extended", action="store_true", help="include the extended parity cases")
+    tier.add_argument(
+        "--comprehensive", action="store_true",
+        help="include all extended, ball, controls, interaction, and extra-mode cases",
+    )
+
+
 def add_common_arguments(
     parser: argparse.ArgumentParser, *, local_frames: bool = False
 ) -> None:
     parser.add_argument("--scenario", action="append", metavar="NAME")
-    parser.add_argument("--extended", action="store_true", help="include the extended parity cases")
+    add_suite_arguments(parser)
     parser.add_argument("--max-ticks", type=int, default=1200)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--mesh-dir", type=Path)
@@ -2392,9 +2342,10 @@ def prepare_binaries(args, root: Path, paths: dict) -> None:
         paths["rust_features_verified"] = True
 
 
-def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict, list[Scenario]]:
+def execute(
+    args, out_dir: Path, root: Path, *, replace_capture: bool = False,
+) -> tuple[list[ScenarioRun], dict, list[Scenario]]:
     paths = resolve_paths(args, root)
-    prepare_binaries(args, root, paths)
 
     soccar_available = bool(
         paths["mesh_dir"] and (paths["mesh_dir"] / "soccar").is_dir()
@@ -2402,9 +2353,16 @@ def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict, l
     match_goal_order = getattr(args, "match_reference_goal_order", False)
     if (args.require_soccar or match_goal_order) and not soccar_available:
         raise SystemExit("Soccar collision meshes not found; cannot run Soccar scenarios")
-    scenarios = selected_scenarios(args.scenario, paths["mesh_dir"], True, extended=args.extended)
+    scenarios = selected_scenarios(
+        args.scenario, paths["mesh_dir"], True,
+        extended=args.extended, comprehensive=args.comprehensive,
+    )
     if not scenarios:
         raise SystemExit("no scenarios selected")
+    validate_tick_budget(scenarios, args.max_ticks, args.comprehensive)
+    if replace_capture:
+        shutil.rmtree(out_dir)
+    prepare_binaries(args, root, paths)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     candidate_args = ()
@@ -2457,7 +2415,7 @@ def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict, l
         )
     for scenario, path in written:
         print(
-            f"[scenario] {scenario.name}: mode={scenario.mode} "
+            f"[scenario] {scenario.name}: mode={MODE_NAMES[scenario.mode]} "
             f"ticks={min(scenario.ticks, args.max_ticks)} "
             f"cars={len(scenario.cars)} controls={scenario.controls(0, 0) if scenario.cars else 'n/a'}"
         )
@@ -2477,6 +2435,11 @@ def execute(args, out_dir: Path, root: Path) -> tuple[list[ScenarioRun], dict, l
     print()
     for run in runs:
         print_comparison(run.name, run.comparison, run.error)
+
+    print()
+    print("Exact scenarios by group")
+    for group, count, exact, errors, _ in group_score_rows(runs):
+        print(f"{group}: {exact}/{count} exact, {errors} errors")
 
     print()
     print("Bit-perfect car physics vs RocketGPU (steps only)")
@@ -2501,16 +2464,16 @@ def check_output_location(out_dir: Path, root: Path) -> None:
 def command_capture(args, root: Path) -> int:
     out_dir = (args.out or root / "target" / "rocketgpu-parity" / "baseline").resolve()
     check_output_location(out_dir, root)
-    if out_dir.exists() and not args.force:
-        raise SystemExit(
-            f"baseline directory exists: {out_dir}\nUse --force to replace it."
-        )
-    if out_dir.exists() and args.force:
+    replace_capture = out_dir.exists()
+    if replace_capture:
+        if not args.force:
+            raise SystemExit(
+                f"baseline directory exists: {out_dir}\nUse --force to replace it."
+            )
         if not (out_dir / "manifest.json").is_file() or not (out_dir / "reference").is_dir():
             raise SystemExit(f"refusing to replace a directory that is not a capture: {out_dir}")
-        shutil.rmtree(out_dir)
 
-    runs, paths, scenarios = execute(args, out_dir, root)
+    runs, paths, scenarios = execute(args, out_dir, root, replace_capture=replace_capture)
     write_manifest(
         out_dir / "manifest.json",
         " ".join(sys.argv),
@@ -2682,12 +2645,10 @@ def command_traces(args, root: Path) -> int:
 
 
 def command_list(args, root: Path) -> int:
-    scenarios = scenario_definitions()
-    if getattr(args, "extended", False):
-        scenarios = scenarios + extended_scenario_definitions()
+    scenarios = suite_scenarios(extended=args.extended, comprehensive=args.comprehensive)
     for scenario in scenarios:
         print(
-            f"{scenario.name:28s} mode={'soccar' if scenario.mode == 0 else 'void':6s} "
+            f"{scenario.name:28s} mode={MODE_NAMES[scenario.mode]:10s} "
             f"ticks={scenario.ticks:4d} cars={len(scenario.cars)} "
             f"no_ball_rot={scenario.no_ball_rot}"
         )
@@ -2699,7 +2660,10 @@ def command_list(args, root: Path) -> int:
 def command_write(args, root: Path) -> int:
     out_dir = (args.out or root / "target" / "rocketgpu-parity" / "scenarios").resolve()
     check_output_location(out_dir, root)
-    scenarios = selected_scenarios(args.scenario, None, False, extended=args.extended)
+    scenarios = selected_scenarios(
+        args.scenario, None, False, extended=args.extended, comprehensive=args.comprehensive,
+    )
+    validate_tick_budget(scenarios, args.max_ticks, args.comprehensive)
     written = write_scenario_files(scenarios, out_dir, args.max_ticks)
     for scenario, path in written:
         print(f"{scenario.name}: {path}")
@@ -2738,11 +2702,7 @@ def main() -> int:
     traces.set_defaults(func=command_traces)
 
     list_parser = subparsers.add_parser("list", help="list scenario definitions")
-    list_parser.add_argument(
-        "--extended",
-        action="store_true",
-        help="include the extended parity cases",
-    )
+    add_suite_arguments(list_parser)
     list_parser.set_defaults(func=command_list)
 
     write = subparsers.add_parser("write", help="write scenario files only")

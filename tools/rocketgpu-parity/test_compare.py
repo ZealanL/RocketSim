@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import io
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -300,6 +301,76 @@ class CompareTests(unittest.TestCase):
             result = compare.compare_traces(reference, candidate)
             self.assertFalse(result.ok)
             self.assertIsNotNone(result.error)
+
+
+class ComprehensiveSuiteTests(unittest.TestCase):
+    def test_existing_tier_keeps_inputs_and_new_cases_have_valid_checks(self) -> None:
+        extended = compare.suite_scenarios(extended=True, comprehensive=False)
+        comprehensive = compare.suite_scenarios(extended=False, comprehensive=True)
+        self.assertGreater(len(comprehensive), len(extended))
+        self.assertEqual(len({s.name for s in comprehensive}), len(comprehensive))
+
+        for i, legacy in enumerate(extended):
+            self.assertEqual(legacy.name, comprehensive[i].name)
+            self.assertEqual(
+                compare.serialize_scenario(legacy, i, 1200),
+                compare.serialize_scenario(comprehensive[i], i, 1200),
+            )
+        for s in comprehensive[len(extended):]:
+            with self.subTest(scenario=s.name):
+                self.assertTrue(s.checks)
+                keys = compare.expected_record_keys(s.ticks, len(s.cars))
+                for check in s.checks:
+                    self.assertIn((check.tick, check.entity, check.index), keys)
+                    self.assertIn(check.field, compare.WORKER_FIELD_TYPES[check.entity])
+                header = compare.serialize_scenario(s, 0, 1200)
+                magic, version, _, mode = struct.unpack_from("<4I", header)
+                self.assertEqual(magic, compare.MAGIC)
+                self.assertEqual(version, 2 if s.mode in (0, 1) else 3)
+                self.assertEqual(mode, s.mode)
+
+    def test_comprehensive_refuses_to_skip_or_truncate_cases(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "need Soccar collision meshes"):
+            compare.selected_scenarios(None, None, True, comprehensive=True)
+        with self.assertRaisesRegex(SystemExit, "need Soccar collision meshes"):
+            compare.selected_scenarios(
+                ["snowday_puck_rolling"], None, True, comprehensive=True,
+            )
+        scenarios = compare.selected_scenarios(None, None, False, comprehensive=True)
+        longest = max(s.ticks for s in scenarios)
+        compare.validate_tick_budget(scenarios, longest, True)
+        with self.assertRaisesRegex(SystemExit, "does not truncate"):
+            compare.validate_tick_budget(scenarios, longest - 1, True)
+
+    def test_truncated_capture_does_not_replace_a_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "meshes" / "soccar").mkdir(parents=True)
+            out = root / "baseline"
+            (out / "reference").mkdir(parents=True)
+            manifest = out / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            args = SimpleNamespace(
+                out=out, force=True, require_soccar=True, scenario=None,
+                extended=False, comprehensive=True, max_ticks=1,
+            )
+            with mock.patch.object(compare, "resolve_paths", return_value={"mesh_dir": root / "meshes"}):
+                with self.assertRaisesRegex(SystemExit, "does not truncate"):
+                    compare.command_capture(args, root)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), "{}")
+
+    def test_worker_run_rejects_fields_missing_from_both_traces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenarios = scenario_fixture(root, ("fixture",))
+            worker, _ = fake_worker()
+            with mock.patch.object(compare.subprocess, "run", side_effect=worker), contextlib.redirect_stdout(io.StringIO()):
+                [run] = compare.run_scenarios(
+                    scenarios, root / "reference", root / "candidate", None,
+                    root / "out", 1.0, 1,
+                )
+            self.assertFalse(run.comparison.ok)
+            self.assertIn("worker schema differs", run.comparison.error)
 
 
 class CarTickScoreTests(unittest.TestCase):

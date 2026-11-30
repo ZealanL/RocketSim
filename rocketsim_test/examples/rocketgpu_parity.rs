@@ -122,7 +122,10 @@ end_schema
 ";
 
 const MAGIC: u32 = 0x3150_4752; // "RGP1"
-const VERSION: u32 = 2;
+// Version 2 is the original format for Soccar (0) and TheVoid (1).
+// Version 3 keeps the same layout and adds Heatseeker (2) and Snowday (3).
+const BASE_VERSION: u32 = 2;
+const MODE_VERSION: u32 = 3;
 
 struct Reader {
     data: Vec<u8>,
@@ -261,14 +264,27 @@ fn read_mat3(reader: &mut Reader) -> Result<Mat3A, String> {
 fn read_scenario(path: &str) -> Result<Scenario, String> {
     let mut reader = Reader::new(path)?;
 
-    if reader.u32()? != MAGIC || reader.u32()? != VERSION {
+    let magic = reader.u32()?;
+    let version = reader.u32()?;
+    if magic != MAGIC {
         return Err("unsupported scenario file header".into());
+    }
+    if version != BASE_VERSION && version != MODE_VERSION {
+        return Err(format!("unsupported scenario file version {version}"));
     }
 
     let _scenario_id = reader.u32()?;
-    let mode = match reader.u32()? {
+    let mode_code = reader.u32()?;
+    let mode = match mode_code {
         0 => GameMode::Soccar,
         1 => GameMode::TheVoid,
+        2 if version >= MODE_VERSION => GameMode::Heatseeker,
+        3 if version >= MODE_VERSION => GameMode::Snowday,
+        2 | 3 => {
+            return Err(format!(
+                "game mode {mode_code} needs scenario version {MODE_VERSION}"
+            ));
+        }
         other => return Err(format!("unsupported game mode {other}")),
     };
     let ticks = reader.u32()?;
@@ -648,9 +664,12 @@ fn run() -> Result<(), Box<dyn Error>> {
             return Err("Soccar scenarios need --mesh-dir".into());
         }
         if (local_frames.is_some() || match_reference_goal_order)
-            && scenario.mode != GameMode::Soccar
+            && !scenario.mode.has_soccar_arena()
         {
-            return Err("local frame overrides only support Soccar scenarios".into());
+            return Err(
+                "local frame overrides only support Soccar, Heatseeker, and Snowday scenarios"
+                    .into(),
+            );
         }
         let mesh_dir = Path::new(&mesh_dir);
         if let Some(path) = local_frames {

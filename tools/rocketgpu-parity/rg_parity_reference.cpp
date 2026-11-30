@@ -42,7 +42,10 @@ using rocketgpu::compat::GameMode;
 using rocketgpu::compat::RotMat;
 
 constexpr uint32_t kMagic = 0x31504752u;  // "RGP1"
-constexpr uint32_t kVersion = 2;
+// Version 2 is the original format for Soccar (0) and TheVoid (1).
+// Version 3 keeps the same layout and adds Heatseeker (2) and Snowday (3).
+constexpr uint32_t kBaseVersion = 2;
+constexpr uint32_t kModeVersion = 3;
 
 uint32_t FloatBits(float value) {
     uint32_t bits = 0;
@@ -172,13 +175,37 @@ Scenario ReadScenario(const std::string& path) {
 
     const uint32_t magic = reader.U32();
     const uint32_t version = reader.U32();
-    if (magic != kMagic || version != kVersion) {
+    if (magic != kMagic) {
         throw std::runtime_error("unsupported scenario file header");
+    }
+    if (version != kBaseVersion && version != kModeVersion) {
+        throw std::runtime_error("unsupported scenario file version");
     }
 
     scenario.scenario_id = reader.U32();
     const uint32_t mode = reader.U32();
-    scenario.mode = mode == 0 ? GameMode::SOCCAR : GameMode::THE_VOID;
+    switch (mode) {
+        case 0:
+            scenario.mode = GameMode::SOCCAR;
+            break;
+        case 1:
+            scenario.mode = GameMode::THE_VOID;
+            break;
+        case 2:
+            if (version < kModeVersion) {
+                throw std::runtime_error("Heatseeker mode needs scenario version 3");
+            }
+            scenario.mode = GameMode::HEATSEEKER;
+            break;
+        case 3:
+            if (version < kModeVersion) {
+                throw std::runtime_error("Snowday mode needs scenario version 3");
+            }
+            scenario.mode = GameMode::SNOWDAY;
+            break;
+        default:
+            throw std::runtime_error("unsupported game mode");
+    }
     scenario.ticks = reader.U32();
     scenario.no_ball_rot = reader.U32() != 0;
     scenario.tick_rate = reader.F32();

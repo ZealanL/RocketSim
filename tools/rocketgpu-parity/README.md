@@ -125,9 +125,31 @@ unless `--allow-unpinned-reference` is set. Pass the same `--rust-features`
 value to `compare` that the baseline used. `compare` compares the current
 candidate with the saved reference and with the saved candidate.
 
-Add `--extended` to `capture`, `compare`, or `write` to include the extended
-mesh, demolition, and control cases. These commands use only the smoke cases
-by default. Use `compare.py traces` to compare two existing trace files.
+Use the same suite tier for capture and comparison. Select it on `capture`,
+`compare`, `list`, or `write`:
+
+| Option | Cases | Coverage |
+| --- | ---: | --- |
+| None | 21 | Smoke cases |
+| `--extended` | 42 | Smoke, mesh, demolition, and control cases |
+| `--comprehensive` | 90 | Extended cases plus ball contacts, car-state boundaries, interactions, Heatseeker, and Snowday |
+
+Use `compare.py traces` to compare two existing trace files.
+
+### Run the comprehensive suite
+
+```sh
+uv run --no-project tools/rocketgpu-parity/compare.py capture --comprehensive \
+  --reference-source /path/to/RocketGPU --build-reference \
+  --mesh-dir /path/to/collision_meshes --require-soccar \
+  --match-reference-goal-order --out target/rocketgpu-parity/comprehensive
+```
+
+Use the goal-order flag to compare the same geometry. Omit it to test the
+RocketSim default geometry. The comprehensive tier refuses to skip cases
+when the meshes are missing. It also refuses to truncate selected cases with
+`--max-ticks`. Use `list --comprehensive` to find names. Repeat `--scenario`
+to run a smaller set at full length.
 
 ---
 
@@ -163,8 +185,8 @@ and writes an exact local frame file under the run directory.
 - A verified pinned RocketGPU checkout.
 - `--mesh-dir` with a `soccar/` directory.
 
-Run the full suite with the exported goal frames. Compare its traces with a
-`--match-reference-goal-order` run to check the built-in coordinates:
+Run the extended suite with the exported goal frames. Compare its traces
+with a `--match-reference-goal-order` run to check the built-in coordinates:
 
 ```sh
 uv run --no-project tools/rocketgpu-parity/compare.py capture --extended \
@@ -281,15 +303,27 @@ The extended cases add:
 - Eight fresh one-tick mesh probes across all seven body presets. Each probe
   starts a new arena. It steps once near impact without earlier solver history.
 
-Reference coverage checks require contact at specific ticks and check the
-contact direction. They distinguish sloped mesh contacts from analytic plane
-contacts. The comparison still checks all candidate fields at all ticks.
+The comprehensive cases add:
+
+- Ball floor and ceiling contacts, signed wall rebounds, corner and goal
+  contacts, spin transfer, and a long roll.
+- Ground and aerial ball hits, ball pinches, and simultaneous car contacts.
+- All seven presets under ground and air controls. Dodge direction and
+  cancellation, jump and supersonic boundaries, and nondefault imported state.
+- Big-pad pickup and small-pad refill through observed car boost. Eight-car
+  contact and fixed-seed runs with mixed controls.
+- Snowday puck motion and impacts. Heatseeker flight after a hit and a wall
+  rebound. These modes use the Soccar mesh set.
+
+Reference coverage checks confirm the intended behavior at specified ticks.
+For example, a wall bounce must reverse the normal component of velocity.
+Both traces must contain the full worker schema and every expected record.
+The strict comparison checks all fields at all ticks, including tick 0.
+`REPORT.md` gives exact counts by group and the first difference in each case.
 
 These cases are synthetic. They do not measure accuracy against recorded play
-or cover every contact shape and state.
-
-Use `compare.py list --extended` to print the full case list, with modes, tick
-counts, and car counts.
+or cover every shape and state. Use `compare.py list --comprehensive` to print
+all cases, with modes, tick counts, and car counts.
 
 ---
 
@@ -310,6 +344,9 @@ counts, and car counts.
 - The harness does not compare ball hit info, last-hit car ID, ball activation
   state, or the ball deactivation timer. The two public ball states do not share
   those fields.
+- The pinned compatibility API does not load Hoops or Dropshot arenas. The
+  workers use scenario version 3 for Heatseeker and Snowday. The original
+  Soccar and TheVoid cases keep version 2. Rebuild both workers for version 3.
 - `--export-local-frames` covers the Soccar goal components. It does not create
   frames for Hoops, Dropshot, or custom meshes.
 - The local-frame file is generated from the caller's assets. A successful run
@@ -333,7 +370,8 @@ The committed harness is:
 - `README.md`
 - `.gitignore`
 - `CMakeLists.txt`
-- `compare.py`
+- `compare.py` and `scenario_input.py`
+- `ball_cases.py`, `car_cases.py`, `interaction_cases.py`, and `mode_cases.py`
 - `rg_local_frames.cpp`
 - `rg_parity_reference.cpp`
 - `test_compare.py`
