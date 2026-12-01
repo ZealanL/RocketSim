@@ -952,6 +952,9 @@ mod tests {
                     Err(error) => panic!("accept failed: {error}"),
                 }
             };
+            // macOS can inherit nonblocking mode from the listener.
+            // Use blocking reads with a timeout for the test stream.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
