@@ -39,6 +39,7 @@ fn refresh_updates_existing_physics_and_future_spawns() {
     ball.phys.pos = Vec3A::new(0.0, 0.0, 1000.0);
     ball.phys.vel = Vec3A::new(120.0, 10.0, 20.0);
     arena.set_ball_state(ball);
+    let ball = *arena.get_ball_state();
 
     let mut car = CarState::DEFAULT;
     car.phys.pos = Vec3A::new(145.0, 0.0, 1000.0);

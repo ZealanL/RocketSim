@@ -1113,8 +1113,10 @@ impl Arena {
     ///
     /// This method preserves the supplied activation state and deactivation
     /// timer without validation. Call [`BallState::wake`] on the snapshot to
-    /// resume motion. It computes the inertia tensor and interpolation transform from the
-    /// supplied pose. Sleeping speed thresholds stay unchanged.
+    /// resume motion. Position and linear velocity pass through the physics
+    /// units, so the reported values can differ by a rounding step. The pose
+    /// also sets the inertia tensor and interpolation transform. Sleeping
+    /// speed thresholds stay unchanged.
     /// For Heatseeker, also set `hs_info`. For Dropshot, also set `ds_info`.
     ///
     /// When the ball is active, stale collision contacts expire on the next

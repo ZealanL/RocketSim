@@ -19,7 +19,9 @@ use crate::{
             },
         },
     },
-    consts::{BT_TO_UU, TICK_TIME, UU_TO_BT, dropshot, heatseeker, snowday},
+    consts::{
+        BT_TO_UU, TICK_TIME, UU_TO_BT, dropshot, heatseeker, snowday, uu_to_bt_round_trip_vec,
+    },
     get_neighbor_indices_1, get_neighbor_indices_2, get_tile_pos,
     shared::Angle,
     sim::{UserInfoType, consts, ue3},
@@ -164,14 +166,21 @@ impl Ball {
         debug_assert_eq!(rb.world_array_idx, self.rigid_body_idx);
         debug_assert_eq!(rb.user_idx, UserInfoType::Ball);
 
+        // Report the uu value that maps back to the stored BT value, as the
+        // per-tick update does. This keeps an imported state stable.
+        let pos_bt = uu_to_bt_round_trip_vec(self.state.phys.pos);
+        let vel_bt = uu_to_bt_round_trip_vec(self.state.phys.vel);
+        self.state.phys.pos = pos_bt * BT_TO_UU;
+        self.state.phys.vel = vel_bt * BT_TO_UU;
+
         rb.set_world_trans(Affine3A {
             matrix3: self.state.phys.rot_mat,
-            translation: self.state.phys.pos * UU_TO_BT,
+            translation: pos_bt,
         });
         self.state.phys.rot_mat = rb.get_world_trans().matrix3;
         rb.interp_world_trans = *rb.get_world_trans();
 
-        rb.set_lin_vel(self.state.phys.vel * UU_TO_BT);
+        rb.set_lin_vel(vel_bt);
         rb.set_ang_vel(self.state.phys.ang_vel);
         rb.clear_accum_vels();
         rb.update_inertia_tensor();

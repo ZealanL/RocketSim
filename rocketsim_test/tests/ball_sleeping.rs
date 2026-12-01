@@ -121,28 +121,39 @@ fn sleep_ball_zeroes_velocity_and_retains_the_timer() {
 fn activation_roundtrip_and_continuation_preserve_physics() {
     // No meshes are loaded. Each ball is in free flight without contact
     // history. A restored arena must therefore continue identically.
+    // Some X velocities change by one step in the physics unit conversion.
     let cases = [
         (
             ActivationState::Active,
             0.0f32,
-            Vec3A::new(300.0, -200.0, 50.0),
-            0.0f32,
+            [300.0, 300.0],
+            -200.0,
+            50.0,
+            0.0,
         ),
         (
             ActivationState::Sleeping,
             1.25,
-            Vec3A::new(120.0, 80.0, -40.0),
+            [120.0, 120.0f32.next_down()],
+            80.0,
+            -40.0,
             0.5,
         ),
         (
             ActivationState::WantsDeactivation,
             1.75,
-            Vec3A::new(-30.0, 10.0, 5.0),
+            [-30.0, (-30.0f32).next_up()],
+            10.0,
+            5.0,
             0.1,
         ),
     ];
 
-    for (idx, (activation, timer, vel, ang_scale)) in cases.into_iter().enumerate() {
+    for (idx, (activation, timer, [x, expected_x], y, z, ang_scale)) in
+        cases.into_iter().enumerate()
+    {
+        let vel = Vec3A::new(x, y, z);
+        let expected_vel = Vec3A::new(expected_x, y, z);
         let mut arena = Arena::new(GameMode::TheVoid);
 
         let pos = Vec3A::new(100.0 * idx as f32, -50.0, 1500.0);
@@ -165,7 +176,7 @@ fn activation_roundtrip_and_continuation_preserve_physics() {
             "case {idx}"
         );
         assert_eq!(read.phys.pos, pos, "case {idx}");
-        assert_eq!(read.phys.vel, vel, "case {idx}");
+        assert_eq!(read.phys.vel, expected_vel, "case {idx}");
         assert_eq!(read.phys.ang_vel, ang_vel, "case {idx}");
 
         // Advance the source, then restore the checkpoint into a fresh arena.
