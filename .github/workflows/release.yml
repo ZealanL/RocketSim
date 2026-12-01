@@ -59,9 +59,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: publish-preflight
-      # Run the tests serially, as the CI test job does on Linux.
+      # The checks job tests rlbot-rocketsim with the pinned mesh fixture.
+      # Its unit tests need collision meshes, so do not repeat them here.
+      # Run the remaining tests serially, as the CI test job does on Linux.
       - name: Test the library crates
-        run: cargo test --locked -p rocketsim -p rocketsim_vis -p rlbot-rocketsim --lib --all-features -- --test-threads=1
+        run: cargo test --locked -p rocketsim -p rocketsim_vis --lib --all-features -- --test-threads=1
       - name: Verify the crate packages
         run: cargo publish --locked --dry-run --registry crates-io -p rocketsim -p rocketsim_vis -p rlbot-rocketsim
 
