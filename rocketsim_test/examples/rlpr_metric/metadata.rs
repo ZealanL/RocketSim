@@ -111,11 +111,6 @@ pub fn load(recording: &Path, car_slots: usize) -> Result<Option<LoadedMetadata>
     }))
 }
 
-/// Parse a comma-separated team list such as `blue,orange,orange,blue`.
-pub fn parse_teams(value: &str) -> Result<Vec<Team>, String> {
-    value.split(',').map(parse_team).collect()
-}
-
 /// Parse one team name. `blue`/`0` and `orange`/`1` are accepted.
 pub fn parse_team(value: &str) -> Result<Team, String> {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -138,19 +133,6 @@ pub fn team_name(team: Team) -> &'static str {
 /// Display names for a team roster.
 pub fn team_names(teams: &[Team]) -> Vec<&'static str> {
     teams.iter().copied().map(team_name).collect()
-}
-
-/// Old fallback: Blue first, then alternating by frozen car slot.
-pub fn alternating_teams(count: usize) -> Vec<Team> {
-    (0..count)
-        .map(|slot| {
-            if slot.is_multiple_of(2) {
-                Team::Blue
-            } else {
-                Team::Orange
-            }
-        })
-        .collect()
 }
 
 /// Stream the exact bytes of one input file through SHA-256.
@@ -293,20 +275,11 @@ mod tests {
     }
 
     #[test]
-    fn absent_metadata_returns_none_and_fallback_is_alternating() {
+    fn missing_sidecar_has_no_roster() {
         let dir = temp_dir("absent");
         let recording = dir.join("x.rlpr");
         fs::write(&recording, b"recording").unwrap();
         assert!(load(&recording, 2).unwrap().is_none());
-        assert_eq!(
-            alternating_teams(4),
-            vec![Team::Blue, Team::Orange, Team::Blue, Team::Orange]
-        );
-        assert_eq!(
-            parse_teams("blue,1,ORANGE,0").unwrap(),
-            vec![Team::Blue, Team::Orange, Team::Orange, Team::Blue]
-        );
-        assert_eq!(team_names(&alternating_teams(2)), vec!["blue", "orange"]);
         fs::remove_dir_all(dir).unwrap();
     }
 }

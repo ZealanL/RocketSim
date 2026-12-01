@@ -4,36 +4,9 @@ use rocketsim_test::rlpr::tick_record::TickRecord;
 // Max plausible per-tick travel in Unreal units. Fastest ball (~6000 UU/s)
 // covers ~50 UU per 120 Hz tick; supersonic cars ~20 UU. Anything beyond
 // this is a teleport: kickoff/goal reset, demo respawn, or respawn snap.
-// Teleports always break runs (see split_segments) so no scored tick ever
-// spans one, and every post-teleport run starts with a fresh state-set.
+// Teleports break continuous runs so no inferred step spans one.
 pub const CAR_TELEPORT_DIST: f32 = 500.0;
 pub const BALL_TELEPORT_DIST: f32 = 500.0;
-/// Segment length config.
-#[derive(Clone, Copy, Debug)]
-pub struct SegmentConfig {
-    pub segment_ticks: usize,
-}
-
-impl SegmentConfig {
-    /// Segment length must be non-zero (zero would never advance chunking).
-    pub fn is_valid(&self) -> bool {
-        self.segment_ticks > 0
-    }
-}
-
-/// Non-overlapping run of recording ticks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Segment {
-    pub start: usize,
-    pub len: usize,
-}
-
-impl Segment {
-    /// End index (exclusive).
-    pub fn end(&self) -> usize {
-        self.start + self.len
-    }
-}
 
 /// Number of cars in the tick.
 pub fn tick_car_count(tick: &TickRecord) -> usize {
@@ -89,7 +62,7 @@ pub fn tick_is_frozen(from: &TickRecord, to: &TickRecord) -> bool {
         && from.ball_record.ang_vel == to.ball_record.ang_vel
 }
 
-/// Kickoff countdown stasis, rule `kickoff-stasis-v1`. Metric only.
+/// Kickoff countdown stasis, rule `kickoff-stasis-v1`.
 ///
 /// True when the game step is paused at kickoff while the recorder still
 /// emits live controls and wheel contact flags. The ball sits unchanged
@@ -152,28 +125,12 @@ pub fn tick_is_kickoff_stasis(from: &TickRecord, to: &TickRecord) -> bool {
         })
 }
 
-/// Target tick indices with a kickoff-stasis incoming transition.
-/// One entry per detected transition.
-/// The aggregate-only CLI does not report per-file spans; unit tests cover this.
-#[allow(dead_code)]
-pub fn kickoff_stasis_targets(ticks: &[TickRecord]) -> Vec<usize> {
-    let mut out = Vec::new();
-    for i in 1..ticks.len() {
-        if tick_is_kickoff_stasis(&ticks[i - 1], &ticks[i]) {
-            out.push(i);
-        }
-    }
-    out
-}
-
 /// Collapse verbatim duplicate rows.
 ///
 /// Drops a tick only when it is frozen relative to the previous kept row
 /// ([`tick_is_frozen`]) and every car and ball physics frame is equal
 /// ([`tick_frames_equal`]). A frame-advancing frozen row is a recorded step
-/// and stays. `split_segments` breaks runs at frozen transitions, so a kept
-/// freeze row cannot score a frozen step. Same-frame duplicate runs keep
-/// their first row, as before.
+/// and stays. Same-frame duplicate runs keep their first row, as before.
 ///
 /// This is metric preprocessing, not parsing: [`Recording::from_file`] keeps
 /// the file faithful. Some recorders emit thousands of repeated rows while
@@ -200,63 +157,8 @@ fn tick_frames_equal(a: &TickRecord, b: &TickRecord) -> bool {
             .all(|(x, y)| x.phys.physics_frame == y.phys.physics_frame)
         && a.ball_record.physics_frame == b.ball_record.physics_frame
 }
-/// Split ticks into non-overlapping segments.
-///
-/// Break runs at frame gaps, frozen transitions, ticks without cars,
-/// ticks with too many cars, car-count changes, and teleports (any car
-/// or the ball jumping further than one tick of travel allows: kickoff
-/// and goal resets, demo respawns). A teleport arrival always starts a
-/// new run, so the backend state-sets it before scoring resumes and no
-/// scored tick ever spans the discontinuity.
-/// Chunk each run into groups of `segment_ticks`.
-/// Drop groups with no scored ticks. Reset only at segment starts.
-pub fn split_segments(ticks: &[TickRecord], config: SegmentConfig) -> Vec<Segment> {
-    if !config.is_valid() {
-        return Vec::new();
-    }
-    let mut segments = Vec::new();
-    let mut run_start: Option<usize> = None;
-
-    let mut flush_run = |end: usize, run_start: &mut Option<usize>| {
-        if let Some(start) = run_start.take() {
-            push_chunks(&mut segments, start, end, config);
-        }
-    };
-
-    for (index, tick) in ticks.iter().enumerate() {
-        if !tick.has_physics() || !tick.ball_available() {
-            flush_run(index, &mut run_start);
-            continue;
-        }
-        let count = tick_car_count(tick);
-        if count == 0 || count > MAX_SCORED_CARS {
-            flush_run(index, &mut run_start);
-            continue;
-        }
-        match run_start {
-            None => {
-                run_start = Some(index);
-            }
-            Some(_) => {
-                let prev = &ticks[index - 1];
-                if tick_car_count(prev) != count
-                    || prev.availability_mask() != tick.availability_mask()
-                    || !frame_is_contiguous(prev, tick)
-                    || tick_is_frozen(prev, tick)
-                    || any_teleport(prev, tick)
-                {
-                    flush_run(index, &mut run_start);
-                    run_start = Some(index);
-                }
-            }
-        }
-    }
-    flush_run(ticks.len(), &mut run_start);
-    segments
-}
-
 /// Any car or the ball teleported between ticks (reset/respawn snap).
-/// Counts are equal here; split_segments guarantees it before calling.
+/// Counts are equal here.
 pub fn any_teleport(from: &TickRecord, to: &TickRecord) -> bool {
     if ball_teleported(from, to) {
         return true;
@@ -279,11 +181,10 @@ fn ball_teleported(from: &TickRecord, to: &TickRecord) -> bool {
     (pa - pb).length() >= BALL_TELEPORT_DIST
 }
 
-/// Find the start of the clean run that contains `segment_start`.
+/// Find the start of the clean run that contains `row`.
 ///
-/// A segment can start in the middle of a run. Do not use the segment start
-/// as the handbrake history start in that case. Stop at the same boundaries
-/// used by [`split_segments`].
+/// Stop at frame gaps, frozen transitions, roster changes, unavailable rows,
+/// and teleports. Use this start as the handbrake history start.
 pub fn run_start(ticks: &[TickRecord], segment_start: usize) -> usize {
     let mut start = segment_start.min(ticks.len());
     if start == ticks.len() {
@@ -340,172 +241,60 @@ pub fn reconstruct_handbrake(
     Some(value)
 }
 
-/// Chunk one clean run. Every tick after the reset is scored, so every
-/// non-empty chunk is kept.
-fn push_chunks(segments: &mut Vec<Segment>, start: usize, end: usize, config: SegmentConfig) {
-    let mut offset = start;
-    while end - offset >= 2 {
-        // A chunk needs a reset tick plus at least one scored tick, so
-        // clamp the length to >= 2. This also guarantees `offset` advances
-        // every iteration: with segment_ticks = 1, `len` was 1 and
-        // `offset += len - 1` never moved (infinite loop pushing identical
-        // chunks). Lengths >= 2 behave exactly as before.
-        let len = config.segment_ticks.max(2).min(end - offset);
-        segments.push(Segment { start: offset, len });
-        offset += len - 1;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::common::test_support::*;
 
     #[test]
-    fn split_segments_breaks_at_guard_and_mask_change() {
-        let ticks = vec![
-            multi_tick(0, 0.0, 6, 0b11_1111),
-            multi_tick(1, 10.0, 6, 0b11_1111),
-            multi_tick(2, 20.0, 6, 0b11_1111),
-            guard_tick(3, 6),
-            multi_tick(5, 50.0, 6, 0b11_0111),
-            multi_tick(6, 60.0, 6, 0b11_0111),
-            multi_tick(7, 70.0, 6, 0b11_1111),
-            multi_tick(8, 80.0, 6, 0b11_1111),
+    fn frame_contiguity_requires_advancing_frames_and_availability() {
+        let clean = vec![quiet_tick(0, 0.0), quiet_tick(1, 10.0)];
+        assert!(frame_is_contiguous(&clean[0], &clean[1]));
+
+        let gap = vec![quiet_tick(0, 0.0), quiet_tick(2, 20.0)];
+        assert!(!frame_is_contiguous(&gap[0], &gap[1]));
+
+        let guard = guard_tick(1, 1);
+        assert!(!frame_is_contiguous(&clean[1], &guard));
+
+        let mask = vec![multi_tick(2, 20.0, 2, 0b11), multi_tick(3, 30.0, 2, 0b01)];
+        assert!(!frame_is_contiguous(&mask[0], &mask[1]));
+    }
+
+    #[test]
+    fn teleports_break_continuity_but_fast_legal_motion_does_not() {
+        let mut car = vec![quiet_tick(0, 0.0), quiet_tick(1, 10.0)];
+        car[1].car_records[0].phys.pos = vec(5000.0, 0.0, 100.0);
+        assert!(any_teleport(&car[0], &car[1]));
+
+        let mut ball = vec![quiet_tick(0, 0.0), quiet_tick(1, 10.0)];
+        ball[1].ball_record.pos = vec(0.0, 5000.0, 500.0);
+        assert!(any_teleport(&ball[0], &ball[1]));
+
+        let fast = vec![quiet_tick(0, 0.0), quiet_tick(1, 400.0)];
+        assert!(!any_teleport(&fast[0], &fast[1]));
+    }
+
+    #[test]
+    fn run_start_stops_at_frame_and_availability_breaks() {
+        let clean: Vec<_> = (0..4).map(|i| quiet_tick(i, i as f32 * 10.0)).collect();
+        assert_eq!(run_start(&clean, 3), 0);
+
+        let mut gap = clean.clone();
+        gap[2] = quiet_tick(10, 20.0);
+        gap[3] = quiet_tick(11, 30.0);
+        assert_eq!(run_start(&gap, 3), 2);
+
+        let mask = vec![
+            multi_tick(0, 0.0, 2, 0b11),
+            multi_tick(1, 10.0, 2, 0b11),
+            multi_tick(2, 20.0, 2, 0b01),
+            multi_tick(3, 30.0, 2, 0b01),
         ];
-        let segments = split_segments(&ticks, config(100));
-        assert_eq!(
-            segments,
-            vec![
-                Segment { start: 0, len: 3 },
-                Segment { start: 4, len: 2 },
-                Segment { start: 6, len: 2 },
-            ]
-        );
-        // No segment spans a guard row or an availability change.
-        for segment in &segments {
-            let mask = ticks[segment.start].availability_mask();
-            for i in segment.start..segment.end() {
-                assert_eq!(ticks[i].availability_mask(), mask);
-                assert!(ticks[i].has_physics());
-                assert!(ticks[i].ball_available());
-                if i > segment.start {
-                    assert!(frame_is_contiguous(&ticks[i - 1], &ticks[i]));
-                }
-            }
-        }
-    }
-    #[test]
-    fn splits_clean_run_into_overlapping_chunks() {
-        let ticks: Vec<_> = (0..10).map(|i| quiet_tick(i, i as f32 * 10.0)).collect();
-        let segments = split_segments(&ticks, config(4));
-        assert_eq!(
-            segments,
-            vec![
-                Segment { start: 0, len: 4 },
-                Segment { start: 3, len: 4 },
-                Segment { start: 6, len: 4 },
-            ]
-        );
-    }
+        assert_eq!(run_start(&mask, 3), 2);
 
-    #[test]
-    fn keeps_short_tail_chunks() {
-        // Every tick after the reset is scored, so even a short tail chunk
-        // is kept (warmup used to drop chunks with no scored ticks). The
-        // tail overlaps by one tick, so tick 4 is still scored.
-        let ticks: Vec<_> = (0..5).map(|i| quiet_tick(i, i as f32 * 10.0)).collect();
-        let segments = split_segments(&ticks, config(4));
-        assert_eq!(
-            segments,
-            vec![Segment { start: 0, len: 4 }, Segment { start: 3, len: 2 }]
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_config() {
-        let ticks: Vec<_> = (0..4).map(|i| quiet_tick(i, i as f32)).collect();
-        assert!(split_segments(&ticks, config(0)).is_empty());
-        assert!(!split_segments(&ticks, config(4)).is_empty());
-        assert!(!split_segments(&ticks, config(1)).is_empty());
-    }
-
-    #[test]
-    fn breaks_at_frame_gap_and_missing_car() {
-        let mut ticks: Vec<_> = (0..4).map(|i| quiet_tick(i, i as f32 * 10.0)).collect();
-        ticks.push(quiet_tick(10, 40.0));
-        ticks.push(quiet_tick(11, 50.0));
-        ticks.push(TickRecord {
-            level_tick: 0,
-            row_flags: rocketsim_test::rlpr::ROW_FLAGS_BALL_AVAILABLE,
-            reserved0: 0,
-            car_records: vec![],
-            ball_record: ticks.last().unwrap().ball_record,
-            replay_state: None,
-        });
-        ticks.push(quiet_tick(12, 60.0));
-        ticks.push(quiet_tick(13, 70.0));
-        let segments = split_segments(&ticks, config(4));
-        for window in segments.windows(2) {
-            assert!(window[0].end() <= window[1].start);
-        }
-        for segment in &segments {
-            for i in segment.start..segment.end() {
-                assert_eq!(ticks[i].car_records.len(), 1);
-                if i > segment.start {
-                    assert!(frame_is_contiguous(&ticks[i - 1], &ticks[i]));
-                }
-            }
-        }
-        // Missing-car tick is excluded; segments stay contiguous.
-        assert!(segments.iter().all(|s| s.start != 6 || s.len == 1));
-        assert!(!segments.iter().any(|s| (s.start..s.end()).contains(&6)));
-    }
-    #[test]
-    fn breaks_at_frozen_transition() {
-        let mut ticks: Vec<_> = (0..3).map(|i| quiet_tick(i, i as f32 * 10.0)).collect();
-        let mut frozen = ticks[2].clone();
-        frozen.car_records[0].phys.physics_frame = 3;
-        frozen.ball_record.physics_frame = 3;
-        ticks.push(frozen);
-        ticks.push(quiet_tick(4, 40.0));
-        let segments = split_segments(&ticks, config(8));
-        for segment in &segments {
-            let range = segment.start..segment.end();
-            assert!(!(range.contains(&2) && range.contains(&3)));
-        }
-    }
-    #[test]
-    fn splits_on_car_teleport() {
-        let mut ticks: Vec<_> = (0..4).map(|i| quiet_tick(i, i as f32 * 10.0)).collect();
-        // Tick 2 snaps 5000 UU away with contiguous frames: a reset, not play.
-        ticks[2].car_records[0].phys.pos = vec(5000.0, 0.0, 100.0);
-        ticks[3].car_records[0].phys.pos = vec(5010.0, 0.0, 100.0);
-        let segments = split_segments(&ticks, config(8));
-        for segment in &segments {
-            let range = segment.start..segment.end();
-            assert!(!(range.contains(&1) && range.contains(&2)));
-        }
-    }
-
-    #[test]
-    fn splits_on_ball_teleport() {
-        let mut ticks: Vec<_> = (0..4).map(|i| quiet_tick(i, i as f32 * 10.0)).collect();
-        ticks[2].ball_record.pos = vec(0.0, 5000.0, 100.0);
-        ticks[3].ball_record.pos = vec(0.0, 5010.0, 100.0);
-        let segments = split_segments(&ticks, config(8));
-        for segment in &segments {
-            let range = segment.start..segment.end();
-            assert!(!(range.contains(&1) && range.contains(&2)));
-        }
-    }
-
-    #[test]
-    fn fast_legal_motion_keeps_run() {
-        // 400 UU per tick is fast but legal: no teleport split.
-        let ticks: Vec<_> = (0..4).map(|i| quiet_tick(i, i as f32 * 400.0)).collect();
-        let segments = split_segments(&ticks, config(8));
-        assert_eq!(segments, vec![Segment { start: 0, len: 4 }]);
+        let guard = vec![quiet_tick(0, 0.0), guard_tick(1, 1), quiet_tick(2, 10.0)];
+        assert_eq!(run_start(&guard, 2), 2);
     }
     #[test]
     fn reconstructs_handbrake_with_sixty_tick_fall_and_run_boundary() {
@@ -611,9 +400,8 @@ mod tests {
     }
 
     #[test]
-    fn collapse_preserves_advancing_frames_and_scores_both_steps() {
-        // P -> A -> B -> S, with A and B frozen but on advancing frames.
-        // Both the entering step P -> A and the resumed step B -> S score.
+    fn collapse_preserves_advancing_frozen_rows() {
+        // A and B are frozen but on advancing frames. Both are real steps.
         let ticks = advancing_freeze_ticks();
         let collapsed = collapse_duplicate_ticks(&ticks);
 
@@ -623,21 +411,10 @@ mod tests {
             .map(|tick| tick.ball_record.physics_frame)
             .collect();
         assert_eq!(frames, vec![0, 1, 2, 3]);
-
-        let segments = split_segments(&collapsed, config(8));
-        assert_eq!(
-            segments,
-            vec![Segment { start: 0, len: 2 }, Segment { start: 2, len: 2 }]
-        );
-        let scored_frames: Vec<u32> = segments
-            .iter()
-            .map(|segment| collapsed[segment.start + 1].ball_record.physics_frame)
-            .collect();
-        assert_eq!(scored_frames, vec![1, 3]);
     }
 
     #[test]
-    fn collapse_mixed_same_frame_then_advancing_keeps_both_steps() {
+    fn collapse_mixed_same_frame_then_advancing_keeps_both_frames() {
         // P -> A(f1) -> B(f1) -> C(f2) -> S(f3). B is a verbatim duplicate.
         // A and C are frame-advancing rows and must stay.
         let ball = (300.0, 0.0, 500.0);
@@ -694,17 +471,9 @@ mod tests {
             .map(|tick| tick.ball_record.physics_frame)
             .collect();
         assert_eq!(frames, vec![0, 1, 2, 3]);
-
-        let segments = split_segments(&collapsed, config(8));
-        assert_eq!(
-            segments,
-            vec![Segment { start: 0, len: 2 }, Segment { start: 2, len: 2 }]
-        );
-        let scored_frames: Vec<u32> = segments
-            .iter()
-            .map(|segment| collapsed[segment.start + 1].ball_record.physics_frame)
-            .collect();
-        assert_eq!(scored_frames, vec![1, 3]);
+        assert!(frame_is_contiguous(&collapsed[0], &collapsed[1]));
+        assert!(frame_is_contiguous(&collapsed[1], &collapsed[2]));
+        assert!(frame_is_contiguous(&collapsed[2], &collapsed[3]));
     }
 
     #[test]
@@ -836,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn stasis_keeps_segmentation_and_seeds() {
+    fn stasis_keeps_its_run_start() {
         let lead = make_tick(
             99,
             (0.0, 0.0, 17.0),
@@ -883,10 +652,6 @@ mod tests {
         );
         assert!(tick_is_kickoff_stasis(&from, &to));
         let ticks = vec![lead, from, to, after];
-        assert_eq!(
-            split_segments(&ticks, config(8)),
-            vec![Segment { start: 0, len: 4 }]
-        );
         assert_eq!(run_start(&ticks, 2), 0);
     }
 }

@@ -23,9 +23,10 @@ loader supports `.rlpr` files and Zstandard-compressed `.rlpr.zst` files.
 - `src/rlpr/` decodes recorded bytes and field availability.
 - `src/replay/` owns shared recorded-state restore policy. It uses the public
   simulator body and contact APIs.
-- `examples/rlpr_metric/common/` owns segmentation, scoring, history gates,
-  field coverage, and transition reports.
-- `examples/rlpr_metric/v3/` maps supported recorded state to the Rust backend.
+- `examples/rlpr_metric/timeline.rs` selects replay windows from the capture.
+- `examples/rlpr_metric/score.rs` compares body state bit for bit.
+- `examples/rlpr_metric/v3/` builds shared seeds and runs the Rust backend.
+- `examples/rlpr_metric/rocketgpu.rs` runs the opt-in RocketGPU worker.
 
 ## Run the tests
 
@@ -63,36 +64,19 @@ the comparison implementation uses process-global state. Workspace CI skips
 `v2` because `rocketsim-rs` 0.37.0 fails to compile with GCC 11. Use GCC 13 to
 test this feature.
 
-## Compare simulation results with recordings
+## Compare exact physics with RLPR v12 recordings
 
-Run the replay metric against the available bundled match recordings:
+`rlpr_metric` compares RocketSim v3 and RocketGPU with the capture, not with
+each other. It accepts RLPR v12 only. Use `.rlpr` or `.rlpr.zst` files.
+`stress_v2` and `stress_v3` still use their own replay rules.
 
-```sh
-cargo run --release -p rocketsim_test --example rlpr_metric -- --per-recording
-```
+Pass one or more paths in report order. Supply a body and team for each slot.
+Use `--car-bodies` and `--car-teams`, or put a `<filename>.metadata.json`
+sidecar next to each recording. The sidecar has `schema_version: 1`,
+`recording_sha256`, `car_bodies`, and `car_teams`. The hash covers the input
+file bytes, including compression. The tool does not infer a roster.
 
-Run both segmented and reset modes when you compare collision changes.
-
-The metric creates a fresh arena for each recording. It restores supported
-recorded state at the start of each segment. It then applies recorded inputs
-and compares the simulated state with later recorded states. The default
-segment length is 120 ticks. Use `--segment-ticks` to change it.
-
-To select one recording, pass its path after `--`:
-
-```sh
-cargo run --release -p rocketsim_test --example rlpr_metric -- \
-  rocketsim_test/recordings/wisp_3v3_300s.rlpr.zst
-```
-
-The bundled files use RLPR v12. Each file has adjacent
-`<recording filename>.metadata.json` roster metadata. The metric checks the
-SHA-256 of the exact input bytes before it uses the metadata. The metadata
-contains a measured body and team for every frozen car slot. A stale hash,
-unknown name, or wrong roster length is an error.
-
-Use `--car-bodies` and `--car-teams` to override the metadata. This example
-specifies the measured Daizen roster:
+Run RocketSim v3 with the measured Daizen roster:
 
 ```sh
 cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
@@ -100,122 +84,69 @@ cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
   rocketsim_test/recordings/daizen_2v2_300s.rlpr.zst
 ```
 
-Names are case-insensitive. Each list must contain one entry per car slot in
-every selected recording. CLI values take precedence over metadata. Without
-metadata, the metric uses the header and settled wheel height for bodies.
-Octane and Hybrid share wheel geometry and cannot be separated this way.
-The header describes car 0 only. Teams fall back to alternating Blue/Orange
-by frozen slot. The metric warns when it uses an unverified fallback.
+### Run RocketGPU
 
-See the [corpus guide](recordings/README.md) for capture identities, rosters,
-and remaining state gaps.
-
-The report groups results by contact type. `Support` counts car-ticks: one car
-compared for one tick counts as one sample. Contact groups can overlap.
-`no_contact` means no labeled contact anywhere in the tick, including the
-shared ball. A sample passes when its normalized error is less than `1.0`.
-Lower `Mean norm` and `Max norm` values indicate less error. `First fail`
-identifies the first failed tick in a single-recording report.
-
-The metric prints each file's RLPR version and SHA-256. It validates available
-body state and controls before segmentation. Invalid recorded state is an error,
-not an excluded sample. The error identifies the row, native frame, and car slot.
-Non-finite simulated errors remain failed samples with infinite error. The
-metric reports their count and exits with an error.
-
-The metric prints its tolerances, availability, excluded transition reasons,
-skipped car-ticks, and restore coverage. Transition counts use deduplicated
-rows and the actual replay segments. Each incoming transition is scored,
-stepped as countdown stasis, or excluded with one primary reason. A random
-kickoff placement or demolition respawn is a reset boundary. The first
-subsequent deterministic step stays scored. A direct countdown release is
-re-seeded from the last countdown row before its live step is scored.
-
-V12 restores supported body internals and supersonic state. The core recorded
-wheel `has_contact` and `is_on_ground` remain authoritative. A world-only wheel
-flag is not a substitute for either field. The v12 world-contact and jump
-component groups are reported as captured but unused. A valid recording prefix
-also reconstructs auto-flip and airborne clocks. Raw pad-counter transitions
-reconstruct supported pad cooldowns. Missing history stays partial. These
-cooldowns are derived values, not captured native timers.
-
-The v3 metric restores retained car–ball and car–car contact geometry.
-`src/replay/collision.rs` owns recorded-slot mapping, contact coefficients,
-coverage diagnostics, and the rule for clearing missing captured pairs. The
-simulator exposes only general body and contact operations through `physics`.
-The adapter replaces points in place and preserves existing manifold indices.
-It does not restore world contacts, broadphase order, or uncaptured warmstart
-impulses. The report separates complete field mappings from partial groups
-and counts the writes made at resets. Inferred bump cooldowns use only events
-at or before the state row within the same continuous run. They never use the
-target outcome to clear a gate.
-
-Captured ball activation and deactivation time restore through `BallState`.
-Native tensors, interpolation, and sleeping thresholds use optional body
-overrides after the normal state setters. Captured ball sleep remains applied.
-Captured-build wake parity is not proven.
-The experimental upstream active-island wake rule regresses the external corpus
-and contradicts the cached native build. It is not applied. Removing valid sleep
-can raise a score on one corpus and lower it on another. It is not a test
-correction.
-
-Compare results with the same recordings, segment length, and reset mode.
-A failed sample does not identify the cause by itself. The metric reports
-results; it does not require every sample to pass before it exits
-successfully.
-
-### Compare with the RocketGPU full-state suite
-
-The external `RocketGPU-fullstate-suite` starts RocketGPU from full internal
-checkpoints. Its v3 worker starts from public state. It also supplies recorded
-boost credits and render-frame inputs to the full-state backend. These results
-are not interchangeable with partial-state RLPR replay.
-
-The 2026-11-03 audit reproduced all 12,038,088 exact body-ticks with RocketGPU
-`ed2d5e7` on its CPU backend. A public-state ablation passed 96.718% of that
-suite's 9,441,924 car-ticks. The corrected released-v3 adapter passed
-86.255–86.256%. Those percentages use the external corpus and segmented budgets.
-They do not measure reset-mode accuracy on the bundled RLPR files.
-
-The external release does not include recorder source or game-build hashes.
-Its capture provenance remains unverified. No CUDA validation was available.
-The scorer and its AGPL implementation remain in the external repository.
-The separate [exact-output harness](../tools/rocketgpu-parity/README.md)
-compares both engines from the same public inputs. It does not use the
-external replay suite.
-
-### Inspect one-tick errors
-
-Use `--reset-each-tick` to restore recorded state before each scored tick:
+Use a clean RocketGPU 1.4.1 checkout at revision
+`506bb8ab02909beedaab4cf6e510e1b59254e197`. Build the optional worker with
+the [exact-output harness](../tools/rocketgpu-parity/README.md) CMake project.
+This build uses the portable CPU path. It does not require CUDA or ISPC.
 
 ```sh
-cargo run --release -p rocketsim_test --example rlpr_metric -- --reset-each-tick
+cmake -S tools/rocketgpu-parity -B target/rlpr/rocketgpu \
+  -DCMAKE_BUILD_TYPE=Release -DROCKETGPU_PARITY_CPU_COMPARISON=OFF \
+  -DROCKETGPU_SOURCE_DIR=/path/to/RocketGPU
+cmake --build target/rlpr/rocketgpu --target rg_rlpr_worker
+
+cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
+  --backend both --rocketgpu-worker target/rlpr/rocketgpu/rg_rlpr_worker \
+  --car-bodies plank,plank,plank,plank --car-teams blue,orange,orange,blue \
+  rocketsim_test/recordings/daizen_2v2_300s.rlpr.zst
 ```
 
-Use `--reset-motion-each-tick` to restore only position, linear velocity, and
-angular velocity for each car and the ball:
+Use `--backend rocketgpu` to run RocketGPU alone. Both backends use the same
+`--mesh-dir`, which defaults to `collision_meshes`.
 
-```sh
-cargo run --release -p rocketsim_test --example rlpr_metric -- \
-  --reset-motion-each-tick --per-recording
-```
+Each backend and recording pair runs in its own thread. `--jobs` limits the
+recordings in flight, not the backends within a recording. The default uses
+available CPU parallelism. The tool prints after the workers finish. It uses
+input order, then RocketSim v3 followed by RocketGPU. It does not print timings.
 
-The motion-only mode keeps simulated orientation, flags, timers, and boost
-between ticks. Each segment starts with supported recorded state. A direct
-countdown-to-live release also gets a full recorded seed.
-Per-tick motion setters overwrite the seeded body tensors, interpolation,
-and sleep state. They clear transient accumulators and the car impulse cache.
-They do not explicitly clear wheel or contact-manifold caches. Use this mode
-to examine state-history errors, not as a complete recorded-state reset.
+### Read the score
 
-The two reset flags cannot be used together. Both use the one-tick scoring
-tolerances. Without either flag, the metric uses segmented comparisons.
+A frame matches only when every car and the ball match. A body's position,
+linear velocity, angular velocity, and all nine rotation values must have the
+same `f32` bits. The sign bit of zero counts. The ball counts once per frame.
+The report separates exact frames, car-ticks, ball-ticks, and seed imports.
 
-To print results for both the Rust and C++ implementations, use:
+Both backends use the same windows. A fresh arena starts from one captured
+row and steps up to 120 times on the recorded controls. The seed does not
+score. Use `--segment-ticks 1` to test one step from each seed. A mismatch does
+not end a window or change the score denominator.
 
-```sh
-cargo run --release -p rocketsim_test --features v2 --example rlpr_metric
-```
+A scored step needs a complete roster and one native physics-frame increment
+for every body. Both rows must report an active round. Inactive rounds and
+availability gaps break a window. This forgives kickoff placement and demo
+respawn without predicting the spawn. The first complete live row seeds the
+next window. Driving before the first kickoff hit still scores. A changed
+demolition marker can label a gap, but it does not exclude live steps.
+
+The report accounts for every incoming row transition. It lists the first car
+and ball differences with the recorded row, native frame, and two bit patterns.
+Invalid input, backend failure, or non-finite simulated output fails the run.
+Finite mismatches are results, not errors.
+
+### State a seed cannot restore
+
+RLPR v12 is not a full physics checkpoint. The adapters share body state,
+prior controls, and derived clocks and pad cooldowns. Both import captured
+inertia and ball sleep where supported. RocketSim v3 also restores supported
+dynamic contact geometry and ball interpolation state. RocketGPU does not
+restore these fields. Static shape identity, solver history, and prior pad
+membership are not restored. An exact seed import checks public body state,
+not these internal fields.
+
+The [RocketGPU full-state suite](https://github.com/thecosmicskye/RocketGPU-fullstate-suite)
+starts from internal checkpoints. Its exact counts do not predict an RLPR score.
 
 ## Measure simulation speed
 

@@ -4,9 +4,7 @@ use rocketsim_test::rlpr::{
     tick_record::TickRecord,
 };
 
-use crate::common::{
-    BodySnapshot, ReplayBackend, SegmentConfig, SimContactEvents, Snapshot, snapshot_from_tick,
-};
+use crate::common::{BodySnapshot, ReplayBackend, SimContactEvents, Snapshot};
 
 /// Build a minimal one-car physics tick for restore tests.
 ///
@@ -171,10 +169,6 @@ pub fn quiet_tick(frame: u32, x: f32) -> TickRecord {
     )
 }
 
-pub fn config(segment_ticks: usize) -> SegmentConfig {
-    SegmentConfig { segment_ticks }
-}
-
 /// One tick with `count` cars. Slots outside `mask` are placeholders.
 pub fn multi_tick(frame: u32, base_x: f32, count: usize, mask: u32) -> TickRecord {
     let mut tick = quiet_tick(frame, base_x);
@@ -209,38 +203,6 @@ pub fn guard_tick(level_tick: u64, count: usize) -> TickRecord {
     }
     tick
 }
-/// Backend with no history. Support counts still increment; passes do not.
-pub struct ConstantBackend;
-
-impl ReplayBackend for ConstantBackend {
-    fn reset(&mut self, _start: &TickRecord) {}
-    fn set_state(&mut self, _state: &TickRecord) {}
-    fn step(&mut self, controls: &[ControlsRecord]) -> Vec<SimContactEvents> {
-        vec![SimContactEvents::default(); controls.len()]
-    }
-    fn snapshot(&mut self, _car_idx: usize) -> Snapshot {
-        let body = BodySnapshot {
-            pos: Vec3A::ZERO,
-            vel: Vec3A::ZERO,
-            ang_vel: Vec3A::ZERO,
-            forward: Vec3A::X,
-            up: Vec3A::Z,
-        };
-        Snapshot {
-            car: body,
-            ball: body,
-        }
-    }
-}
-pub struct MirrorBackend {
-    pub snaps: Vec<Vec<Snapshot>>,
-    pub cursor: usize,
-    pub supports_cooldown: bool,
-    pub suppress_calls: Vec<(usize, bool)>,
-    pub supports_bump: bool,
-    pub bump_calls: Vec<(usize, usize, f32)>,
-    pub controls: Vec<Vec<ControlsRecord>>,
-}
 
 pub struct BoostProbe {
     pub boost_calls: Vec<(usize, bool, f32)>,
@@ -269,6 +231,65 @@ impl ReplayBackend for BoostProbe {
         }
     }
 }
+/// Records cooldown restore calls. Other backend operations are no-ops.
+pub struct MirrorBackend {
+    pub supports_cooldown: bool,
+    pub suppress_calls: Vec<(usize, bool)>,
+    pub supports_bump: bool,
+    pub bump_calls: Vec<(usize, usize, f32)>,
+}
+
+impl MirrorBackend {
+    pub fn new(_ticks: &[TickRecord]) -> Self {
+        Self {
+            supports_cooldown: false,
+            suppress_calls: Vec::new(),
+            supports_bump: false,
+            bump_calls: Vec::new(),
+        }
+    }
+}
+
+impl ReplayBackend for MirrorBackend {
+    fn supports_cooldown_restore(&self) -> bool {
+        self.supports_cooldown
+    }
+
+    fn suppress_next_extra_hit(&mut self, car_idx: usize, suppress: bool) {
+        self.suppress_calls.push((car_idx, suppress));
+    }
+
+    fn supports_bump_restore(&self) -> bool {
+        self.supports_bump
+    }
+
+    fn set_bump_cooldown(&mut self, car_idx: usize, victim_idx: usize, seconds: f32) {
+        self.bump_calls.push((car_idx, victim_idx, seconds));
+    }
+
+    fn reset(&mut self, _start: &TickRecord) {}
+
+    fn set_state(&mut self, _state: &TickRecord) {}
+
+    fn step(&mut self, controls: &[ControlsRecord]) -> Vec<SimContactEvents> {
+        vec![SimContactEvents::default(); controls.len()]
+    }
+
+    fn snapshot(&mut self, _car_idx: usize) -> Snapshot {
+        let body = BodySnapshot {
+            pos: Vec3A::ZERO,
+            vel: Vec3A::ZERO,
+            ang_vel: Vec3A::ZERO,
+            forward: Vec3A::X,
+            up: Vec3A::Z,
+        };
+        Snapshot {
+            car: body,
+            ball: body,
+        }
+    }
+}
+
 pub struct HandbrakeProbe {
     pub brake_calls: Vec<(usize, f32)>,
 }
@@ -296,81 +317,7 @@ impl ReplayBackend for HandbrakeProbe {
         }
     }
 }
-impl MirrorBackend {
-    pub fn new(ticks: &[TickRecord]) -> Self {
-        // Mirror every car slot seen anywhere in the run. Slots missing
-        // on a tick fall back to car 0's snapshot there (uniform runs
-        // never trigger the fallback, so their snaps are unchanged).
-        let num_cars = ticks
-            .iter()
-            .map(|tick| tick.car_records.len())
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let car_zero: Vec<Snapshot> = ticks
-            .iter()
-            .map(|tick| snapshot_from_tick(tick, 0).unwrap())
-            .collect();
-        let snaps = (0..num_cars)
-            .map(|car_idx| {
-                ticks
-                    .iter()
-                    .enumerate()
-                    .map(|(i, tick)| snapshot_from_tick(tick, car_idx).unwrap_or(car_zero[i]))
-                    .collect()
-            })
-            .collect();
-        Self {
-            snaps,
-            cursor: 0,
-            supports_cooldown: false,
-            suppress_calls: Vec::new(),
-            supports_bump: false,
-            bump_calls: Vec::new(),
-            controls: Vec::new(),
-        }
-    }
-}
 
-impl ReplayBackend for MirrorBackend {
-    fn supports_cooldown_restore(&self) -> bool {
-        self.supports_cooldown
-    }
-
-    fn suppress_next_extra_hit(&mut self, car_idx: usize, suppress: bool) {
-        self.suppress_calls.push((car_idx, suppress));
-    }
-
-    fn supports_bump_restore(&self) -> bool {
-        self.supports_bump
-    }
-
-    fn set_bump_cooldown(&mut self, car_idx: usize, victim_idx: usize, seconds: f32) {
-        self.bump_calls.push((car_idx, victim_idx, seconds));
-    }
-
-    fn reset(&mut self, start: &TickRecord) {
-        let want = snapshot_from_tick(start, 0).unwrap();
-        self.cursor = self.snaps[0]
-            .iter()
-            .position(|snap| snap.car.pos == want.car.pos)
-            .unwrap_or(0);
-    }
-
-    fn set_state(&mut self, state: &TickRecord) {
-        self.reset(state);
-    }
-
-    fn step(&mut self, controls: &[ControlsRecord]) -> Vec<SimContactEvents> {
-        self.controls.push(controls.to_vec());
-        self.cursor = (self.cursor + 1).min(self.snaps[0].len() - 1);
-        vec![SimContactEvents::default(); self.snaps.len()]
-    }
-
-    fn snapshot(&mut self, car_idx: usize) -> Snapshot {
-        self.snaps[car_idx][self.cursor]
-    }
-}
 /// One consistent step: position delta matches velocity over TICK_TIME.
 pub fn steady_tick(frame: u32, car_x: f32, car_vx: f32) -> TickRecord {
     make_tick(
@@ -399,88 +346,7 @@ pub fn kick_tick(
     tick.car_records[0].last_ball_touch_frame = touch_frame;
     tick
 }
-pub struct StickyGateProbe {
-    pub snaps: Vec<Vec<Snapshot>>,
-    pub cursor: usize,
-    pub refreshes: usize,
-    pub events: Vec<String>,
-}
 
-impl StickyGateProbe {
-    pub fn new(ticks: &[TickRecord]) -> Self {
-        let snaps = vec![
-            ticks
-                .iter()
-                .map(|tick| snapshot_from_tick(tick, 0).unwrap())
-                .collect(),
-        ];
-        Self {
-            snaps,
-            cursor: 0,
-            refreshes: 0,
-            events: Vec::new(),
-        }
-    }
-}
-
-impl ReplayBackend for StickyGateProbe {
-    fn reset(&mut self, start: &TickRecord) {
-        self.events.push("reset".to_string());
-        let want = snapshot_from_tick(start, 0).unwrap();
-        self.cursor = self.snaps[0]
-            .iter()
-            .position(|snap| snap.car.pos == want.car.pos)
-            .unwrap_or(0);
-    }
-
-    fn set_state(&mut self, state: &TickRecord) {
-        self.events.push("set_state".to_string());
-        let want = snapshot_from_tick(state, 0).unwrap();
-        self.cursor = self.snaps[0]
-            .iter()
-            .position(|snap| snap.car.pos == want.car.pos)
-            .unwrap_or(0);
-    }
-
-    fn set_handbrake_value(&mut self, _car_idx: usize, _value: f32) {
-        self.events.push("handbrake".to_string());
-    }
-
-    fn set_boost_state(&mut self, _car_idx: usize, _armed: bool, _time: f32) {
-        self.events.push("boost".to_string());
-    }
-
-    fn set_jump_hold_broken(&mut self, _car_idx: usize, _broken: bool) {
-        self.events.push("jump".to_string());
-    }
-
-    fn restore_body_state(&mut self, _state: &TickRecord) {
-        self.events.push("body".to_string());
-    }
-
-    fn restore_auxiliary_state(&mut self, _ticks: &[TickRecord], row: usize) {
-        assert_eq!(
-            row, self.cursor,
-            "restore must use the state row, not the target"
-        );
-        self.events.push("auxiliary".to_string());
-    }
-
-    fn refresh_sticky_gates(&mut self) {
-        self.refreshes += 1;
-        self.events.push("refresh".to_string());
-    }
-
-    fn step(&mut self, _controls: &[ControlsRecord]) -> Vec<SimContactEvents> {
-        self.events.push("step".to_string());
-        self.cursor = (self.cursor + 1).min(self.snaps[0].len() - 1);
-        vec![SimContactEvents::default(); self.snaps.len()]
-    }
-
-    fn snapshot(&mut self, car_idx: usize) -> Snapshot {
-        self.snaps[car_idx][self.cursor]
-    }
-}
 /// Jump history: each entry is `(is_jumping, prev_controls.jump)`.
 /// `prev_controls[u]` drove step u-1 -> u, matching the recorder phase.
 pub fn jump_history(flags: &[(bool, bool)]) -> Vec<TickRecord> {
@@ -527,221 +393,4 @@ impl ReplayBackend for LatchProbe {
             },
         }
     }
-}
-pub fn blank_snapshot() -> Snapshot {
-    let body = BodySnapshot {
-        pos: Vec3A::ZERO,
-        vel: Vec3A::ZERO,
-        ang_vel: Vec3A::ZERO,
-        forward: Vec3A::X,
-        up: Vec3A::Z,
-    };
-    Snapshot {
-        car: body,
-        ball: body,
-    }
-}
-/// Schedule probe for motion-only mode: mirrors truth for scoring and
-/// counts every restoration call.
-pub struct MotionScheduleProbe {
-    pub snaps: Vec<Vec<Snapshot>>,
-    pub level_ticks: Vec<u64>,
-    pub cursor: usize,
-    pub resets: usize,
-    pub set_states: usize,
-    pub motions: usize,
-    pub body_restores: usize,
-    pub boost_calls: Vec<(usize, bool, f32)>,
-    pub brake_calls: Vec<(usize, f32)>,
-    pub suppress_calls: Vec<(usize, bool)>,
-    pub bump_calls: Vec<(usize, usize, f32)>,
-    pub jump_calls: Vec<(usize, bool)>,
-    pub refreshes: usize,
-    pub steps: usize,
-    pub reset_rows: Vec<usize>,
-    pub step_controls: Vec<Vec<ControlsRecord>>,
-    pub supports_cooldown: bool,
-    pub supports_bump: bool,
-}
-
-impl MotionScheduleProbe {
-    pub fn new(ticks: &[TickRecord]) -> Self {
-        let num_cars = ticks
-            .iter()
-            .map(|tick| tick.car_records.len())
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let car_zero: Vec<Snapshot> = ticks
-            .iter()
-            .map(|tick| snapshot_from_tick(tick, 0).unwrap_or_else(blank_snapshot))
-            .collect();
-        let snaps = (0..num_cars)
-            .map(|car_idx| {
-                ticks
-                    .iter()
-                    .enumerate()
-                    .map(|(i, tick)| snapshot_from_tick(tick, car_idx).unwrap_or(car_zero[i]))
-                    .collect()
-            })
-            .collect();
-        Self {
-            snaps,
-            level_ticks: ticks.iter().map(|tick| tick.level_tick).collect(),
-            cursor: 0,
-            resets: 0,
-            set_states: 0,
-            motions: 0,
-            body_restores: 0,
-            boost_calls: Vec::new(),
-            brake_calls: Vec::new(),
-            suppress_calls: Vec::new(),
-            bump_calls: Vec::new(),
-            jump_calls: Vec::new(),
-            refreshes: 0,
-            steps: 0,
-            reset_rows: Vec::new(),
-            step_controls: Vec::new(),
-            supports_cooldown: true,
-            supports_bump: true,
-        }
-    }
-
-    pub fn seek(&mut self, state: &TickRecord) {
-        // Level ticks are unique in these tests. A frozen row repeats
-        // the previous pose, so a position match would be ambiguous.
-        if let Some(index) = self
-            .level_ticks
-            .iter()
-            .position(|&level_tick| level_tick == state.level_tick)
-        {
-            self.cursor = index;
-            return;
-        }
-        let want = snapshot_from_tick(state, 0).unwrap();
-        self.cursor = self.snaps[0]
-            .iter()
-            .position(|snap| snap.car.pos == want.car.pos)
-            .unwrap_or(0);
-    }
-}
-
-impl ReplayBackend for MotionScheduleProbe {
-    fn reset(&mut self, start: &TickRecord) {
-        self.resets += 1;
-        self.seek(start);
-        self.reset_rows.push(self.cursor);
-    }
-
-    fn set_state(&mut self, state: &TickRecord) {
-        self.set_states += 1;
-        self.seek(state);
-    }
-
-    fn reset_motion(&mut self, state: &TickRecord) {
-        self.motions += 1;
-        self.seek(state);
-    }
-
-    fn set_boost_state(&mut self, car_idx: usize, armed: bool, time: f32) {
-        self.boost_calls.push((car_idx, armed, time));
-    }
-
-    fn set_handbrake_value(&mut self, car_idx: usize, value: f32) {
-        self.brake_calls.push((car_idx, value));
-    }
-
-    fn supports_cooldown_restore(&self) -> bool {
-        self.supports_cooldown
-    }
-
-    fn suppress_next_extra_hit(&mut self, car_idx: usize, suppress: bool) {
-        self.suppress_calls.push((car_idx, suppress));
-    }
-
-    fn supports_bump_restore(&self) -> bool {
-        self.supports_bump
-    }
-
-    fn set_bump_cooldown(&mut self, car_idx: usize, victim_idx: usize, seconds: f32) {
-        self.bump_calls.push((car_idx, victim_idx, seconds));
-    }
-
-    fn set_jump_hold_broken(&mut self, car_idx: usize, broken: bool) {
-        self.jump_calls.push((car_idx, broken));
-    }
-
-    fn refresh_sticky_gates(&mut self) {
-        self.refreshes += 1;
-    }
-
-    fn restore_body_state(&mut self, _state: &TickRecord) {
-        self.body_restores += 1;
-    }
-
-    fn step(&mut self, controls: &[ControlsRecord]) -> Vec<SimContactEvents> {
-        self.steps += 1;
-        self.step_controls.push(controls.to_vec());
-        self.cursor = (self.cursor + 1).min(self.snaps[0].len() - 1);
-        vec![SimContactEvents::default(); self.snaps.len()]
-    }
-
-    fn snapshot(&mut self, car_idx: usize) -> Snapshot {
-        self.snaps[car_idx][self.cursor]
-    }
-}
-/// Five-row two-car sequence: lead, epsilon stasis, last countdown row,
-/// immediate live release, live continuation. No exact-frozen separator.
-pub fn stasis_release_ticks() -> Vec<TickRecord> {
-    [99u32, 100, 101, 102, 103]
-        .iter()
-        .map(|&frame| {
-            let x = match frame {
-                99 => 0.0,
-                100 => 10.0,
-                101 => 10.5,
-                102 => 20.0,
-                _ => 30.0,
-            };
-            let (ball_world, hxy) = if frame == 100 || frame == 101 {
-                (true, 0.0)
-            } else {
-                (false, 200.0)
-            };
-            let vel = match frame {
-                100 => 1200.0,
-                102 => 1140.0,
-                103 => 1200.0,
-                _ => hxy,
-            };
-            let mut tick = make_tick(
-                frame,
-                (x, 0.0, 17.0),
-                (0.0, 0.0, 92.75),
-                (hxy, 0.0, 0.0),
-                (0.0, 0.0, 0.0),
-                false,
-                ball_world,
-                true,
-                true,
-            );
-            tick.car_records[0].phys.lin_vel = vec(vel, 0.0, 0.0);
-            // Distinct controls per row and car prove that the release
-            // step uses the target row controls.
-            tick.car_records[0].prev_controls.throttle = frame as f32 / 1000.0;
-            tick.car_records[0].prev_controls.steer = -(frame as f32) / 2000.0;
-            let mut peer = tick.car_records[0];
-            peer.prev_controls.throttle = -(frame as f32) / 1000.0;
-            peer.prev_controls.steer = frame as f32 / 3000.0;
-            tick.car_records.push(peer);
-            tick
-        })
-        .collect()
-}
-
-pub fn target_controls(tick: &TickRecord) -> Vec<ControlsRecord> {
-    tick.car_records
-        .iter()
-        .map(|car| car.prev_controls)
-        .collect()
 }

@@ -50,3 +50,15 @@ add_executable(rg_local_frames EXCLUDE_FROM_ALL rg_local_frames.cpp)
 target_link_libraries(rg_local_frames PRIVATE rocketgpu)
 target_compile_options(rg_local_frames PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
+
+# State worker for the RLPR exact metric. The Rust metric starts one process
+# per recording job. It uses the same strict portable scalar CPU profile.
+add_executable(rg_rlpr_worker EXCLUDE_FROM_ALL rg_rlpr_worker.cpp)
+target_link_libraries(rg_rlpr_worker PRIVATE rocketgpu)
+target_compile_options(rg_rlpr_worker PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
+
+if (NOT ROCKETGPU_PARITY_CPU_COMPARISON)
+    target_compile_definitions(rg_rlpr_worker PRIVATE
+        ROCKETGPU_PARITY_STRICT_CPU=1)
+endif()

@@ -1,25 +1,20 @@
-//! Backend-neutral multi-tick metric for RLPR recordings.
+//! Shared helpers for the RLPR v3 and v2 backends.
 //!
-//! The `v3` and `v2` adapters implement [`ReplayBackend`]. Each adapter steps
-//! all available cars in one arena. [`evaluate`] compares each car and the
-//! shared ball with the recorded state. Contact categories can overlap.
+//! The backends implement [`ReplayBackend`]. Each backend steps all available
+//! cars in one arena. The shared modules provide body presets, recorded-state
+//! validation, row grouping, gating inference, and restore helpers.
 //!
-//! Each segment starts from supported recorded state and reconstructed
-//! history. Wheel raycasts refresh contact gates without advancing dynamics.
-//! Reset mode can also restore state before each step. The v12 report lists
-//! the applied, partial, and unused fields.
+//! The exact replay CLI uses [`validation`], [`rows`] constants, and the
+//! capture and restore helpers. The stress examples use the same restore
+//! helpers and backend trait.
 
 pub mod validation;
 
 mod backend;
 mod body;
-mod coverage;
-mod evaluation;
 mod gating;
 mod restore;
 mod rows;
-mod scoring;
-mod transitions;
 
 #[cfg(test)]
 mod test_support;
@@ -29,7 +24,4 @@ mod test_support;
 pub use test_support::restore_test_tick;
 
 #[allow(unused_imports)]
-pub use self::{
-    backend::*, body::*, coverage::*, evaluation::*, gating::*, restore::*, rows::*, scoring::*,
-    transitions::*,
-};
+pub use self::{backend::*, body::*, gating::*, restore::*, rows::*};

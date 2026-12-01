@@ -1,0 +1,785 @@
+//! Shared RLPR v12 seed reconstruction and the exact v3 replay adapter.
+//!
+//! [`ReplayHistory`] reconstructs one seed from a recording. The seed holds
+//! plain RocketSim state, so the v3 backend and other backends can import the
+//! same bits. It holds no arena and does not step the simulation.
+//!
+//! The reconstruction reuses the existing v3 restore paths:
+//!
+//! - the v11 row car mapping, including previous controls, contact flags, and
+//!   the world-contact normal;
+//! - the v12 car state mapping, including supersonic state;
+//! - the prefix-derived auto-flip and airborne clocks;
+//! - the derived pad cooldowns, keyed by pad position;
+//! - the inferred extra-hit and bump-cooldown gates at or before the seed row.
+//!
+//! Only recorded state at or before the seed row is read. No future row and no
+//! stepped tick is used.
+//!
+//! # Logical timeline
+//!
+//! [`ReplayHistory::new`] and [`ReplayHistory::seed`] use the same replay
+//! timeline. The `seed` and `run_start` indices refer to that timeline.
+//!
+//! # Initialization
+//!
+//! [`ReplayHistory::new`] reads the default Soccar pad layout from an
+//! [`Arena`]. Call [`init_at`] or `rocketsim::init` once before the first call.
+//!
+//! # Extra-hit marker
+//!
+//! A seed car with `last_extra_hit_tick = Some(_)` asks the importer to block
+//! only the next extra hit. The value is not a recorded tick.
+//!
+//! # Bump victim
+//!
+//! `CarState::bump_cooldown_victim` in a seed is a recording slot index. The
+//! v3 importer maps it to the arena car index.
+
+#![allow(dead_code)]
+
+use std::path::Path;
+
+use glam::Vec3A;
+use rocketsim::{
+    Arena, ArenaConfig, BallState, CarBodyConfig, CarState, GameMode, PhysState, Team,
+    consts::{TICK_RATE, TICK_TIME},
+};
+use rocketsim_test::rlpr::tick_record::TickRecord;
+
+use super::{
+    V3Backend, apply_v12_car_state,
+    replay_car_history::{CarHistoryTable, apply_car_replay_history},
+    replay_car_state::apply_car_replay_state,
+    replay_collision_state::extract_for_row_with_availability,
+    replay_pad_state::{PadAvailability, PadReplay},
+    v12_activation_state,
+};
+use crate::common::{
+    BUMP_COOLDOWN_TICKS, BumpEvent, ExtraFiring, ReplayBackend, compute_bump_events,
+    compute_extra_firings, jump_hold_broken_at,
+};
+
+/// Seed for one replay window.
+///
+/// Cars are in recording-slot order. An unavailable slot holds
+/// [`CarState::DEFAULT`] and must not be imported. Pads hold the known
+/// cooldowns keyed by pad position, in RocketSim pad order. `row` is the
+/// logical seed tick.
+pub struct ReplaySeed<'a> {
+    /// Car state per recording slot, before import and unit quantization.
+    pub cars: Vec<CarState>,
+    /// Recorded shared ball state.
+    pub ball: BallState,
+    /// Known pad cooldowns as `(position, seconds remaining)`.
+    ///
+    /// An active pad has a zero cooldown. An unknown pad is absent.
+    pub pads: Vec<(Vec3A, f32)>,
+    /// Logical seed row.
+    pub row: &'a TickRecord,
+}
+
+/// Prefix-derived replay data for one deduplicated recording.
+///
+/// Build once per recording, then call [`ReplayHistory::seed`] for each window.
+/// The type reads the recording only. It does not step the simulation.
+pub struct ReplayHistory {
+    car_history: Vec<CarHistoryTable>,
+    pad_history: PadReplay,
+    pad_positions: Vec<Vec3A>,
+    firings: Vec<Vec<ExtraFiring>>,
+    bumps: Vec<BumpEvent>,
+    notes: Vec<String>,
+}
+
+impl ReplayHistory {
+    /// Build prefix history for one deduplicated recording.
+    ///
+    /// # Panics
+    ///
+    /// Panics when RocketSim collision meshes are not initialized. Call
+    /// [`init_at`] first.
+    #[must_use]
+    pub fn new(ticks: &[TickRecord]) -> Self {
+        let num_cars = ticks.first().map_or(0, |tick| tick.car_records.len());
+        let car_history = if ticks.iter().any(|tick| tick.replay_state.is_some()) {
+            (0..num_cars)
+                .map(|slot| CarHistoryTable::from_ticks(ticks, slot))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let pad_configs = Arena::new(GameMode::Soccar).get_all_boost_pad_configs();
+        let pad_positions = pad_configs.iter().map(|config| config.pos).collect();
+        let pad_history = PadReplay::build(ticks, &pad_configs);
+        let firings = compute_extra_firings(ticks, true);
+        let bumps = compute_bump_events(ticks);
+
+        let mut notes = Vec::new();
+        if car_history.is_empty() && num_cars > 0 {
+            notes.push("no v12 replay state: car clocks are partial".to_string());
+        }
+        for (slot, history) in car_history.iter().enumerate() {
+            if let Some(reason) = history.invalid_reason() {
+                notes.push(format!("car slot {slot} history: {reason}"));
+            }
+        }
+        if pad_history.has_mapping() {
+            notes.push(format!(
+                "pad history (derived, not native): {}",
+                pad_history.coverage()
+            ));
+        } else {
+            notes.push("pad history: no recorded pad mapped".to_string());
+        }
+
+        Self {
+            car_history,
+            pad_history,
+            pad_positions,
+            firings,
+            bumps,
+            notes,
+        }
+    }
+
+    /// Restore notes about partial or refused reconstruction.
+    ///
+    /// The notes describe this recording. They never print. Callers can show
+    /// them or ignore them.
+    #[must_use]
+    pub fn notes(&self) -> Vec<String> {
+        self.notes.clone()
+    }
+
+    /// Build the seed at one logical row.
+    ///
+    /// `run_start` is the first row in the continuous run that contains `seed`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `seed` is outside `ticks`.
+    #[must_use]
+    pub fn seed<'a>(
+        &self,
+        ticks: &'a [TickRecord],
+        seed: usize,
+        run_start: usize,
+    ) -> ReplaySeed<'a> {
+        let row = &ticks[seed];
+        let mut cars = Vec::with_capacity(row.car_records.len());
+        for slot in 0..row.car_records.len() {
+            cars.push(self.seed_car(ticks, row, slot, seed, run_start));
+        }
+        ReplaySeed {
+            cars,
+            ball: build_ball(row),
+            pads: self.seed_pads(ticks, seed),
+            row,
+        }
+    }
+
+    /// Build one car state, or a default value for an unavailable slot.
+    fn seed_car(
+        &self,
+        ticks: &[TickRecord],
+        row: &TickRecord,
+        slot: usize,
+        seed: usize,
+        run_start: usize,
+    ) -> CarState {
+        let car = &row.car_records[slot];
+        if !car.is_available() {
+            return CarState::DEFAULT;
+        }
+
+        let mut state = CarState::DEFAULT;
+        state.set_contact_flags(car.is_on_ground, car.wheels.map(|wheel| wheel.has_contact));
+        state.set_world_contact_normal(car.phys.has_world_contact.then(|| {
+            Vec3A::new(
+                car.phys.world_contact_normal.x,
+                car.phys.world_contact_normal.y,
+                car.phys.world_contact_normal.z,
+            )
+        }));
+        state.set_prev_controls(car.prev_controls.into());
+        state.phys = car.phys.into();
+        state.is_jumping = car.is_jumping;
+        state.is_flipping = car.is_flipping;
+        state.jump_ticks = (car.jump_time * TICK_RATE).round() as u32;
+        state.flip_time = car.flip_time;
+        state.has_jumped = car.has_jumped;
+        state.controls = car.prev_controls.into();
+        state.flip_rel_torque = car.flip_rel_torque.into();
+        state.boost = car.boost_amount * 100.0;
+        state.handbrake_val = car.handbrake_val;
+        state.is_boosting = car.is_boosting;
+        state.boosting_time = if car.is_boosting {
+            car.boosting_time
+        } else {
+            0.0
+        };
+        state.is_demoed = false;
+        state.demo_respawn_timer = 0.0;
+
+        if car.has_flip {
+            state.has_double_jumped = false;
+            state.has_flipped = false;
+        } else if car.is_flipping {
+            state.has_double_jumped = false;
+            state.has_flipped = true;
+        } else if car.double_jumped_or_flipped && !state.has_flipped {
+            state.has_double_jumped = true;
+        }
+
+        if let Some(ext) = row
+            .replay_state
+            .as_ref()
+            .and_then(|replay| replay.cars.get(slot))
+        {
+            apply_v12_car_state(&mut state, ext);
+            if let Some(history) = self.car_history.get(slot) {
+                apply_car_replay_history(&mut state, ext, history, car.phys.physics_frame);
+            } else {
+                apply_car_replay_state(&mut state, ext);
+            }
+        }
+
+        state.jump_hold_broken = jump_hold_broken_at(ticks, run_start, seed, slot);
+        apply_extra_firing(&self.firings, &mut state, seed, slot);
+        apply_bump_cooldown(&self.bumps, &mut state, seed, run_start, slot);
+        state
+    }
+
+    /// Known pad cooldowns at one logical row, keyed by pad position.
+    fn seed_pads(&self, ticks: &[TickRecord], seed: usize) -> Vec<(Vec3A, f32)> {
+        let states = self.pad_history.state_at(ticks, seed);
+        let mut pads = Vec::new();
+        for (index, availability) in states.into_iter().enumerate() {
+            let Some(&pos) = self.pad_positions.get(index) else {
+                continue;
+            };
+            match availability {
+                PadAvailability::Active => pads.push((pos, 0.0)),
+                PadAvailability::Cooldown { remaining_s } => pads.push((pos, remaining_s)),
+                PadAvailability::Unknown(_) => {}
+            }
+        }
+        pads
+    }
+}
+
+/// Initialize RocketSim collision meshes from a directory.
+///
+/// The process loads meshes once. Later calls are no-ops. This wrapper keeps
+/// the error as a string for the example CLI.
+///
+/// # Errors
+///
+/// Returns the loader error when the directory does not hold the meshes.
+pub fn init_at(mesh_dir: &Path) -> Result<(), String> {
+    rocketsim::init(mesh_dir, true).map_err(|error| error.to_string())
+}
+
+/// Recorded ball state, before import and unit quantization.
+fn build_ball(row: &TickRecord) -> BallState {
+    let mut ball = BallState::DEFAULT;
+    ball.phys = row.ball_record.into();
+    ball.wake();
+    if let Some(ext) = row
+        .replay_state
+        .as_ref()
+        .and_then(|replay| replay.ball.as_ref())
+    {
+        if let Some(value) = ext.activation_state {
+            ball.activation_state = v12_activation_state(value)
+                .expect("v12 activation state was validated before seeding");
+        }
+        if let Some(value) = ext.deactivation_time_s {
+            ball.deactivation_time = value;
+        }
+    }
+    ball
+}
+
+/// Set the extra-hit marker for one car at the seed row.
+///
+/// `Fire` writes a marker value. The importer turns the marker into a
+/// one-step block. `NoFire` and `Unknown` leave the gate clear.
+fn apply_extra_firing(
+    firings: &[Vec<ExtraFiring>],
+    state: &mut CarState,
+    seed: usize,
+    slot: usize,
+) {
+    state.last_extra_hit_tick = match firings.get(seed).and_then(|row| row.get(slot)) {
+        Some(ExtraFiring::Fire) => Some(0),
+        _ => None,
+    };
+}
+
+/// Set the bump cooldown for one car at the seed row.
+///
+/// Apply events in tick order. A later event for the same attacker replaces an
+/// earlier event. Use only events inside the current run and the cooldown
+/// window. The victim is a recording slot.
+fn apply_bump_cooldown(
+    bumps: &[BumpEvent],
+    state: &mut CarState,
+    seed: usize,
+    run_start: usize,
+    slot: usize,
+) {
+    let end = bumps.partition_point(|event| event.tick <= seed);
+    let start = run_start.max(seed.saturating_sub(BUMP_COOLDOWN_TICKS - 1));
+    if let Some(event) = bumps[..end]
+        .iter()
+        .rev()
+        .take_while(|event| event.tick >= start)
+        .find(|event| event.attacker == slot)
+    {
+        let elapsed = (seed - event.tick) as f32 * TICK_TIME;
+        let remaining = rocketsim::consts::car::bump::COOLDOWN_TIME - elapsed;
+        if remaining > 0.0 {
+            state.bump_cooldown_timer = remaining;
+            state.bump_cooldown_victim = Some(event.victim);
+        }
+    }
+}
+
+/// Fixed RNG seed for a replay window.
+const REPLAY_RNG_SEED: u64 = 0;
+
+impl V3Backend {
+    /// Run one replay window from a shared seed.
+    ///
+    /// Build a fresh Soccar arena with a fixed RNG. Import the seed cars and
+    /// ball, then the body internals, pads, and retained collision snapshot
+    /// from `seed.row`. Do not step before the first visit.
+    ///
+    /// `visit` sees the seed state, then the state after each target step.
+    /// Each slice holds the available cars in recording-slot order, then the
+    /// ball. `targets` holds the recorded step results in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the seed shape does not match its row or when the
+    /// visitor returns an error.
+    pub fn replay_window(
+        &mut self,
+        seed: &ReplaySeed<'_>,
+        targets: &[&TickRecord],
+        mut visit: impl FnMut(&[PhysState]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mask = Self::tick_mask(seed.row);
+        if mask.len() != seed.cars.len() {
+            return Err(format!(
+                "seed holds {} cars but its row has {} slots",
+                seed.cars.len(),
+                mask.len()
+            ));
+        }
+
+        self.restore_counts = super::RestoreCounts::default();
+        self.install_replay_arena(&mask);
+
+        for (slot, &available) in mask.iter().enumerate() {
+            if !available {
+                continue;
+            }
+            let car_id = self.car_id(slot, "replay_window");
+            self.arena.seed_car_state(car_id, seed.cars[slot]);
+        }
+        for (slot, &available) in mask.iter().enumerate() {
+            if !available {
+                continue;
+            }
+            let car_id = self.car_id(slot, "replay_window");
+            let state = seed.cars[slot];
+            if state.last_extra_hit_tick.is_some() {
+                self.arena.seed_car_previous_extra_hit(car_id);
+            }
+            if let Some(victim) = state.bump_cooldown_victim {
+                let victim_id = self.car_id_opt(victim);
+                self.arena.edit_car_state(car_id, |live| {
+                    live.bump_cooldown_victim = victim_id;
+                    if victim_id.is_none() {
+                        live.bump_cooldown_timer = 0.0;
+                    }
+                });
+            }
+        }
+
+        self.arena.set_ball_state(seed.ball);
+        ReplayBackend::restore_body_state(self, seed.row);
+        self.apply_seed_pads(seed);
+        self.apply_collision_snapshot(seed.row);
+        self.refresh_sticky_gates();
+
+        let mut states = Vec::with_capacity(seed.cars.len() + 1);
+        self.collect_phys_states(&mut states);
+        visit(&states)?;
+        for target in targets {
+            for (slot, car_id) in self.car_ids.iter().enumerate() {
+                let Some(car_id) = car_id else {
+                    continue;
+                };
+                let Some(car) = target.car_records.get(slot) else {
+                    continue;
+                };
+                if car.is_available() {
+                    self.arena
+                        .set_car_controls(*car_id, car.prev_controls.into());
+                }
+            }
+            self.arena.step_tick();
+            self.collect_phys_states(&mut states);
+            visit(&states)?;
+        }
+        Ok(())
+    }
+
+    /// Replace the current arena with a fresh Soccar arena for a seed mask.
+    fn install_replay_arena(&mut self, mask: &[bool]) {
+        let configs: Vec<CarBodyConfig> =
+            (0..mask.len()).map(|slot| self.car_config(slot)).collect();
+        let teams: Vec<Team> = (0..mask.len())
+            .map(|slot| self.team_for_slot(slot))
+            .collect();
+        self.arena = Arena::new_with_config(
+            ArenaConfig::new(GameMode::Soccar)
+                .with_mem_weight_mode(self.mem_weight_mode)
+                .with_rng_seed(REPLAY_RNG_SEED),
+        );
+        self.car_ids = mask
+            .iter()
+            .enumerate()
+            .map(|(slot, &available)| {
+                available.then(|| self.arena.add_car(teams[slot], configs[slot]))
+            })
+            .collect();
+        self.arena_body = Some(configs);
+        self.arena_teams = Some(teams);
+        self.arena_mask = Some(mask.to_vec());
+    }
+
+    /// Write the seed pad cooldowns to the current arena.
+    fn apply_seed_pads(&mut self, seed: &ReplaySeed<'_>) {
+        if seed.pads.is_empty() {
+            return;
+        }
+        let configs = self.arena.get_all_boost_pad_configs();
+        for &(pos, cooldown) in &seed.pads {
+            let index = configs.iter().position(|config| {
+                let delta = config.pos - pos;
+                delta.x.abs() <= super::replay_pad_state::PAD_POSITION_XY_TOL_UU
+                    && delta.y.abs() <= super::replay_pad_state::PAD_POSITION_XY_TOL_UU
+            });
+            if let Some(index) = index {
+                self.arena
+                    .edit_boost_pad_state(index, |pad| pad.cooldown = cooldown);
+            }
+        }
+    }
+
+    /// Restore the retained collision snapshot at one row, when present.
+    ///
+    /// This mirrors the existing v3 auxiliary restore. A snapshot that cannot
+    /// be restored leaves the arena unchanged. The step after the seed then
+    /// uses the live contacts.
+    fn apply_collision_snapshot(&mut self, row: &TickRecord) {
+        if row
+            .replay_state
+            .as_ref()
+            .is_none_or(|ext| ext.collision_snapshot.is_none())
+        {
+            return;
+        }
+        let available: Vec<bool> = self.car_ids.iter().map(Option::is_some).collect();
+        let Ok(extract) = extract_for_row_with_availability(row, &available) else {
+            return;
+        };
+        let _ = rocketsim_test::replay::collision::apply(
+            &mut self.arena,
+            &self.car_ids,
+            &extract.state,
+        );
+    }
+
+    /// Read the available cars in recording-slot order, then the ball.
+    fn collect_phys_states(&self, states: &mut Vec<PhysState>) {
+        states.clear();
+        for car_id in self.car_ids.iter().flatten() {
+            states.push(self.arena.get_car_state(*car_id).phys);
+        }
+        states.push(self.arena.get_ball_state().phys);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3A;
+    use rocketsim_test::rlpr::{
+        ROW_FLAGS_BALL_AVAILABLE, RowExt, TOUCH_FRAME_UNKNOWN,
+        cpp_records::{CarRecord, ControlsRecord, Mat3Record, PhysRecord, VecRecord, WheelRecord},
+        row_ext::CarExt,
+        tick_record::TickRecord,
+    };
+
+    use super::*;
+
+    fn vec3(value: Vec3A) -> VecRecord {
+        VecRecord::new(value.x, value.y, value.z)
+    }
+
+    fn ident_rot() -> Mat3Record {
+        Mat3Record {
+            rows: [vec3(Vec3A::X), vec3(Vec3A::Y), vec3(Vec3A::Z)],
+        }
+    }
+
+    fn blank_phys(frame: u32, pos: Vec3A, vel: Vec3A) -> PhysRecord {
+        let mut phys: PhysRecord = unsafe { std::mem::zeroed() };
+        phys.physics_frame = frame;
+        phys.pos = vec3(pos);
+        phys.lin_vel = vec3(vel);
+        phys.rot = ident_rot();
+        phys
+    }
+
+    fn blank_car(frame: u32, pos: Vec3A, vel: Vec3A) -> CarRecord {
+        let mut car: CarRecord = unsafe { std::mem::zeroed() };
+        car.phys = blank_phys(frame, pos, vel);
+        car.last_ball_touch_frame = TOUCH_FRAME_UNKNOWN;
+        car.wheels = [WheelRecord {
+            susp_length: 0.0,
+            susp_rel_vel: 0.0,
+            has_contact: false,
+            contact_normal: vec3(Vec3A::Z),
+            steer_amount: 0.0,
+            engine_force: 0.0,
+            brake: 0.0,
+            lat_friction: 0.0,
+            long_friction: 0.0,
+            extra_pushback: 0.0,
+        }; 4];
+        car.physics_available = 1;
+        car
+    }
+
+    fn tick(frame: u32, cars: Vec<CarRecord>, ball: PhysRecord) -> TickRecord {
+        TickRecord {
+            level_tick: u64::from(frame),
+            row_flags: ROW_FLAGS_BALL_AVAILABLE,
+            reserved0: 0,
+            car_records: cars,
+            ball_record: ball,
+            replay_state: None,
+        }
+    }
+
+    fn near(a: Vec3A, b: Vec3A) {
+        assert!((a - b).length() < 1e-3, "{a:?} is not near {b:?}");
+    }
+
+    #[test]
+    fn seed_preserves_recorded_car_and_ball_bits() {
+        super::super::init();
+        let mut car = blank_car(10, Vec3A::new(1.0, 2.0, 100.0), Vec3A::new(3.0, 4.0, 0.0));
+        car.prev_controls = ControlsRecord {
+            throttle: 0.5,
+            steer: -0.25,
+            pitch: 0.0,
+            yaw: 0.0,
+            roll: 0.0,
+            jump: true,
+            boost: true,
+            handbrake: true,
+        };
+        car.is_on_ground = false;
+        car.wheels[0].has_contact = true;
+        car.phys.has_world_contact = true;
+        car.phys.world_contact_normal = vec3(Vec3A::Y);
+        car.boost_amount = 0.42;
+        car.handbrake_val = 0.6;
+        car.is_boosting = true;
+        car.boosting_time = 0.1;
+        let ball = blank_phys(10, Vec3A::new(0.0, 0.0, 500.0), Vec3A::new(7.0, 0.0, 0.0));
+        let mut ticks = vec![tick(10, vec![car], ball)];
+        ticks[0].replay_state = Some(RowExt {
+            cars: vec![CarExt::default()],
+            ..RowExt::default()
+        });
+
+        let history = ReplayHistory::new(&ticks);
+        let seed = history.seed(&ticks, 0, 0);
+
+        assert_eq!(seed.cars.len(), 1);
+        let state = seed.cars[0];
+        assert!(state.prev_controls().jump);
+        assert_eq!(state.prev_controls().throttle, 0.5);
+        assert!(!state.is_on_ground());
+        assert!(state.wheels_with_contact()[0].is_some());
+        assert_eq!(state.world_contact_normal(), Some(Vec3A::Y));
+        assert_eq!(state.boost, 42.0);
+        assert_eq!(state.handbrake_val, 0.6);
+        assert!(state.is_boosting);
+        assert_eq!(state.boosting_time, 0.1);
+        near(state.phys.pos, Vec3A::new(1.0, 2.0, 100.0));
+        near(state.phys.vel, Vec3A::new(3.0, 4.0, 0.0));
+        near(seed.ball.phys.pos, Vec3A::new(0.0, 0.0, 500.0));
+        near(seed.ball.phys.vel, Vec3A::new(7.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn seed_uses_prefix_history_for_air_time() {
+        super::super::init();
+        let mut ticks = Vec::new();
+        for frame in 0..3u32 {
+            let mut car = blank_car(frame, Vec3A::new(frame as f32, 0.0, 100.0), Vec3A::ZERO);
+            car.is_on_ground = frame == 0;
+            let ball = blank_phys(frame, Vec3A::new(0.0, frame as f32, 500.0), Vec3A::ZERO);
+            let mut row = tick(frame, vec![car], ball);
+            row.replay_state = Some(RowExt {
+                cars: vec![CarExt::default()],
+                ..RowExt::default()
+            });
+            ticks.push(row);
+        }
+
+        let history = ReplayHistory::new(&ticks);
+        let seed = history.seed(&ticks, 2, 0);
+
+        assert_eq!(seed.cars[0].air_time, TICK_TIME);
+    }
+
+    #[test]
+    fn seed_marks_only_validated_extra_firing() {
+        super::super::init();
+        let mut prev = blank_car(0, Vec3A::new(0.0, 0.0, 100.0), Vec3A::ZERO);
+        prev.last_ball_touch_frame = 0;
+        let mut cur = blank_car(1, Vec3A::new(0.0, 0.0, 100.0), Vec3A::ZERO);
+        cur.last_ball_touch_frame = 1;
+        let ball_prev = blank_phys(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
+        let ball_cur = blank_phys(1, Vec3A::new(400.0, 0.0, 500.0), Vec3A::ZERO);
+        let ticks = vec![tick(0, vec![prev], ball_prev), tick(1, vec![cur], ball_cur)];
+
+        let history = ReplayHistory::new(&ticks);
+        let unknown = history.seed(&ticks, 0, 0);
+        let fired = history.seed(&ticks, 1, 0);
+
+        assert_eq!(unknown.cars[0].last_extra_hit_tick, None);
+        assert_eq!(fired.cars[0].last_extra_hit_tick, Some(0));
+    }
+
+    #[test]
+    fn seed_bump_victim_is_a_recording_slot() {
+        super::super::init();
+        let mut attacker_prev = blank_car(0, Vec3A::new(0.0, 0.0, 100.0), Vec3A::ZERO);
+        attacker_prev.is_touching_car = true;
+        let mut victim_prev = blank_car(0, Vec3A::new(50.0, 0.0, 100.0), Vec3A::ZERO);
+        victim_prev.is_touching_car = true;
+        let mut attacker_cur = blank_car(1, Vec3A::new(0.0, 0.0, 100.0), Vec3A::ZERO);
+        attacker_cur.is_touching_car = true;
+        let mut victim_cur = blank_car(
+            1,
+            Vec3A::new(50.0, 0.0, 100.0),
+            Vec3A::new(1200.0, 0.0, 0.0),
+        );
+        victim_cur.is_touching_car = true;
+        let ball_prev = blank_phys(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
+        let ball_cur = blank_phys(1, Vec3A::new(1.0, 0.0, 500.0), Vec3A::ZERO);
+        let ticks = vec![
+            tick(0, vec![attacker_prev, victim_prev], ball_prev),
+            tick(1, vec![attacker_cur, victim_cur], ball_cur),
+        ];
+
+        let history = ReplayHistory::new(&ticks);
+        let seed = history.seed(&ticks, 1, 0);
+
+        assert_eq!(seed.cars[0].bump_cooldown_victim, Some(1));
+        assert!(seed.cars[0].bump_cooldown_timer > 0.0);
+        assert_eq!(seed.cars[1].bump_cooldown_victim, None);
+    }
+
+    #[test]
+    fn seed_without_pad_group_has_no_pads() {
+        super::super::init();
+        let car = blank_car(0, Vec3A::new(0.0, 0.0, 100.0), Vec3A::ZERO);
+        let ball = blank_phys(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
+        let ticks = vec![tick(0, vec![car], ball)];
+
+        let history = ReplayHistory::new(&ticks);
+        let seed = history.seed(&ticks, 0, 0);
+
+        assert!(seed.pads.is_empty());
+    }
+
+    #[test]
+    fn replay_window_visits_seed_then_steps_deterministically() {
+        super::super::init();
+        let mut first = blank_car(
+            0,
+            Vec3A::new(10.0, 20.0, 100.0),
+            Vec3A::new(1200.0, 0.0, 0.0),
+        );
+        first.prev_controls.throttle = 1.0;
+        let mut second = blank_car(
+            1,
+            Vec3A::new(20.0, 20.0, 100.0),
+            Vec3A::new(1200.0, 0.0, 0.0),
+        );
+        second.prev_controls.throttle = 1.0;
+        let ball_first = blank_phys(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
+        let ball_second = blank_phys(1, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
+        let ticks = vec![
+            tick(0, vec![first], ball_first),
+            tick(1, vec![second], ball_second),
+        ];
+        let history = ReplayHistory::new(&ticks);
+        let seed = history.seed(&ticks, 0, 0);
+
+        let run = || {
+            let mut backend = V3Backend::new();
+            let mut visits: Vec<Vec<PhysState>> = Vec::new();
+            let mut visitor = |states: &[PhysState]| {
+                visits.push(states.to_vec());
+                Ok(())
+            };
+            backend
+                .replay_window(&seed, &[&ticks[1]], &mut visitor)
+                .expect("window runs");
+            visits
+        };
+
+        let first_run = run();
+        let second_run = run();
+        assert_eq!(first_run.len(), 2, "seed plus one step");
+        assert_eq!(first_run, second_run, "fixed RNG and fresh arena");
+        for states in &first_run {
+            assert_eq!(states.len(), 2, "one car plus ball");
+            for state in states {
+                assert!(state.pos.is_finite() && state.vel.is_finite());
+            }
+        }
+        near(first_run[0][0].pos, Vec3A::new(10.0, 20.0, 100.0));
+        near(first_run[0][1].pos, Vec3A::new(0.0, 0.0, 500.0));
+    }
+
+    #[test]
+    fn replay_window_rejects_mismatched_seed_shape() {
+        super::super::init();
+        let car = blank_car(0, Vec3A::new(0.0, 0.0, 100.0), Vec3A::ZERO);
+        let ball = blank_phys(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
+        let row = tick(0, vec![car], ball);
+        let seed = ReplaySeed {
+            cars: Vec::new(),
+            ball: BallState::DEFAULT,
+            pads: Vec::new(),
+            row: &row,
+        };
+        let mut backend = V3Backend::new();
+        let result = backend.replay_window(&seed, &[], |_| Ok(()));
+        assert!(result.is_err());
+    }
+}

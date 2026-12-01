@@ -208,6 +208,17 @@ impl Recording {
     ///
     /// A compressed `x.rlpr.zst` names the recording `x`, as plain `x.rlpr` does.
     pub fn from_file(path: &Path) -> Result<Recording, std::io::Error> {
+        Self::read_file(path, None)
+    }
+
+    /// Read a plain or Zstandard-compressed RLPR v12 file.
+    ///
+    /// Reject other versions before decoding the recording rows.
+    pub fn from_v12_file(path: &Path) -> Result<Recording, std::io::Error> {
+        Self::read_file(path, Some(RLPR_REPLAY_STATE_VERSION))
+    }
+
+    fn read_file(path: &Path, required_version: Option<u32>) -> Result<Recording, std::io::Error> {
         // Compressed recordings end in `.rlpr.zst`. Others stay plain.
         let is_compressed = path.extension().is_some_and(|ext| ext == "zst");
         let raw = std::fs::read(path)?;
@@ -238,10 +249,18 @@ impl Recording {
                     "Recording path has no valid file name",
                 )
             })?;
-        Self::from_bytes(name, &bytes)
+        Self::decode(name, &bytes, required_version)
     }
 
     pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Recording, std::io::Error> {
+        Self::decode(name, bytes, None)
+    }
+
+    fn decode(
+        name: &str,
+        bytes: &[u8],
+        required_version: Option<u32>,
+    ) -> Result<Recording, std::io::Error> {
         let mut reader = DataReader::new(bytes);
 
         for magic_byte in RLPR_MAGIC_BYTES {
@@ -263,6 +282,14 @@ impl Recording {
         }
 
         let version = reader.read_u32()?;
+        if let Some(expected) = required_version
+            && version != expected
+        {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!("expected RLPR v{expected}, got v{version}"),
+            ));
+        }
         if !(RLPR_MIN_VERSION..=RLPR_MAX_VERSION).contains(&version) {
             return Err(std::io::Error::new(
                 ErrorKind::InvalidData,
@@ -1076,6 +1103,22 @@ mod tests {
             cars,
             v11_ball_bytes(false),
         )
+    }
+
+    #[test]
+    fn v12_only_decode_rejects_other_versions_at_the_header() {
+        for version in [11_u32, 13] {
+            let mut header = Vec::from(RLPR_MAGIC_BYTES);
+            header.push(u8::from(cfg!(target_endian = "big")));
+            header.extend(version.to_ne_bytes());
+            let result = Recording::decode("header", &header, Some(RLPR_REPLAY_STATE_VERSION));
+            let error = result.err().expect("other versions are not replayable");
+            assert_eq!(error.kind(), ErrorKind::InvalidData);
+            assert_eq!(
+                error.to_string(),
+                format!("expected RLPR v12, got v{version}")
+            );
+        }
     }
 
     #[test]
