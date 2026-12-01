@@ -1,12 +1,15 @@
 use glam::Vec3A;
 
 use super::{BroadphasePair, BroadphaseProxy, overlapping_pair_cache::OverlappingPairCache};
-use crate::bullet::{
-    collision::{
-        dispatch::collision_dispatcher::CollisionDispatcher,
-        narrowphase::persistent_manifold::ContactAddedCallback,
+use crate::{
+    bullet::{
+        collision::{
+            dispatch::collision_dispatcher::CollisionDispatcher,
+            narrowphase::persistent_manifold::ContactAddedCallback,
+        },
+        dynamics::rigid_body::RigidBody,
     },
-    dynamics::rigid_body::RigidBody,
+    shared::Aabb,
 };
 
 /// Symmetric world AABB half extent in BT
@@ -34,6 +37,19 @@ struct HandleEdges {
     max: [u16; 3],
 }
 
+#[derive(Clone, Copy)]
+struct PlaneBounds {
+    handle: usize,
+    /// Cached proxy ID so a reconcile step does not reload the proxy.
+    unique_id: u32,
+    min: [u16; 3],
+    max: [u16; 3],
+    /// The only finite axis for an axis-aligned plane. `3` means all axes.
+    axis: u8,
+    /// Pair-table row base for `unique_id`.
+    table_base: usize,
+}
+
 /// Axis sweep broadphase.
 ///
 /// Handle 0 is the sentinel. Live handles start at 1.
@@ -48,6 +64,7 @@ pub(super) struct AxisSweep3 {
     world_aabb_min: Vec3A,
     quantize: Vec3A,
     pair_cache: OverlappingPairCache,
+    plane_bounds: Vec<PlaneBounds>,
 }
 
 impl AxisSweep3 {
@@ -87,6 +104,7 @@ impl AxisSweep3 {
             world_aabb_min,
             quantize,
             pair_cache: OverlappingPairCache::default(),
+            plane_bounds: Vec::new(),
         }
     }
 
@@ -181,6 +199,7 @@ impl AxisSweep3 {
         assert!(handle > 0 && handle < self.handles.len());
         self.pair_cache.remove_handle(&self.handles, handle);
         self.handles[handle] = BroadphaseProxy::default();
+        self.plane_bounds.retain(|plane| plane.handle != handle);
         self.free_list.push(handle as u16);
         self.num_handles -= 1;
 
@@ -201,6 +220,8 @@ impl AxisSweep3 {
             self.num_handles -= 1;
         }
         self.pair_cache.retain_live_handles(&self.handles);
+        self.plane_bounds
+            .retain(|plane| self.handles[plane.handle].unique_id != 0);
         for edges in &mut self.edges {
             edges.retain(|edge| {
                 edge.handle == 0 || self.handles[edge.handle as usize].unique_id != 0
@@ -241,7 +262,7 @@ impl AxisSweep3 {
     pub(super) fn set_aabb(
         &mut self,
         handle: usize,
-        aabb: crate::shared::Aabb,
+        aabb: Aabb,
         dispatcher: &mut CollisionDispatcher,
     ) {
         self.handles[handle].aabb = aabb;
@@ -299,10 +320,117 @@ impl AxisSweep3 {
         }
     }
 
+    pub(super) fn cache_exact_plane_bounds(&mut self, handle: usize, exact_aabb: Aabb) {
+        let unique_id = self.handles[handle].unique_id;
+        let finite = [
+            exact_aabb.min.x != f32::MIN || exact_aabb.max.x != f32::MAX,
+            exact_aabb.min.y != f32::MIN || exact_aabb.max.y != f32::MAX,
+            exact_aabb.min.z != f32::MIN || exact_aabb.max.z != f32::MAX,
+        ];
+        // A plane shape bounds only its normal axis. Keep the full test for
+        // any other shape or an unexpected second finite axis.
+        let axis = match finite {
+            [true, false, false] => 0,
+            [false, true, false] => 1,
+            [false, false, true] => 2,
+            _ => 3,
+        };
+        self.plane_bounds.push(PlaneBounds {
+            handle,
+            unique_id,
+            min: self.quantize_point(exact_aabb.min, 0),
+            max: self.quantize_point(exact_aabb.max, 1),
+            axis,
+            table_base: OverlappingPairCache::table_row_base(unique_id as usize),
+        });
+    }
+
+    /// Keep the plane's contact threshold for sweep edge events. Use its exact
+    /// bounds to retire the pair. Preserve the order of surviving pairs so
+    /// retirement does not move an unrelated constraint ahead of another.
+    pub(super) fn reconcile_plane_pairs(
+        &mut self,
+        dynamics: impl Iterator<Item = usize>,
+        dispatcher: &mut CollisionDispatcher,
+    ) {
+        if self.plane_bounds.is_empty() {
+            return;
+        }
+
+        for dynamic_handle in dynamics {
+            let edges = self.handle_edges[dynamic_handle];
+            let min = [
+                self.edges[0][usize::from(edges.min[0])].pos,
+                self.edges[1][usize::from(edges.min[1])].pos,
+                self.edges[2][usize::from(edges.min[2])].pos,
+            ];
+            let max = [
+                self.edges[0][usize::from(edges.max[0])].pos,
+                self.edges[1][usize::from(edges.max[1])].pos,
+                self.edges[2][usize::from(edges.max[2])].pos,
+            ];
+            let dynamic_id = self.handles[dynamic_handle].unique_id;
+            let dynamic_table_base = OverlappingPairCache::table_row_base(dynamic_id as usize);
+
+            for index in 0..self.plane_bounds.len() {
+                let plane = self.plane_bounds[index];
+                let overlap = if plane.axis < 3 {
+                    let axis = usize::from(plane.axis);
+                    min[axis] <= plane.max[axis] && plane.min[axis] <= max[axis]
+                } else {
+                    min[0] <= plane.max[0]
+                        && plane.min[0] <= max[0]
+                        && min[1] <= plane.max[1]
+                        && plane.min[1] <= max[1]
+                        && min[2] <= plane.max[2]
+                        && plane.min[2] <= max[2]
+                };
+
+                // The plane row is fixed. Only the dynamic ID decides which
+                // side of the triangular key is the row.
+                let pair_index = if dynamic_id >= plane.unique_id {
+                    dynamic_table_base + plane.unique_id as usize
+                } else {
+                    plane.table_base + dynamic_id as usize
+                };
+                let present = self.pair_cache.pair_index_is_set(pair_index);
+
+                if overlap && !present {
+                    self.add_pair(dynamic_handle as u16, plane.handle as u16);
+                } else if !overlap && present {
+                    self.remove_pair_stable(dynamic_handle as u16, plane.handle as u16, dispatcher);
+                }
+            }
+        }
+    }
+
+    fn remove_pair_stable(
+        &mut self,
+        handle_a: u16,
+        handle_b: u16,
+        dispatcher: &mut CollisionDispatcher,
+    ) {
+        let a = self.handles[handle_a as usize];
+        let b = self.handles[handle_b as usize];
+        let (id0, id1) = (a.unique_id.min(b.unique_id), a.unique_id.max(b.unique_id));
+
+        let handles = &self.handles;
+        if let Some(pair) = self
+            .pair_cache
+            .remove_overlapping_pair_stable(handles, id0, id1)
+        {
+            dispatcher.release_manifold(
+                handles[pair.proxy0].client_obj_idx as usize,
+                handles[pair.proxy1].client_obj_idx as usize,
+            );
+        }
+    }
+
     pub(super) fn process_all_overlapping_pairs<T>(
         &mut self,
         collision_objs: &[RigidBody],
         dispatcher: &mut CollisionDispatcher,
+        ball_only_ball_idx: Option<usize>,
         contact_added_callback: &mut T,
     ) where
         T: ContactAddedCallback,
@@ -311,6 +439,7 @@ impl AxisSweep3 {
             collision_objs,
             dispatcher,
             &self.handles,
+            ball_only_ball_idx,
             contact_added_callback,
         );
     }

@@ -36,6 +36,11 @@ pub struct StaticPlaneShape {
     contact_frame: Option<PlaneContactFrame>,
     pub aabb_ident_cache: Aabb,
     pub aabb_cache: Aabb,
+    /// Exact plane bounds with no contact-threshold offset.
+    ///
+    /// Use these bounds to retire sweep pairs. Keep `aabb_cache` for contact
+    /// detection near the plane.
+    pub exact_aabb_cache: Aabb,
     #[cfg(debug_assertions)]
     pub aabb_cache_trans: Affine3A,
 }
@@ -69,25 +74,30 @@ impl StaticPlaneShape {
             contact_frame,
             aabb_ident_cache: Aabb::ZERO,
             aabb_cache: Aabb::ZERO,
+            exact_aabb_cache: Aabb::ZERO,
             #[cfg(debug_assertions)]
             aabb_cache_trans: world_trans,
         };
 
         plane.aabb_ident_cache = plane.get_aabb(&Affine3A::IDENTITY);
         plane.aabb_cache = plane.get_aabb(&world_trans);
+        plane.exact_aabb_cache = plane.get_aabb_with_offset(&world_trans, 0.0);
 
         plane
     }
 
     pub fn get_aabb(&self, t: &Affine3A) -> Aabb {
+        self.get_aabb_with_offset(t, 0.2)
+    }
+
+    /// Axis-aligned bounds with a caller-supplied threshold offset.
+    fn get_aabb_with_offset(&self, t: &Affine3A, offset: f32) -> Aabb {
         let mut min = Vec3A::MIN;
         let mut max = Vec3A::MAX;
 
         if self.is_single_axis {
-            const PLANE_CONSTANT_OFFSET: f32 = 0.2;
-
-            min[self.single_axis_idx] = t.translation[self.single_axis_idx] - PLANE_CONSTANT_OFFSET;
-            max[self.single_axis_idx] = t.translation[self.single_axis_idx] + PLANE_CONSTANT_OFFSET;
+            min[self.single_axis_idx] = t.translation[self.single_axis_idx] - offset;
+            max[self.single_axis_idx] = t.translation[self.single_axis_idx] + offset;
 
             (if self.single_axis_backwards {
                 &mut max
@@ -150,16 +160,20 @@ impl StaticPlaneShape {
         let delta_y = target_y - source_y;
         let delta_z = target_z - source_z;
 
-        let inv_delta_x = Vec4::ONE / delta_x;
-        let inv_delta_y = Vec4::ONE / delta_y;
-        let inv_delta_z = Vec4::ONE / delta_z;
-
-        let ray_mask = QuadRayInfo::intersect_quad_ray_aabb(
-            &[source_x, source_y, source_z],
-            &[inv_delta_x, inv_delta_y, inv_delta_z],
-            plane,
-            result_callback.hit_fraction,
-        );
+        let ray_mask = if self.offset_hit_implies_slab_hit(ray_info, result_callback.hit_fraction) {
+            0b1111
+        } else {
+            QuadRayInfo::intersect_quad_ray_aabb(
+                &[source_x, source_y, source_z],
+                &[
+                    Vec4::ONE / delta_x,
+                    Vec4::ONE / delta_y,
+                    Vec4::ONE / delta_z,
+                ],
+                plane,
+                result_callback.hit_fraction,
+            )
+        };
         if ray_mask == 0 {
             return;
         }
@@ -214,6 +228,21 @@ impl StaticPlaneShape {
 
             result_callback.report_hit(normal, hit_fraction, i);
         }
+    }
+
+    /// A valid origin-relative hit also crosses this plane's AABB when the
+    /// ray normal and the bound use the same axis. In this coordinate range,
+    /// the 0.2 BT bound padding is larger than the slab arithmetic error.
+    /// Keep the full slab test for tilted normals and large coordinates.
+    fn offset_hit_implies_slab_hit(&self, rays: &QuadRayInfo<'_>, hit_fraction: Vec4) -> bool {
+        const MAX_COORD: Vec3A = Vec3A::splat(16_384.0);
+
+        self.ray_fraction == PlaneRayFraction::PlaneOffset
+            && self.is_single_axis
+            && self.ray_normal == self.plane_normal
+            && self.ray_normal.abs() == Vec3A::AXES[self.single_axis_idx]
+            && (rays.aabb.min.cmpge(-MAX_COORD) & rays.aabb.max.cmple(MAX_COORD)).all()
+            && (hit_fraction.cmpge(Vec4::ZERO) & hit_fraction.cmple(Vec4::ONE)).all()
     }
 }
 

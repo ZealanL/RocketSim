@@ -909,12 +909,21 @@ impl CollisionDispatcher {
     ///
     /// The caller must start the generation with `begin_dispatch_bounds` and
     /// write the raw body AABBs first.
+    ///
+    /// `ball_only_ball_idx` is the body index of the only dynamic body when
+    /// that body is the ball. `None` keeps the retained pair order.
     pub fn dispatch_all_collision_pairs<T: ContactAddedCallback>(
         &mut self,
         collision_objs: &[RigidBody],
         pair_cache: &mut GridBroadphase,
+        ball_only_ball_idx: Option<usize>,
         contact_added_callback: &mut T,
     ) {
-        pair_cache.process_all_overlapping_pairs(collision_objs, self, contact_added_callback);
+        pair_cache.process_all_overlapping_pairs(
+            collision_objs,
+            self,
+            ball_only_ball_idx,
+            contact_added_callback,
+        );
     }
 }

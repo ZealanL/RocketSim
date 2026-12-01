@@ -15,6 +15,7 @@ use crate::bullet::{
 pub struct OverlappingPairCache {
     overlapping_pair_array: Vec<BroadphasePair>,
     pair_indices: Vec<u32>,
+    dispatch_order: Vec<usize>,
 }
 
 impl Default for OverlappingPairCache {
@@ -22,6 +23,7 @@ impl Default for OverlappingPairCache {
         Self {
             overlapping_pair_array: Vec::with_capacity(32),
             pair_indices: Vec::new(),
+            dispatch_order: Vec::with_capacity(32),
         }
     }
 }
@@ -104,6 +106,49 @@ impl OverlappingPairCache {
         Some(removed)
     }
 
+    /// Remove a pair and keep the order of the surviving pairs.
+    ///
+    /// Use this when a retained order must survive the removal. The caller
+    /// must release the manifold at the removal site.
+    pub fn remove_overlapping_pair_stable(
+        &mut self,
+        handles: &[BroadphaseProxy],
+        proxy0_id: u32,
+        proxy1_id: u32,
+    ) -> Option<BroadphasePair> {
+        let table_idx = Self::table_index(proxy0_id, proxy1_id);
+        if table_idx >= self.pair_indices.len() {
+            return None;
+        }
+
+        let entry = self.pair_indices[table_idx];
+        if entry == 0 {
+            return None;
+        }
+
+        let index = entry as usize - 1;
+        let removed = self.overlapping_pair_array.remove(index);
+        self.pair_indices[table_idx] = 0;
+        // Only the pairs after the removed index moved. Update their keys and
+        // leave the unchanged prefix alone.
+        for (offset, pair) in self.overlapping_pair_array[index..].iter().enumerate() {
+            let key = Self::table_index(
+                handles[pair.proxy0].unique_id,
+                handles[pair.proxy1].unique_id,
+            );
+            self.pair_indices[key] =
+                u32::try_from(index + offset + 1).expect("pair index overflow");
+        }
+
+        Some(removed)
+    }
+
+    /// True when the pair-array index holds a retained pair.
+    #[inline]
+    pub(super) fn pair_index_is_set(&self, index: usize) -> bool {
+        index < self.pair_indices.len() && self.pair_indices[index] != 0
+    }
+
     #[inline]
     pub(super) fn retained_pairs(&self) -> &[BroadphasePair] {
         &self.overlapping_pair_array
@@ -118,10 +163,15 @@ impl OverlappingPairCache {
             && (proxy1.collision_filter_group & proxy0.collision_filter_mask) != 0
     }
 
+    #[inline]
+    pub(super) fn table_row_base(proxy_id: usize) -> usize {
+        proxy_id * (proxy_id + 1) / 2
+    }
+
     fn table_index(proxy0_id: u32, proxy1_id: u32) -> usize {
         let lo = proxy0_id.min(proxy1_id) as usize;
         let hi = proxy0_id.max(proxy1_id) as usize;
-        hi * (hi + 1) / 2 + lo
+        Self::table_row_base(hi) + lo
     }
 
     pub(super) fn remove_handle(&mut self, handles: &[BroadphaseProxy], handle: usize) {
@@ -148,11 +198,68 @@ impl OverlappingPairCache {
         }
     }
 
-    /// Dispatch the retained pairs in array order.
+    /// Dispatch the retained pairs.
+    ///
+    /// `ball_only_ball_idx` is the client body index of the only dynamic body,
+    /// and that body is the ball. Then the static contacts use static body
+    /// order. `None` keeps the retained array order.
     ///
     /// The dispatch path starts the raw AABB generation before this call.
     /// Pair add and removal already happened during `setAabb`.
     pub fn process_all_overlapping_pairs<T: ContactAddedCallback>(
+        &mut self,
+        collision_objs: &[RigidBody],
+        dispatcher: &mut CollisionDispatcher,
+        handles: &[BroadphaseProxy],
+        ball_only_ball_idx: Option<usize>,
+        contact_added_callback: &mut T,
+    ) {
+        // Dispatch static contacts in component order when only the ball can
+        // move. The sweep can retain these pairs in a different order as its
+        // edges move. Dispatch order affects the split impulses.
+        //
+        // A mixed arena keeps the retained array order. Its manifold order also
+        // depends on the tick that first adds each pair, which a sort here
+        // cannot reproduce.
+        let Some(ball_idx) = ball_only_ball_idx else {
+            self.dispatch_retained_order(
+                collision_objs,
+                dispatcher,
+                handles,
+                contact_added_callback,
+            );
+            return;
+        };
+        if self.overlapping_pair_array.len() <= 1 {
+            self.dispatch_retained_order(
+                collision_objs,
+                dispatcher,
+                handles,
+                contact_added_callback,
+            );
+            return;
+        }
+        let pairs = &self.overlapping_pair_array;
+        self.dispatch_order.clear();
+        self.dispatch_order.extend(0..pairs.len());
+        self.dispatch_order.sort_by_key(|&i| {
+            let pair = &pairs[i];
+            let a = handles[pair.proxy0].client_obj_idx as usize;
+            let b = handles[pair.proxy1].client_obj_idx as usize;
+            if a == ball_idx { b } else { a }
+        });
+        for &i in &self.dispatch_order {
+            let pair = &pairs[i];
+            dispatcher.near_callback_with_cached_bounds(
+                collision_objs,
+                &handles[pair.proxy0],
+                &handles[pair.proxy1],
+                contact_added_callback,
+            );
+        }
+    }
+
+    fn dispatch_retained_order<T: ContactAddedCallback>(
         &mut self,
         collision_objs: &[RigidBody],
         dispatcher: &mut CollisionDispatcher,

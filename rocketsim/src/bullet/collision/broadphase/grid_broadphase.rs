@@ -269,13 +269,12 @@ impl GridBroadphase {
             let proxy = *axis_sweep.proxy(proxy_idx);
             cell_grid.update_cells_static(&proxy, col_obj, proxy_idx);
         } else {
-            let old_idx = axis_sweep.proxy(proxy_idx).cell_idx as usize;
             let new_indices = cell_grid.get_cell_indices(aabb.min);
             let new_idx = cell_grid.cell_indices_to_idx(new_indices);
+            let proxy = axis_sweep.proxy_mut(proxy_idx);
 
-            axis_sweep.proxy_mut(proxy_idx).cell_idx = u32::try_from(new_idx).unwrap();
-            if new_idx != old_idx {
-                let indices = axis_sweep.proxy(proxy_idx).indices;
+            if new_idx != proxy.cell_idx as usize {
+                let indices = proxy.indices;
                 cell_grid.update_cells_dynamic::<false>(
                     proxy_idx,
                     USizeVec3::new(
@@ -284,7 +283,8 @@ impl GridBroadphase {
                         indices[2] as usize,
                     ),
                 );
-                axis_sweep.proxy_mut(proxy_idx).indices = new_indices.as_uvec3().to_array();
+                proxy.cell_idx = u32::try_from(new_idx).unwrap();
+                proxy.indices = new_indices.as_uvec3().to_array();
                 cell_grid.update_cells_dynamic::<true>(proxy_idx, new_indices);
             }
         }
@@ -317,6 +317,11 @@ impl GridBroadphase {
         let new_handle_idx = self.axis_sweep.add_handle(proxy, dispatcher);
 
         if is_static {
+            if let CollisionShapes::StaticPlane(plane) = co.get_collision_shape() {
+                self.axis_sweep
+                    .cache_exact_plane_bounds(new_handle_idx, plane.exact_aabb_cache);
+            }
+
             // A new static proxy makes the packed table stale.
             self.packed_static = None;
             let proxy = *self.axis_sweep.proxy(new_handle_idx);
@@ -399,13 +404,24 @@ impl GridBroadphase {
         &mut self,
         collision_objs: &[RigidBody],
         dispatcher: &mut CollisionDispatcher,
+        ball_only_ball_idx: Option<usize>,
         contact_added_callback: &mut T,
     ) {
         self.axis_sweep.process_all_overlapping_pairs(
             collision_objs,
             dispatcher,
+            ball_only_ball_idx,
             contact_added_callback,
         );
+    }
+
+    /// Refresh dynamic-plane pairs using exact plane bounds.
+    pub(crate) fn reconcile_plane_pairs(
+        &mut self,
+        dynamics: impl Iterator<Item = usize>,
+        dispatcher: &mut CollisionDispatcher,
+    ) {
+        self.axis_sweep.reconcile_plane_pairs(dynamics, dispatcher);
     }
 
     pub fn ray_test<T: BroadphaseAabbCallback>(

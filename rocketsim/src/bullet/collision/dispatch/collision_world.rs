@@ -14,6 +14,7 @@ use crate::{
         linear_math::AffineExt,
     },
     shared::QuadRayInfo,
+    sim::UserInfoType,
 };
 
 #[derive(Clone)]
@@ -119,16 +120,14 @@ impl CollisionWorld {
                 dispatcher1.set_raw_body_aabb(i, raw_aabb);
             }
 
-            let mut aabb = raw_aabb;
-            aabb.min -= CBT;
-            aabb.max += CBT;
-
-            let mut aabb2 = col_obj
+            let interp_aabb = col_obj
                 .get_collision_shape()
                 .get_aabb(&col_obj.interp_world_trans);
-            aabb2.min -= CBT;
-            aabb2.max += CBT;
-            aabb += aabb2;
+
+            // The same padding applies to both bounds. Expand the union once.
+            let mut aabb = raw_aabb.combine(&interp_aabb);
+            aabb.min -= CBT;
+            aabb.max += CBT;
 
             debug_assert!(
                 (aabb.max - aabb.min).length_squared() < 1e12,
@@ -143,6 +142,11 @@ impl CollisionWorld {
                 dispatcher1,
             );
         }
+
+        let dynamic_handles = dynamic_body_idcs
+            .iter()
+            .map(|&index| collision_objs[index].get_broadphase_handle());
+        broadphase_pair_cache.reconcile_plane_pairs(dynamic_handles, dispatcher1);
     }
 
     pub fn perform_discrete_collision_detection<T: ContactAddedCallback>(
@@ -154,9 +158,20 @@ impl CollisionWorld {
             .begin_dispatch_bounds(self.collision_objs.len());
         self.update_aabbs_impl::<true>(dynamic_body_idcs);
 
+        // The discrete world already keeps the dynamic bodies in a list.
+        // A single ball body selects the static contact order. Do not scan
+        // every static body to find that out.
+        let ball_only_ball_idx = match dynamic_body_idcs {
+            [body_idx] if self.collision_objs[*body_idx].user_idx == UserInfoType::Ball => {
+                Some(*body_idx)
+            }
+            _ => None,
+        };
+
         self.dispatcher1.dispatch_all_collision_pairs(
             &self.collision_objs,
             &mut self.broadphase_pair_cache,
+            ball_only_ball_idx,
             contact_added_callback,
         );
     }
