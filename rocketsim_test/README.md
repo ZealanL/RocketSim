@@ -119,7 +119,8 @@ print timings.
 A frame matches only when every car and the ball match. A body's position,
 linear velocity, angular velocity, and all nine rotation values must have the
 same `f32` bits. The sign bit of zero counts. The ball counts once per frame.
-The report separates exact frames, car-ticks, ball-ticks, and seed imports.
+The report separates exact frames, car-ticks, ball-ticks, and seed motion
+imports.
 
 Both backends use the same windows. A fresh arena starts from one captured
 row and steps up to 120 times on the recorded controls. The seed does not
@@ -137,6 +138,24 @@ The report accounts for every incoming row transition. It lists the first car
 and ball differences with the recorded row, native frame, and two bit patterns.
 Invalid input, backend failure, or non-finite simulated output fails the run.
 Finite mismatches are results, not errors.
+
+### Inspect one step
+
+Pass the zero-based row from a `First step mismatch` line to `--step-row`.
+Supply one recording. The probe seeds from the preceding logical row and
+runs one step. It keeps the recorded prefix and rejects rows that do not
+score.
+
+```sh
+cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
+  rocketsim_test/recordings/nexto_1v1_300s.rlpr.zst --step-row 100
+```
+
+The probe reports which controls drove the step. It shows captured wheel
+contacts and impulse records beside each backend's differing motion fields.
+The captured result and its impulses do not change the seed or the step.
+Use `--backend both` and `--rocketgpu-worker` to compare both outputs with
+the same capture.
 
 ### State a seed cannot restore
 

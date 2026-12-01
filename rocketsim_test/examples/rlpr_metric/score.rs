@@ -54,6 +54,55 @@ fn simulated_bits(phys: &PhysState) -> [u32; 18] {
     .unwrap()
 }
 
+/// One motion field that differs between the recorded target and the
+/// simulated body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MotionFieldDiff {
+    /// Field name in [`FIELDS`] order.
+    pub field: &'static str,
+    /// Recorded `f32` bits.
+    pub recorded: u32,
+    /// Simulated `f32` bits.
+    pub simulated: u32,
+}
+
+impl MotionFieldDiff {
+    /// Recorded value.
+    #[must_use]
+    pub fn recorded_value(self) -> f32 {
+        f32::from_bits(self.recorded)
+    }
+
+    /// Simulated value.
+    #[must_use]
+    pub fn simulated_value(self) -> f32 {
+        f32::from_bits(self.simulated)
+    }
+}
+
+/// Every differing motion field for one recorded body.
+///
+/// The fields follow [`FIELDS`] order. The caller prints the values and bits.
+/// This helper never normalizes or tolerates a difference.
+#[must_use]
+pub fn motion_field_diffs(truth: &PhysRecord, simulated: &PhysState) -> Vec<MotionFieldDiff> {
+    let recorded = recorded_bits(truth);
+    let simulated = simulated_bits(simulated);
+    FIELDS
+        .iter()
+        .copied()
+        .zip(recorded)
+        .zip(simulated)
+        .filter_map(|((field, recorded), simulated)| {
+            (recorded != simulated).then_some(MotionFieldDiff {
+                field,
+                recorded,
+                simulated,
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Count {
     pub exact: usize,

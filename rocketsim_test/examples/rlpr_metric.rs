@@ -21,15 +21,20 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
+    slice::from_ref,
     sync::OnceLock,
     thread,
 };
 
 use clap::{Parser, ValueEnum};
 use rocketsim::{PhysState, Team};
-use rocketsim_test::rlpr::{Recording, tick_record::TickRecord};
+use rocketsim_test::rlpr::{
+    Recording,
+    cpp_records::{CarRecord, ControlsRecord, PhysRecord},
+    tick_record::TickRecord,
+};
 use score::{Count, Score};
-use timeline::Plan;
+use timeline::{Plan, Window};
 use v3::{ReplayHistory, ReplaySeed};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -86,6 +91,12 @@ struct Args {
     /// Maximum number of steps per seed. Use 1 for a one-step probe.
     #[arg(long, default_value = "120")]
     segment_ticks: NonZeroUsize,
+
+    /// Print the first step of the window that contains an original source row.
+    ///
+    /// Requires exactly one explicitly supplied recording.
+    #[arg(long, value_name = "ROW")]
+    step_row: Option<usize>,
 
     /// Maximum recordings in flight. Each backend uses its own thread.
     #[arg(long)]
@@ -190,9 +201,13 @@ struct Measurement {
     steps: Score,
 }
 
+type ProbeVisitor<'a> = &'a mut dyn FnMut(usize, &[PhysState]);
+
 fn measure(
     plan: &Plan,
     history: &ReplayHistory,
+    windows: &[Window],
+    mut probe: Option<ProbeVisitor<'_>>,
     mut replay: impl FnMut(
         &ReplaySeed<'_>,
         &[&TickRecord],
@@ -201,7 +216,7 @@ fn measure(
 ) -> Result<Measurement, String> {
     let mut result = Measurement::default();
     let mut targets = Vec::new();
-    for window in &plan.windows {
+    for window in windows {
         let seed = history.seed(&plan.ticks, window.seed, window.run_start);
         targets.clear();
         targets.extend(&plan.ticks[window.seed + 1..=window.end]);
@@ -216,6 +231,9 @@ fn measure(
                 &mut result.steps
             };
             score.record(plan.source_rows[index], &plan.ticks[index], state)?;
+            if let Some(callback) = probe.as_mut() {
+                callback(index, state);
+            }
             index += 1;
             Ok(())
         };
@@ -237,8 +255,10 @@ fn run_engine(
     roster: &Roster,
     plan: &Plan,
     history: &ReplayHistory,
+    windows: &[Window],
+    probe: Option<ProbeVisitor<'_>>,
 ) -> Result<Measurement, String> {
-    if plan.windows.is_empty() {
+    if windows.is_empty() {
         return Ok(Measurement::default());
     }
     match engine {
@@ -246,7 +266,7 @@ fn run_engine(
             let mut arena = v3::V3Backend::with_dodge_deadzone(args.dodge_deadzone);
             arena.set_bodies(&roster.bodies);
             arena.set_teams(&roster.teams);
-            measure(plan, history, |seed, targets, visit| {
+            measure(plan, history, windows, probe, |seed, targets, visit| {
                 arena.replay_window(seed, targets, visit)
             })
         }
@@ -260,7 +280,7 @@ fn run_engine(
                 &roster.teams,
                 args.dodge_deadzone,
             )?;
-            let result = measure(plan, history, |seed, targets, visit| {
+            let result = measure(plan, history, windows, probe, |seed, targets, visit| {
                 worker.replay_window(seed, targets, visit)
             })?;
             worker.finish()?;
@@ -280,11 +300,18 @@ struct Report {
     results: Vec<(Engine, Result<Measurement, String>)>,
 }
 
-fn run_recording(
+struct Prepared {
+    sha256: String,
+    roster: Roster,
+    raw_rows: usize,
+    plan: Plan,
+}
+
+fn prepare(
     path: &Path,
     args: &Args,
     mesh_init: &OnceLock<Result<(), String>>,
-) -> Result<Report, String> {
+) -> Result<Prepared, String> {
     let recording = Recording::from_v12_file(path).map_err(|error| error.to_string())?;
     common::validation::validate_recorded_state(&recording.ticks)?;
     let sha256 = metadata::file_sha256(path)?;
@@ -294,10 +321,32 @@ fn run_recording(
     mesh_init
         .get_or_init(|| v3::init_at(&args.mesh_dir))
         .clone()?;
+    Ok(Prepared {
+        sha256,
+        roster,
+        raw_rows,
+        plan,
+    })
+}
+
+fn run_recording(
+    path: &Path,
+    args: &Args,
+    mesh_init: &OnceLock<Result<(), String>>,
+) -> Result<Report, String> {
+    let Prepared {
+        sha256,
+        roster,
+        raw_rows,
+        plan,
+    } = prepare(path, args, mesh_init)?;
     let history = ReplayHistory::new(&plan.ticks);
     let engines = args.backend.engines();
     let results = run_in_order(engines, engines.len(), |&engine| {
-        (engine, run_engine(engine, args, &roster, &plan, &history))
+        (
+            engine,
+            run_engine(engine, args, &roster, &plan, &history, &plan.windows, None),
+        )
     });
     Ok(Report {
         sha256,
@@ -309,6 +358,204 @@ fn run_recording(
         seed_notes: history.notes(),
         results,
     })
+}
+
+fn run_step_probe(
+    path: &Path,
+    args: &Args,
+    row: usize,
+    mesh_init: &OnceLock<Result<(), String>>,
+) -> Result<(String, bool), String> {
+    let Prepared { roster, plan, .. } = prepare(path, args, mesh_init)?;
+    let window = plan.select_step_window(row)?;
+    let history = ReplayHistory::new(&plan.ticks);
+    let seed_tick = &plan.ticks[window.seed];
+    let target_index = window.end;
+    let target_tick = &plan.ticks[target_index];
+    let seed_row = plan.source_rows[window.seed];
+    let target_row = plan.source_rows[target_index];
+    let run_start_row = plan.source_rows[window.run_start];
+
+    let mut out = String::new();
+    writeln!(
+        out,
+        "RLPR step probe | {} | --step-row {row} | dodge deadzone: {}",
+        path.display(),
+        args.dodge_deadzone
+    )
+    .unwrap();
+
+    writeln!(
+        out,
+        "  Seed:   source row {seed_row} | logical row {} | native frame {}",
+        window.seed, seed_tick.ball_record.physics_frame
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "  Target: source row {target_row} | logical row {target_index} | native frame {}",
+        target_tick.ball_record.physics_frame
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "  Run start: source row {run_start_row} | logical row {}",
+        window.run_start
+    )
+    .unwrap();
+
+    write_controls(&mut out, "Seed input history", seed_tick);
+    write_controls(&mut out, "Controls for this step", target_tick);
+
+    out.push_str("  Recorded wheel contacts (bit 0 is wheel 0):\n");
+    for (slot, (seed_car, target_car)) in seed_tick
+        .car_records
+        .iter()
+        .zip(target_tick.car_records.iter())
+        .enumerate()
+    {
+        if !seed_car.is_available() || !target_car.is_available() {
+            continue;
+        }
+        writeln!(
+            out,
+            "    car {slot}: ground {} -> {} | wheels 0b{:04b} -> 0b{:04b}",
+            seed_car.is_on_ground,
+            target_car.is_on_ground,
+            wheel_contact_bits(seed_car),
+            wheel_contact_bits(target_car)
+        )
+        .unwrap();
+    }
+
+    out.push_str("  Recorded impulse records:\n");
+    for (slot, seed_car) in seed_tick.car_records.iter().enumerate() {
+        if seed_car.is_available() {
+            write_impulses(&mut out, &format!("seed car {slot}"), &seed_car.phys);
+        }
+    }
+    for (slot, target_car) in target_tick.car_records.iter().enumerate() {
+        if target_car.is_available() {
+            write_impulses(&mut out, &format!("target car {slot}"), &target_car.phys);
+        }
+    }
+    write_impulses(&mut out, "seed ball", &seed_tick.ball_record);
+    write_impulses(&mut out, "target ball", &target_tick.ball_record);
+
+    let mut complete = true;
+    for &engine in args.backend.engines() {
+        writeln!(out, "  {}:", engine.name()).unwrap();
+        let mut callback = |index: usize, states: &[PhysState]| {
+            if index == target_index {
+                write_motion_diffs(&mut out, target_tick, states);
+            }
+        };
+        let measurement = match run_engine(
+            engine,
+            args,
+            &roster,
+            &plan,
+            &history,
+            from_ref(&window),
+            Some(&mut callback),
+        ) {
+            Ok(measurement) => measurement,
+            Err(error) => {
+                writeln!(out, "    Error: {error}").unwrap();
+                complete = false;
+                continue;
+            }
+        };
+        writeln!(out, "    Seed motion imports: {}", measurement.imports).unwrap();
+        let non_finite =
+            measurement.imports.non_finite_bodies + measurement.steps.non_finite_bodies;
+        if non_finite > 0 {
+            writeln!(
+                out,
+                "    Error: {non_finite} simulated bodies contain non-finite values"
+            )
+            .unwrap();
+            complete = false;
+        }
+    }
+    Ok((out, complete))
+}
+
+fn write_controls(out: &mut String, label: &str, tick: &TickRecord) {
+    writeln!(out, "  {label} (prev_controls):").unwrap();
+    for (slot, car) in tick.car_records.iter().enumerate() {
+        let ControlsRecord {
+            throttle,
+            steer,
+            pitch,
+            yaw,
+            roll,
+            jump,
+            boost,
+            handbrake,
+        } = car.prev_controls;
+        writeln!(
+            out,
+            "    car {slot}: throttle {throttle} steer {steer} pitch {pitch} yaw {yaw} roll {roll} jump {jump} boost {boost} handbrake {handbrake}"
+        )
+        .unwrap();
+    }
+}
+
+fn wheel_contact_bits(car: &CarRecord) -> u8 {
+    car.wheels
+        .iter()
+        .enumerate()
+        .fold(0u8, |bits, (index, wheel)| {
+            bits | (u8::from(wheel.has_contact) << index)
+        })
+}
+
+fn write_impulses(out: &mut String, label: &str, phys: &PhysRecord) {
+    let records = phys.impulse_records();
+    if records.is_empty() {
+        writeln!(out, "    {label}: none").unwrap();
+        return;
+    }
+    writeln!(out, "    {label}: {} record(s)", records.len()).unwrap();
+    for (index, record) in records.iter().enumerate() {
+        writeln!(
+            out,
+            "      {index}: type {:?} lin {:?} ang {:?} accum {}",
+            record.impulse_type, record.lin_impulse, record.ang_impulse, record.is_accum
+        )
+        .unwrap();
+    }
+}
+
+fn write_motion_diffs(out: &mut String, target: &TickRecord, simulated: &[PhysState]) {
+    // Scoring checks the body count before it calls the probe.
+    let (ball, cars) = simulated.split_last().unwrap();
+    for (slot, (car, state)) in target.car_records.iter().zip(cars).enumerate() {
+        write_body_diffs(out, &format!("car {slot}"), &car.phys, state);
+    }
+    write_body_diffs(out, "ball", &target.ball_record, ball);
+}
+
+fn write_body_diffs(out: &mut String, label: &str, truth: &PhysRecord, simulated: &PhysState) {
+    let diffs = score::motion_field_diffs(truth, simulated);
+    if diffs.is_empty() {
+        writeln!(out, "    {label}: no differing motion fields").unwrap();
+        return;
+    }
+    writeln!(out, "    {label}:").unwrap();
+    for diff in diffs {
+        writeln!(
+            out,
+            "      {}: recorded {:?} (0x{:08x}) simulated {:?} (0x{:08x})",
+            diff.field,
+            diff.recorded_value(),
+            diff.recorded,
+            diff.simulated_value(),
+            diff.simulated
+        )
+        .unwrap();
+    }
 }
 
 fn run_in_order<T: Sync, U: Send>(
@@ -384,7 +631,7 @@ fn add_report(output: &mut String, report: Report, totals: &mut [[Count; 3]]) ->
                     steps.field_counts()
                 )
                 .unwrap();
-                writeln!(output, "    Seed imports: {imports}").unwrap();
+                writeln!(output, "    Seed motion imports: {imports}").unwrap();
                 for first in steps.first_mismatches() {
                     writeln!(output, "    First step mismatch: {first}").unwrap();
                 }
@@ -420,6 +667,16 @@ fn run(mut args: Args) -> Result<bool, String> {
     }
     if !(0.0..=1.0).contains(&args.dodge_deadzone) {
         return Err("--dodge-deadzone must be between 0 and 1".to_string());
+    }
+    if let Some(row) = args.step_row {
+        let [recording] = args.rlpr_files.as_slice() else {
+            return Err(
+                "--step-row requires exactly one explicitly supplied recording".to_string(),
+            );
+        };
+        let (output, complete) = run_step_probe(recording, &args, row, &OnceLock::new())?;
+        print!("{output}");
+        return Ok(complete);
     }
     if args.rlpr_files.is_empty() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings");

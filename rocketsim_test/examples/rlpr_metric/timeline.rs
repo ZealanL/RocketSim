@@ -78,6 +78,7 @@ pub struct Plan {
     pub windows: Vec<Window>,
     exclusion_counts: [usize; EXCLUSION_COUNT],
     scored_steps_count: usize,
+    input_len: usize,
 }
 
 impl Plan {
@@ -176,6 +177,7 @@ impl Plan {
             windows,
             exclusion_counts,
             scored_steps_count,
+            input_len,
         }
     }
 
@@ -196,6 +198,54 @@ impl Plan {
     /// This equals the number of steps covered by all windows.
     pub fn scored_steps(&self) -> usize {
         self.scored_steps_count
+    }
+
+    /// Select one scored step into an original source row.
+    ///
+    /// Use the previous logical row as the seed. Keep the original run start
+    /// so the seed has the same history as a one-step run.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the row is out of range, was removed as a
+    /// duplicate, is the first logical row, or is not a scored target.
+    pub fn select_step_window(&self, source_row: usize) -> Result<Window, String> {
+        if source_row >= self.input_len {
+            return Err(format!(
+                "step row {source_row} is out of range (recording has {} rows)",
+                self.input_len
+            ));
+        }
+        let logical = match self.source_rows.binary_search(&source_row) {
+            Ok(index) => index,
+            Err(_) => {
+                return Err(format!(
+                    "step row {source_row} was removed as a duplicate observation"
+                ));
+            }
+        };
+        if logical == 0 {
+            return Err(format!(
+                "step row {source_row} is the first logical row and has no preceding seed"
+            ));
+        }
+        let index = self.windows.partition_point(|window| window.end < logical);
+        let Some(window) = self.windows.get(index).copied() else {
+            return Err(format!(
+                "step row {source_row} is not the target of a normally eligible transition"
+            ));
+        };
+        if window.seed < logical && logical <= window.end {
+            Ok(Window {
+                run_start: window.run_start,
+                seed: logical - 1,
+                end: logical,
+            })
+        } else {
+            Err(format!(
+                "step row {source_row} is not the target of a normally eligible transition"
+            ))
+        }
     }
 }
 
@@ -650,6 +700,70 @@ mod tests {
         );
         assert_invariant(&plan, 4);
         assert_window_coverage(&plan);
+    }
+
+    #[test]
+    fn step_row_selection_uses_original_row_across_duplicate_and_gap() {
+        let next = live(quiet(1, 10.0));
+        let ticks = vec![
+            live(quiet(0, 0.0)),
+            next.clone(),
+            next,
+            live(quiet(3, 30.0)),
+            live(quiet(4, 40.0)),
+        ];
+        let plan = Plan::new(ticks, window_ticks(10));
+
+        assert_eq!(plan.source_rows, vec![0, 1, 3, 4]);
+        assert_eq!(
+            plan.select_step_window(1).unwrap(),
+            Window {
+                run_start: 0,
+                seed: 0,
+                end: 1,
+            }
+        );
+        assert_eq!(
+            plan.select_step_window(4).unwrap(),
+            Window {
+                run_start: 2,
+                seed: 2,
+                end: 3,
+            }
+        );
+        assert!(plan.select_step_window(0).unwrap_err().contains("first"));
+        assert!(
+            plan.select_step_window(2)
+                .unwrap_err()
+                .contains("duplicate")
+        );
+        assert!(
+            plan.select_step_window(3)
+                .unwrap_err()
+                .contains("not the target")
+        );
+        assert!(
+            plan.select_step_window(5)
+                .unwrap_err()
+                .contains("out of range")
+        );
+    }
+
+    #[test]
+    fn step_probe_reseeds_immediately_before_the_selected_row() {
+        let ticks: Vec<_> = (0..4)
+            .map(|frame| live(quiet(frame, frame as f32 * 10.0)))
+            .collect();
+        let plan = Plan::new(ticks, window_ticks(10));
+
+        assert_eq!(
+            plan.select_step_window(2).unwrap(),
+            Window {
+                run_start: 0,
+                seed: 1,
+                end: 2,
+            }
+        );
     }
 
     #[test]
