@@ -14,14 +14,54 @@ use crate::{
 
 /// Apply a wheel impulse at a world point.
 ///
-/// Apply the inverse-inertia rows to the torque. The rows are the transpose
-/// of the column-major world tensor. Use the transpose so each row dot
-/// product keeps the same low bits.
+/// Apply the world inverse inertia in row order to preserve the rounding of
+/// the angular impulse.
 #[inline]
-fn apply_wheel_impulse(cb: &mut RigidBody, impulse: Vec3A, rel_pos: Vec3A) {
+pub(super) fn apply_wheel_impulse(cb: &mut RigidBody, impulse: Vec3A, rel_pos: Vec3A) {
     cb.lin_vel += impulse * cb.inv_mass;
     let torque = rel_pos.cross(impulse);
-    cb.ang_vel += cb.inv_inertia_tensor_world.transpose_mul_vec3a(torque);
+    cb.ang_vel += cb.apply_inverse_inertia_world_bt(torque);
+}
+
+/// Effective inverse mass along `normal` at `rel`.
+///
+/// Uses the column-dot order and rows built from the inertia basis. The
+/// stored world tensor is not exactly symmetric in `f32`.
+fn impulse_denominator_column(body: &RigidBody, rel: Vec3A, normal: Vec3A) -> f32 {
+    let torque_axis = rel.cross(normal);
+    let angular = body.world_inverse_inertia_from_basis() * torque_axis;
+
+    body.inv_mass + normal.dot(angular.cross(rel))
+}
+
+/// Pushback magnitude for a wheel that rests on another car.
+#[allow(clippy::too_many_arguments)]
+fn car_car_wheel_pushback(
+    chassis: &RigidBody,
+    chassis_rel: Vec3A,
+    chassis_vel_at_contact: Vec3A,
+    other: &RigidBody,
+    contact_point: Vec3A,
+    normal: Vec3A,
+    distance: f32,
+) -> f32 {
+    let other_rel = contact_point - other.get_world_trans().translation;
+    let other_vel_at_contact = other.get_vel_in_local_point(other_rel);
+    let rel_vel = normal.dot(chassis_vel_at_contact - other_vel_at_contact);
+
+    let denom = impulse_denominator_column(chassis, chassis_rel, normal)
+        + impulse_denominator_column(other, other_rel, normal);
+    if denom <= 0.0 {
+        return 0.0;
+    }
+
+    let inv_denom = 1.0 / denom;
+    let step = bullet_vehicle::WHEEL_CAR_PUSHBACK_STEP;
+    let error_reduction = bullet_vehicle::WHEEL_CAR_PUSHBACK_ERROR_REDUCTION;
+    let penetration_impulse = (error_reduction * -distance / step) * inv_denom;
+    let velocity_impulse = -rel_vel * inv_denom;
+    let magnitude = penetration_impulse + velocity_impulse;
+    if magnitude > 0.0 { magnitude } else { 0.0 }
 }
 
 #[derive(Clone, Copy)]
@@ -168,15 +208,29 @@ impl WheelInfo {
             if wheel_trace_len_sq < ray_pushback_thresh {
                 let wheel_trace_dist_delta = wheel_trace_len_sq - ray_pushback_thresh;
 
-                let collision_result = resolve_single_collision(
-                    chassis,
-                    contact_offset,
-                    self.vel_at_contact_point,
-                    ray_results.rigid_body,
-                    (contact_point, contact_normal),
-                    time_step,
-                    wheel_trace_dist_delta,
-                );
+                // A car-car wheel pushback uses the transposed inverse inertia
+                // in its denominator. Keep the separate path and arithmetic.
+                let collision_result = if is_car_hit {
+                    car_car_wheel_pushback(
+                        chassis,
+                        contact_offset,
+                        self.vel_at_contact_point,
+                        ray_results.rigid_body,
+                        contact_point,
+                        contact_normal,
+                        wheel_trace_dist_delta,
+                    )
+                } else {
+                    resolve_single_collision(
+                        chassis,
+                        contact_offset,
+                        self.vel_at_contact_point,
+                        ray_results.rigid_body,
+                        (contact_point, contact_normal),
+                        time_step,
+                        wheel_trace_dist_delta,
+                    )
+                };
 
                 self.extra_pushback = collision_result / NUM_WHEELS as f32;
             }

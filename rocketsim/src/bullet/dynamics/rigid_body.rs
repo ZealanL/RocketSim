@@ -151,6 +151,7 @@ pub enum Impulse {
     /// (lin_impulse)
     Linear(Vec3A),
     /// (lin_impulse, rel_pos_offset)
+    #[allow(dead_code)]
     LinearRelPos(Vec3A, Vec3A),
     /// (ang_impulse)
     Angular(Vec3A),

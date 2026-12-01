@@ -2,20 +2,20 @@
 
 mod steering;
 
+use std::array::from_fn;
+
 use glam::{Affine3A, Vec3A};
 
 use super::{
     NUM_WHEELS,
     raycaster::{VehicleRaycaster, VehicleRaycasterResult},
-    wheel_info::{FrictionCurveInput, WheelInfo},
+    wheel_info::{FrictionCurveInput, WheelInfo, apply_wheel_impulse},
 };
 use crate::{
+    RaycastHitInfo,
     bullet::{
         collision::broadphase::CollisionFilterGroups,
-        dynamics::{
-            discrete_dynamics_world::DiscreteDynamicsWorld,
-            rigid_body::{Impulse, RigidBody},
-        },
+        dynamics::{discrete_dynamics_world::DiscreteDynamicsWorld, rigid_body::RigidBody},
     },
     consts::BT_TO_UU,
     sim::UserInfoType,
@@ -99,7 +99,7 @@ impl VehicleRL {
         &self,
         world: &DiscreteDynamicsWorld,
         chassis: &RigidBody,
-    ) -> [Option<crate::RaycastHitInfo>; NUM_WHEELS] {
+    ) -> [Option<RaycastHitInfo>; NUM_WHEELS] {
         let chassis_trans = *chassis.get_world_trans();
         let mut sources = [Vec3A::ZERO; NUM_WHEELS];
         let mut targets = [Vec3A::ZERO; NUM_WHEELS];
@@ -110,8 +110,8 @@ impl VehicleRL {
         }
 
         let hits = self.raycaster.cast_rays(world, &sources, &targets, chassis);
-        std::array::from_fn(|i| {
-            hits[i].map(|info| crate::RaycastHitInfo {
+        from_fn(|i| {
+            hits[i].map(|info| RaycastHitInfo {
                 hit_point: info.hit_point_in_world * BT_TO_UU,
                 hit_normal: info.hit_normal_in_world,
                 hit_fraction: (sources[i] - info.hit_point_in_world).length()
@@ -233,21 +233,13 @@ impl VehicleRL {
 
         if applies_pushback {
             let full_pushback = wheel.extra_pushback * NUM_WHEELS as f32;
-            victim.add_impulse(
-                Impulse::LinearRelPos(-info.contact_normal * full_pushback, victim_offset),
-                true,
-                false,
-            );
+            apply_wheel_impulse(victim, -info.contact_normal * full_pushback, victim_offset);
         }
 
         // The ground-stick vector is the inverted contact normal for a
         // non-world hit. Derive it here so the wheel record does not store a copy.
         if ground_stick {
-            victim.add_impulse(
-                Impulse::LinearRelPos(-info.contact_normal, victim_offset),
-                true,
-                false,
-            );
+            apply_wheel_impulse(victim, -info.contact_normal, victim_offset);
         }
     }
 
@@ -298,13 +290,18 @@ impl VehicleRL {
         let mut front_axle_cache: Option<(f32, Vec3A)> = None;
         let mut contact_offsets = [Vec3A::ZERO; NUM_WHEELS];
         let mut num_wheels_in_contact = 0;
-        for (i, (owned_opt, wheel)) in owned_hits.iter().zip(self.wheels.iter_mut()).enumerate() {
-            let Some(owned) = owned_opt else {
-                wheel.reset_wheel_suspension();
+        // Visit the wheels in array order. The side index mapping is mirrored,
+        // so array order matches the physical side order. A multi-wheel push
+        // then adds in that order.
+        for i in 0..NUM_WHEELS {
+            let Some(owned) = owned_hits[i].as_ref() else {
+                self.wheels[i].reset_wheel_suspension();
                 continue;
             };
+            let wheel = &mut self.wheels[i];
 
-            // Release body references before applying this wheel's victim impulses.
+            // Drop the body borrows before applying this wheel's victim
+            // impulses.
             {
                 let chassis = &collision_world.bodies()[self.chassis_body_idx];
                 let hit_body = &collision_world.bodies()[owned.body_idx];
@@ -358,7 +355,7 @@ impl VehicleRL {
                     },
                 );
             }
-            Self::apply_single_wheel_dynamic_effects(wheel, collision_world);
+            Self::apply_single_wheel_dynamic_effects(&self.wheels[i], collision_world);
         }
 
         if num_wheels_in_contact < 3 {

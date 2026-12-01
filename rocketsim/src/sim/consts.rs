@@ -574,6 +574,10 @@ pub mod bullet_vehicle {
     /// Stock axle rest height uses a hundredth-of-a-uu grid.
     pub(crate) const AXLE_REST_HEIGHT_SCALE: f32 = 100.0;
     pub const SUSPENSION_SUBTRACTION: f32 = 0.05;
+    /// Pushback step in seconds for a wheel on another car.
+    pub(crate) const WHEEL_CAR_PUSHBACK_STEP: f32 = 1.0 / 60.0;
+    /// Fraction of wheel penetration to correct in one pushback step.
+    pub(crate) const WHEEL_CAR_PUSHBACK_ERROR_REDUCTION: f32 = 0.2;
 }
 
 /// Piecewise driving/bump curves (sampled with `get_output`, clamped at ends).
