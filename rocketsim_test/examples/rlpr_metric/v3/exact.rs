@@ -10,6 +10,8 @@
 //!   the world-contact normal;
 //! - the v12 car state mapping, including supersonic state;
 //! - the prefix-derived auto-flip and airborne clocks;
+//! - the prefix-derived completed-flip latch, which separates a finished
+//!   flip from a finished double jump;
 //! - the derived pad cooldowns, keyed by pad position;
 //! - the inferred extra-hit and bump-cooldown gates at or before the seed row.
 //!
@@ -228,8 +230,17 @@ impl ReplayHistory {
         } else if car.is_flipping {
             state.has_double_jumped = false;
             state.has_flipped = true;
-        } else if car.double_jumped_or_flipped && !state.has_flipped {
-            state.has_double_jumped = true;
+        } else if car.double_jumped_or_flipped {
+            // A finished flip and a finished double jump look the same in the
+            // row: `has_flip = false`, `is_flipping = false`, and
+            // `double_jumped_or_flipped = true`. The contiguous airborne
+            // prefix separates them. A gap leaves the prefix unknown, so keep
+            // the conservative double-jump default.
+            state.has_flipped = self
+                .car_history
+                .get(slot)
+                .is_some_and(|history| history.flip_seen_at(car.phys.physics_frame) == Some(true));
+            state.has_double_jumped = !state.has_flipped;
         }
 
         if let Some(ext) = row
@@ -610,6 +621,36 @@ mod tests {
         }
     }
 
+    /// One live tick for the flip-latch tests.
+    ///
+    /// The car and ball move each frame so the run checks do not see a frozen
+    /// row. The car carries the recorded flip flags that the seed reads.
+    fn flip_tick(
+        frame: u32,
+        on_ground: bool,
+        has_flip: bool,
+        is_flipping: bool,
+        latched: bool,
+    ) -> TickRecord {
+        let mut car = blank_car(
+            frame,
+            Vec3A::new(frame as f32, 0.0, 100.0),
+            Vec3A::new(1.0, 0.0, 0.0),
+        );
+        car.is_on_ground = on_ground;
+        car.has_jumped = !on_ground;
+        car.has_flip = has_flip;
+        car.is_flipping = is_flipping;
+        car.double_jumped_or_flipped = latched;
+        let ball = blank_phys(frame, Vec3A::new(0.0, frame as f32, 500.0), Vec3A::ZERO);
+        let mut row = tick(frame, vec![car], ball);
+        row.replay_state = Some(RowExt {
+            cars: vec![CarExt::default()],
+            ..RowExt::default()
+        });
+        row
+    }
+
     fn near(a: Vec3A, b: Vec3A) {
         assert!((a - b).length() < 1e-3, "{a:?} is not near {b:?}");
     }
@@ -683,6 +724,79 @@ mod tests {
         let seed = history.seed(&ticks, 2, 0);
 
         assert_eq!(seed.cars[0].air_time, TICK_TIME);
+    }
+
+    #[test]
+    fn seed_distinguishes_completed_flip_double_jump_and_history_gaps() {
+        super::super::init();
+
+        // Jump, flip, then a post-flip row. The flip row is in the prefix.
+        let completed_flip = vec![
+            flip_tick(0, true, true, false, false),
+            flip_tick(1, false, true, false, false),
+            flip_tick(2, false, false, true, true),
+            flip_tick(3, false, false, false, true),
+        ];
+        let history = ReplayHistory::new(&completed_flip);
+        let seed = history.seed(&completed_flip, 3, 0);
+        assert!(
+            seed.cars[0].has_flipped,
+            "completed flip keeps the flip latch"
+        );
+        assert!(
+            !seed.cars[0].has_double_jumped,
+            "a completed flip is not a double jump"
+        );
+
+        // Jump, double jump, then a post-double-jump row. No flip row exists.
+        let double_jump = vec![
+            flip_tick(0, true, true, false, false),
+            flip_tick(1, false, true, false, false),
+            flip_tick(2, false, false, false, true),
+            flip_tick(3, false, false, false, true),
+        ];
+        let history = ReplayHistory::new(&double_jump);
+        let seed = history.seed(&double_jump, 3, 0);
+        assert!(
+            !seed.cars[0].has_flipped,
+            "a completed double jump is not a flip"
+        );
+        assert!(seed.cars[0].has_double_jumped);
+
+        // A native-frame gap starts a new run. The flip before the gap must
+        // not classify the post-gap row.
+        let frame_gap = vec![
+            flip_tick(0, true, true, false, false),
+            flip_tick(1, false, false, true, true),
+            flip_tick(5, false, false, false, true),
+        ];
+        let history = ReplayHistory::new(&frame_gap);
+        let seed = history.seed(&frame_gap, 2, 0);
+        assert!(
+            !seed.cars[0].has_flipped,
+            "a native-frame gap must not carry the flip latch"
+        );
+        assert!(
+            seed.cars[0].has_double_jumped,
+            "unknown prefix keeps the conservative default"
+        );
+
+        // An unavailable car row also starts a new run for this slot.
+        let mut unavailable = flip_tick(2, false, false, false, false);
+        unavailable.car_records[0].physics_available = 0;
+        let availability_gap = vec![
+            flip_tick(0, true, true, false, false),
+            flip_tick(1, false, false, true, true),
+            unavailable,
+            flip_tick(3, false, false, false, true),
+        ];
+        let history = ReplayHistory::new(&availability_gap);
+        let seed = history.seed(&availability_gap, 3, 0);
+        assert!(
+            !seed.cars[0].has_flipped,
+            "an availability gap must not carry the flip latch"
+        );
+        assert!(seed.cars[0].has_double_jumped);
     }
 
     #[test]

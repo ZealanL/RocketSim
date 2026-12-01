@@ -55,6 +55,19 @@
 //! wheel world-contact group is distinct unsupported data and is not used.
 //! The core wheel `has_contact` and `is_on_ground` stay authoritative.
 //!
+//! ## Completed flip and double jump
+//!
+//! A finished flip and a finished double jump both report `has_flip = false`,
+//! `is_flipping = false`, and `double_jumped_or_flipped = true`. The core
+//! `has_flipped` bit gates air-control pitch torque, so the two cases must not
+//! share one seed value.
+//!
+//! The table records whether any row in the current airborne segment had
+//! `is_flipping`. A ground row, a regained flip (`has_flip`), or a new run
+//! starts a new segment. Only rows at or before the queried frame are read.
+//! A jump/teleport frame, an availability change, or an unusable row starts a
+//! new run, so the segment before it is unknown and is not joined across it.
+//!
 //! ## Runs and gaps
 //!
 //! A run uses the same row checks as [`super::common::run_start`], but only
@@ -118,6 +131,10 @@ pub(super) struct CarHistoryRow {
     pub is_jumping: bool,
     /// Native `GetbJumped()` flag.
     pub has_jumped: bool,
+    /// Native `IsFlipping()` flag. True while a flip is in progress.
+    pub is_flipping: bool,
+    /// Native `GetbHasFlip()` flag. True while the car can still flip.
+    pub has_flip: bool,
     /// Body orientation. Column 0 is forward, 1 is right, 2 is up.
     pub rot_mat: Mat3A,
     /// Native `FlipCar` active flag, when present.
@@ -145,6 +162,12 @@ struct CarHistoryEntry {
     autoflip: AutoFlipState,
     air_time: Option<f32>,
     air_time_since_jump: Option<f32>,
+    /// Flip seen in the contiguous airborne prefix for this row.
+    ///
+    /// `Some(true)` when a row since the last known ground or regained flip
+    /// had `is_flipping`. `Some(false)` when that segment is known and holds
+    /// no flip. `None` when the segment start is unknown.
+    flip_seen: Option<bool>,
 }
 
 /// Reconstructed autoflip state for one row.
@@ -220,6 +243,7 @@ impl CarHistoryTable {
         let mut prev_frame: Option<u32> = None;
         let mut prev_usable = false;
         let mut window: Option<Window> = None;
+        let mut flip_seen: Option<bool> = None;
 
         for (index, row) in rows.iter().enumerate() {
             let frame_gap =
@@ -232,6 +256,7 @@ impl CarHistoryTable {
                 prev_ground = None;
                 prev_jumping = None;
                 window = None;
+                flip_seen = None;
             }
 
             if !row.usable {
@@ -271,6 +296,15 @@ impl CarHistoryTable {
                 }
             }
 
+            // A known ground row or a regained flip starts a new latch
+            // segment. A flip row marks the segment as a completed flip.
+            if ground || row.has_flip {
+                flip_seen = Some(false);
+            }
+            if !ground && row.is_flipping {
+                flip_seen = Some(true);
+            }
+
             let autoflip = autoflip_state(rows, index, new_run, &mut window);
             frames.push(row.physics_frame);
             entries.push(CarHistoryEntry {
@@ -278,6 +312,7 @@ impl CarHistoryTable {
                 autoflip,
                 air_time: air_value,
                 air_time_since_jump: jump_value,
+                flip_seen,
             });
             prev_ground = Some(ground);
             prev_jumping = Some(row.is_jumping);
@@ -314,6 +349,18 @@ impl CarHistoryTable {
         let index = self.frames.partition_point(|&frame| frame <= physics_frame);
         let index = index.checked_sub(1)?;
         (self.frames[index] == physics_frame).then(|| self.entries[index])
+    }
+
+    /// Flip observed in the contiguous airborne prefix at one physics frame.
+    ///
+    /// Returns `Some(true)` when a row from the last known ground or regained
+    /// flip through this row had `is_flipping`. Returns `Some(false)` when
+    /// that segment is known and holds no flip. Returns `None` when the frame
+    /// is absent, the table is invalid, or the segment starts after a gap.
+    /// Reads only rows at or before the frame.
+    pub(super) fn flip_seen_at(&self, physics_frame: u32) -> Option<bool> {
+        self.entry_for(physics_frame)
+            .and_then(|entry| entry.flip_seen)
     }
 
     /// True when the frame index is usable.
@@ -446,6 +493,8 @@ fn rows_from_ticks(ticks: &[TickRecord], slot: usize) -> Vec<CarHistoryRow> {
             native_on_ground: car.is_some_and(|car| car.is_on_ground),
             is_jumping: car.is_some_and(|car| car.is_jumping),
             has_jumped: car.is_some_and(|car| car.has_jumped),
+            is_flipping: car.is_some_and(|car| car.is_flipping),
+            has_flip: car.is_some_and(|car| car.has_flip),
             rot_mat: car.map_or(Mat3A::IDENTITY, |car| {
                 Mat3A::from_cols(
                     car.phys.rot.column(0).into(),
@@ -621,6 +670,8 @@ mod tests {
             native_on_ground: false,
             is_jumping: false,
             has_jumped: false,
+            is_flipping: false,
+            has_flip: false,
             rot_mat,
             autoflip_active,
             autoflip_activity_time_s,
@@ -736,6 +787,52 @@ mod tests {
         assert!(!state.is_auto_flipping);
         assert_eq!(state.auto_flip_timer, 0.0);
         assert_eq!(report.autoflip, AutoFlipApply::Unknown);
+    }
+
+    #[test]
+    fn flip_prefix_is_forward_only_and_clears_on_boundaries() {
+        // A ground row, a flip, then the post-flip row. The first row must not
+        // see the later flip.
+        let mut ground = row(10, None, None, Mat3A::IDENTITY);
+        ground.native_on_ground = true;
+        let mut flipped = row(11, None, None, Mat3A::IDENTITY);
+        flipped.is_flipping = true;
+        let post_flip = row(12, None, None, Mat3A::IDENTITY);
+        let table = CarHistoryTable::build(&[ground, flipped, post_flip]);
+        assert_eq!(table.flip_seen_at(10), Some(false), "no future read");
+        assert_eq!(table.flip_seen_at(11), Some(true));
+        assert_eq!(table.flip_seen_at(12), Some(true));
+
+        // A native-frame gap starts a new segment.
+        let mut before_gap = row(20, None, None, Mat3A::IDENTITY);
+        before_gap.is_flipping = true;
+        let after_gap = row(22, None, None, Mat3A::IDENTITY);
+        let table = CarHistoryTable::build(&[before_gap, after_gap]);
+        assert_eq!(table.flip_seen_at(22), None);
+
+        // A ground row clears the segment before takeoff.
+        let mut flipped = row(30, None, None, Mat3A::IDENTITY);
+        flipped.is_flipping = true;
+        let mut landed = row(31, None, None, Mat3A::IDENTITY);
+        landed.native_on_ground = true;
+        let table = CarHistoryTable::build(&[flipped, landed]);
+        assert_eq!(table.flip_seen_at(31), Some(false));
+
+        // A regained flip clears the segment before the next use.
+        let mut flipped = row(40, None, None, Mat3A::IDENTITY);
+        flipped.is_flipping = true;
+        let mut regained = row(41, None, None, Mat3A::IDENTITY);
+        regained.has_flip = true;
+        let table = CarHistoryTable::build(&[flipped, regained]);
+        assert_eq!(table.flip_seen_at(41), Some(false));
+
+        // An availability or unusable-row boundary arrives as `new_run`.
+        let mut before_boundary = row(50, None, None, Mat3A::IDENTITY);
+        before_boundary.is_flipping = true;
+        let mut after_boundary = row(51, None, None, Mat3A::IDENTITY);
+        after_boundary.new_run = true;
+        let table = CarHistoryTable::build(&[before_boundary, after_boundary]);
+        assert_eq!(table.flip_seen_at(51), None);
     }
 
     #[test]
