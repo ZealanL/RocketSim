@@ -45,7 +45,7 @@ jobs:
           - {name: macos-x86_64, os: macos-15-intel, build: "3.11", wheel: "*-cp311-abi3-*.whl", tests: "3.11 3.14", free_threaded: "0"}
           - {name: macos-arm64, os: macos-15, build: "3.11", wheel: "*-cp311-abi3-*.whl", tests: "3.11 3.14", free_threaded: "0"}
           - {name: linux-x86_64-3.14t, os: ubuntu-22.04, build: "3.14t", wheel: "*-cp314-cp314t-*.whl", tests: "3.14t", free_threaded: "1"}
-          - {name: linux-x86_64-3.15t, os: ubuntu-22.04, build: "3.15t", wheel: "*-abi3t*.whl", tests: "3.15t", free_threaded: "1"}
+          - {name: linux-x86_64-3.15t, os: ubuntu-22.04, build: "3.15t", wheel: "*-abi3.abi3t-*.whl", tests: "3.15t", free_threaded: "1"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -85,21 +85,24 @@ jobs:
       - name: Test installed wheel
         run: |
           set -euo pipefail
-          compgen -G "$GITHUB_WORKSPACE/rocketsim_py/tests/test_*.py" >/dev/null \
+          # Use a POSIX path. Windows runners give GITHUB_WORKSPACE backslashes,
+          # which bash globs treat as escape characters.
+          workspace="$(cd "$GITHUB_WORKSPACE" && pwd)"
+          compgen -G "$workspace/rocketsim_py/tests/test_*.py" >/dev/null \
             || { echo "No pytest files in rocketsim_py/tests"; exit 1; }
           for version in ${{ matrix.tests }}; do
             uv python install "$version"
             venv="$RUNNER_TEMP/venv-$version"
             uv venv --python "$version" "$venv"
             uv pip install --python "$venv" "$WHEEL" "pytest>=8,<10"
-            ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python -m pytest -q "$GITHUB_WORKSPACE/rocketsim_py/tests" )
+            ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python -m pytest -q "$workspace/rocketsim_py/tests" )
             if [ "${{ matrix.free_threaded }}" = "1" ]; then
               # Do not set PYTHON_GIL or -Xgil. A real import must keep the GIL off.
               ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python -c "import sys, rocketsim; assert sys._is_gil_enabled() is False, 'import enabled the GIL'" )
             fi
           done
           for example in simulate.py viewer_loopback.py; do
-            path="$GITHUB_WORKSPACE/rocketsim_py/examples/$example"
+            path="$workspace/rocketsim_py/examples/$example"
             if [ -f "$path" ]; then
               ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python "$path" )
             fi
@@ -165,12 +168,13 @@ jobs:
       - name: Test the source-built wheel
         run: |
           set -euo pipefail
-          compgen -G "$GITHUB_WORKSPACE/rocketsim_py/tests/test_*.py" >/dev/null \
+          workspace="$(cd "$GITHUB_WORKSPACE" && pwd)"
+          compgen -G "$workspace/rocketsim_py/tests/test_*.py" >/dev/null \
             || { echo "No pytest files in rocketsim_py/tests"; exit 1; }
           venv="$RUNNER_TEMP/venv-sdist"
           uv venv --python 3.11 "$venv"
           uv pip install --python "$venv" "$SDIST_WHEEL" "pytest>=8,<10"
-          ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python -m pytest -q "$GITHUB_WORKSPACE/rocketsim_py/tests" )
+          ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python -m pytest -q "$workspace/rocketsim_py/tests" )
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
