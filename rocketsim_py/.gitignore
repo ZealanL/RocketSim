@@ -1,0 +1,4 @@
+*.pyd
+*.so
+.venv/
+/dist/

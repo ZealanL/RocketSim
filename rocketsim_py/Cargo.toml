@@ -1,0 +1,23 @@
+[package]
+name = "rocketsim_py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Python bindings for the RocketSim physics engine and detached viewer"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py311", "abi3t-py315"] }
+pythonize = "0.30"
+rocketsim = { path = "../rocketsim", features = ["parallel", "rlbot", "serde"] }
+rocketsim_vis = { path = "../rocketsim_vis" }
+serde = { version = "1", features = ["derive"] }
+
+[lints.clippy]
+all = "warn"

@@ -11,11 +11,12 @@ resolver = "3"
 members = [
   "rlbot-rocketsim",
   "rocketsim",
+  "rocketsim_py",
   "rocketsim_test",
   "rocketsim_vis",
   "rocketsim_viewer",
 ]
-# Build the RLBot adapter only when selected or checking the whole workspace.
+# Build the Python bindings and RLBot adapter only when selected or checking the whole workspace.
 default-members = [
   "rocketsim",
   "rocketsim_test",
@@ -42,5 +43,11 @@ debug = true
 
 [profile.dist]
 inherits = "release"
+debug = false
+strip = "symbols"
+
+[profile.python-dist]
+inherits = "release"
+panic = "unwind"
 debug = false
 strip = "symbols"

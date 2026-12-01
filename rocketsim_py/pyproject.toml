@@ -1,0 +1,35 @@
+[build-system]
+requires = ["maturin>=1.15,<2"]
+build-backend = "maturin"
+
+[project]
+name = "rocketsim"
+version = "3.0.0a1"
+requires-python = ">=3.11"
+description = "RocketSim v3 physics and detached viewer integration"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Programming Language :: Rust",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Documentation = "https://github.com/ZealanL/RocketSim/tree/v3-rust/rocketsim_py"
+Repository = "https://github.com/ZealanL/RocketSim"
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.maturin]
+bindings = "pyo3"
+module-name = "rocketsim._native"
+python-source = "python"
+profile = "python-dist"
+editable-profile = "dev"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

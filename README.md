@@ -15,6 +15,7 @@ car bodies, boost pads, and random seeds.
 | Task | Crate |
 | --- | --- |
 | Run a simulation without a window | [`rocketsim`](rocketsim/README.md) |
+| Use the simulation or viewer connection from Python | [Python `rocketsim`](rocketsim_py/README.md) |
 | Convert between RLBot v5 packets and RocketSim state | [`rlbot-rocketsim`](rlbot-rocketsim/README.md) |
 | Connect your simulation to a viewer | [`rocketsim_vis`](rocketsim_vis/README.md) |
 | View an arena or drive a car | [`rocketsim_viewer`](rocketsim_viewer/README.md) |
