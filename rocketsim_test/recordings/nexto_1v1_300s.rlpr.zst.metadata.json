@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "recording_sha256": "77745fdffb2924286a424145d113ee74b357daf0cb34ef5e625d1aee5f9093af",
+  "car_bodies": ["octane", "octane"],
+  "car_teams": ["blue", "orange"]
+}

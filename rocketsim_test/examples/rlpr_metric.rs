@@ -17,6 +17,7 @@ mod v3;
 
 use std::{
     fmt::Write as _,
+    fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -67,8 +68,7 @@ impl Backend {
 #[derive(Parser)]
 #[command(about = "Compare exact physics frames with RLPR v12 captures")]
 struct Args {
-    /// RLPR v12 inputs, in report order. Accepts .rlpr and .rlpr.zst.
-    #[arg(required = true)]
+    /// RLPR v12 inputs, in report order. Defaults to all bundled recordings.
     rlpr_files: Vec<PathBuf>,
 
     /// Simulator to compare with the capture.
@@ -102,6 +102,32 @@ struct Args {
     /// Dodge deadzone for every car, in the range 0 to 1.
     #[arg(long, default_value_t = 0.5)]
     dodge_deadzone: f32,
+}
+
+fn discover_recordings(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let read_error = |error| format!("cannot read recordings in {}: {error}", directory.display());
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory).map_err(read_error)? {
+        let entry = entry.map_err(read_error)?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.ends_with(".rlpr") || name.ends_with(".rlpr.zst"))
+        {
+            let path = entry.path();
+            if path.is_file() {
+                paths.push(path);
+            }
+        }
+    }
+    if paths.is_empty() {
+        return Err(format!(
+            "no .rlpr or .rlpr.zst files in {}",
+            directory.display()
+        ));
+    }
+    paths.sort_unstable();
+    Ok(paths)
 }
 
 fn parse_body(body: &str) -> Result<usize, String> {
@@ -387,13 +413,17 @@ fn add_report(output: &mut String, report: Report, totals: &mut [[Count; 3]]) ->
     complete
 }
 
-fn run(args: Args) -> Result<bool, String> {
+fn run(mut args: Args) -> Result<bool, String> {
     let engines = args.backend.engines();
     if !matches!(args.backend, Backend::V3) && args.rocketgpu_worker.is_none() {
         return Err("--rocketgpu-worker is required with --backend rocketgpu or both".to_string());
     }
     if !(0.0..=1.0).contains(&args.dodge_deadzone) {
         return Err("--dodge-deadzone must be between 0 and 1".to_string());
+    }
+    if args.rlpr_files.is_empty() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings");
+        args.rlpr_files = discover_recordings(&directory)?;
     }
     let jobs = args.jobs.map_or_else(
         || {

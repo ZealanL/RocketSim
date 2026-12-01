@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "recording_sha256": "c211189952ed665fdc691ce5778e143243c634806e62b14f6102769e59b2415b",
+  "car_bodies": ["merc", "merc", "merc", "merc", "merc", "merc"],
+  "car_teams": ["blue", "orange", "blue", "orange", "blue", "orange"]
+}

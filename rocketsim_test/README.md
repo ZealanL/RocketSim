@@ -70,19 +70,23 @@ test this feature.
 each other. It accepts RLPR v12 only. Use `.rlpr` or `.rlpr.zst` files.
 `stress_v2` and `stress_v3` still use their own replay rules.
 
-Pass one or more paths in report order. Supply a body and team for each slot.
-Use `--car-bodies` and `--car-teams`, or put a `<filename>.metadata.json`
-sidecar next to each recording. The sidecar has `schema_version: 1`,
-`recording_sha256`, `car_bodies`, and `car_teams`. The hash covers the input
-file bytes, including compression. The tool does not infer a roster.
-
-Run RocketSim v3 with the measured Daizen roster:
+Run RocketSim v3 on all `.rlpr` and `.rlpr.zst` files in [`recordings/`](recordings):
 
 ```sh
-cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
-  --car-bodies plank,plank,plank,plank --car-teams blue,orange,orange,blue \
-  rocketsim_test/recordings/daizen_2v2_300s.rlpr.zst
+cargo run --locked --release -p rocketsim_test --example rlpr_metric
 ```
+
+With no paths, the report uses filename order. Pass one or more paths to run
+only those recordings, in the order given.
+
+Each bundled recording has a `<filename>.metadata.json` sidecar. The sidecar
+has `schema_version: 1`, `recording_sha256`, `car_bodies`, and `car_teams`.
+The team lists follow the car slots in the recording. The hash covers the
+input file bytes, including compression.
+
+For other recordings, provide a sidecar or use `--car-bodies` and
+`--car-teams`. The flags override the corresponding sidecar lists. The tool
+does not infer a roster.
 
 ### Run RocketGPU
 
@@ -98,9 +102,7 @@ cmake -S tools/rocketgpu-parity -B target/rlpr/rocketgpu \
 cmake --build target/rlpr/rocketgpu --target rg_rlpr_worker
 
 cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
-  --backend both --rocketgpu-worker target/rlpr/rocketgpu/rg_rlpr_worker \
-  --car-bodies plank,plank,plank,plank --car-teams blue,orange,orange,blue \
-  rocketsim_test/recordings/daizen_2v2_300s.rlpr.zst
+  --backend both --rocketgpu-worker target/rlpr/rocketgpu/rg_rlpr_worker
 ```
 
 Use `--backend rocketgpu` to run RocketGPU alone. Both backends use the same
@@ -108,8 +110,9 @@ Use `--backend rocketgpu` to run RocketGPU alone. Both backends use the same
 
 Each backend and recording pair runs in its own thread. `--jobs` limits the
 recordings in flight, not the backends within a recording. The default uses
-available CPU parallelism. The tool prints after the workers finish. It uses
-input order, then RocketSim v3 followed by RocketGPU. It does not print timings.
+available CPU parallelism. The tool prints after the workers finish. For
+both backends, it prints RocketSim v3 first for each recording. It does not
+print timings.
 
 ### Read the score
 

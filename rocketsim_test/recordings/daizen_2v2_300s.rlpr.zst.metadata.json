@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "recording_sha256": "e0c8f42b8f78b79819c91d8a74545264f512dde7129668de4718d6a506e2ec9c",
+  "car_bodies": ["plank", "plank", "plank", "plank"],
+  "car_teams": ["blue", "orange", "orange", "blue"]
+}
