@@ -132,7 +132,13 @@ Use the same suite tier for capture and comparison. Select it on `capture`,
 | --- | ---: | --- |
 | None | 21 | Smoke cases |
 | `--extended` | 42 | Smoke, mesh, demolition, and control cases |
-| `--comprehensive` | 90 | Extended cases plus ball contacts, car-state boundaries, interactions, Heatseeker, and Snowday |
+| `--comprehensive` | 87 | Extended cases plus ball contacts, car-state boundaries, interactions, and Heatseeker |
+| `--comprehensive --snowday-diagnostics` | 90 | The 87 strict cases plus three Snowday diagnostics outside the supported scope |
+
+`--comprehensive` runs 87 strict cases. Snowday is outside the supported parity
+scope. Add `--snowday-diagnostics` to run the three Snowday cases too. The
+comparison stays strict. A Snowday mismatch is a real difference, not an
+accepted result.
 
 Use `compare.py traces` to compare two existing trace files.
 
@@ -150,6 +156,21 @@ RocketSim default geometry. The comprehensive tier refuses to skip cases
 when the meshes are missing. It also refuses to truncate selected cases with
 `--max-ticks`. Use `list --comprehensive` to find names. Repeat `--scenario`
 to run a smaller set at full length.
+
+A Snowday name is not in the default suite. Select it only with
+`--snowday-diagnostics`. For example:
+
+```sh
+uv run --no-project tools/rocketgpu-parity/compare.py capture \
+  --comprehensive --snowday-diagnostics \
+  --reference-source /path/to/RocketGPU --build-reference \
+  --mesh-dir /path/to/collision_meshes --require-soccar \
+  --out target/rocketgpu-parity/snowday-diagnostics
+```
+
+The runner marks the group as `Snowday diagnostics (unsupported)`. The report
+shows `unsupported` in the scope column for each of those cases. Exit status
+and bit rules stay the same as the strict tier.
 
 ---
 
@@ -312,8 +333,17 @@ The comprehensive cases add:
   cancellation, jump and supersonic boundaries, and nondefault imported state.
 - Big-pad pickup and small-pad refill through observed car boost. Eight-car
   contact and fixed-seed runs with mixed controls.
-- Snowday puck motion and impacts. Heatseeker flight after a hit and a wall
-  rebound. These modes use the Soccar mesh set.
+- Heatseeker flight after a hit and a wall rebound. These cases use the Soccar
+  mesh set.
+
+The Snowday diagnostics add:
+
+- Puck fall, floor bounce, side-wall impact, and rolling motion.
+
+RocketGPU is accurate for Soccar and Heatseeker. RocketSim keeps the native
+Snowday convex-hull puck. The two shapes do not agree. The harness therefore
+treats Snowday as out of the supported parity scope. The diagnostics run only
+with `--snowday-diagnostics`, and their mismatches stay strict.
 
 Reference coverage checks confirm the intended behavior at specified ticks.
 For example, a wall bounce must reverse the normal component of velocity.
@@ -347,6 +377,10 @@ all cases, with modes, tick counts, and car counts.
 - The pinned compatibility API does not load Hoops or Dropshot arenas. The
   workers use scenario version 3 for Heatseeker and Snowday. The original
   Soccar and TheVoid cases keep version 2. Rebuild both workers for version 3.
+- RocketGPU is accurate for Soccar and Heatseeker. RocketSim keeps the native
+  Snowday convex-hull puck. Snowday is a diagnostic mode, not a supported
+  parity mode. Use `--snowday-diagnostics` to run it. The harness does not
+  change the Snowday shape and does not relax the comparison.
 - `--export-local-frames` covers the Soccar goal components. It does not create
   frames for Hoops, Dropshot, or custom meshes.
 - The local-frame file is generated from the caller's assets. A successful run

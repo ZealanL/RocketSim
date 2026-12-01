@@ -1,11 +1,16 @@
-"""Snowday and Heatseeker parity scenarios.
+"""Heatseeker parity scenarios and Snowday diagnostics.
 
 The runner serializes these scenarios with file version 3. Version 2 stays
 for the original Soccar and TheVoid scenario files. Version 3 has the same
 layout and adds the public mode codes 2 (Heatseeker) and 3 (Snowday).
 
-The pinned RocketGPU compat arena creates both modes. It rejects Hoops and
-Dropshot. This module does not add cases for an unsupported mode.
+RocketGPU's compatibility path is accurate for Soccar and Heatseeker.
+RocketSim keeps the native Snowday convex-hull puck. The two shapes do not
+agree. This module keeps the Snowday cases as diagnostics outside the
+supported parity scope. The harness runs them only when you ask for them.
+
+The pinned RocketGPU compat arena creates both extra modes. It rejects Hoops
+and Dropshot. This module does not add cases for an unsupported mode.
 
 The checks are reference coverage witnesses. They run on the RocketGPU trace.
 The comparison still checks every field at every tick.
@@ -42,8 +47,8 @@ def _air_car(
     return CarSpec(team, airborne_state(pos=pos, vel=vel))
 
 
-def scenarios() -> list[Scenario]:
-    """Return the Snowday and Heatseeker parity scenarios."""
+def snowday_diagnostics() -> list[Scenario]:
+    """Return the Snowday diagnostics. Snowday is not supported parity."""
     return [
         Scenario(
             name="snowday_puck_ground_contact",
@@ -151,6 +156,12 @@ def scenarios() -> list[Scenario]:
                 ),
             ),
         ),
+    ]
+
+
+def heatseeker_scenarios() -> list[Scenario]:
+    """Return the supported Heatseeker parity scenarios."""
+    return [
         Scenario(
             name="heatseeker_ball_touched",
             mode=HEATSEEKER,
@@ -228,3 +239,8 @@ def scenarios() -> list[Scenario]:
             ),
         ),
     ]
+
+
+def scenarios() -> list[Scenario]:
+    """Return the supported extra-mode scenarios."""
+    return heatseeker_scenarios()

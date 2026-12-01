@@ -329,12 +329,112 @@ class ComprehensiveSuiteTests(unittest.TestCase):
                 self.assertEqual(version, 2 if s.mode in (0, 1) else 3)
                 self.assertEqual(mode, s.mode)
 
+    def test_comprehensive_strict_tier_keeps_87_supported_cases(self) -> None:
+        scenarios = compare.suite_scenarios(extended=False, comprehensive=True)
+        self.assertEqual(len(scenarios), 87)
+        names = {scenario.name for scenario in scenarios}
+        self.assertIn("thevoid_tiny_controls_quantized_zero", names)
+        self.assertFalse(any(s.mode == compare.mode_cases.SNOWDAY for s in scenarios))
+        self.assertFalse(any("snowday" in s.group.lower() for s in scenarios))
+
+    def test_snowday_diagnostics_are_explicit_and_strict(self) -> None:
+        supported = compare.suite_scenarios(extended=False, comprehensive=True)
+        supported_names = {scenario.name for scenario in supported}
+        snowday_names = {
+            "snowday_puck_ground_contact",
+            "snowday_puck_side_impact",
+            "snowday_puck_rolling",
+        }
+        self.assertTrue(snowday_names.isdisjoint(supported_names))
+
+        diagnostics = compare.suite_scenarios(
+            extended=False,
+            comprehensive=True,
+            snowday_diagnostics=True,
+        )
+        self.assertEqual(len(diagnostics), 90)
+        self.assertEqual(
+            {scenario.name for scenario in diagnostics}, supported_names | snowday_names
+        )
+        for scenario in diagnostics:
+            if scenario.name not in snowday_names:
+                continue
+            self.assertEqual(scenario.mode, compare.mode_cases.SNOWDAY)
+            self.assertEqual(scenario.group, compare.SNOWDAY_DIAGNOSTICS_GROUP)
+            self.assertTrue(scenario.checks)
+            header = compare.serialize_scenario(scenario, 0, 1200)
+            magic, version, _, mode = struct.unpack_from("<4I", header)
+            self.assertEqual((magic, version, mode), (compare.MAGIC, 3, scenario.mode))
+            keys = compare.expected_record_keys(scenario.ticks, len(scenario.cars))
+            for check in scenario.checks:
+                self.assertIn((check.tick, check.entity, check.index), keys)
+                self.assertIn(check.field, compare.WORKER_FIELD_TYPES[check.entity])
+
+        # The diagnostic flag does not relax the status of a mismatched run.
+        mismatch = summary_run("snowday_puck_rolling", ok=False)
+        self.assertEqual(compare.overall_exit_code([mismatch], False), 1)
+
+    def test_snowday_diagnostics_flag_is_opt_in(self) -> None:
+        parser = argparse.ArgumentParser()
+        compare.add_suite_arguments(parser)
+        self.assertFalse(parser.parse_args([]).snowday_diagnostics)
+        self.assertTrue(
+            parser.parse_args(["--snowday-diagnostics"]).snowday_diagnostics
+        )
+
+        args = SimpleNamespace(
+            extended=False, comprehensive=False, snowday_diagnostics=True
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(compare.command_list(args, Path(".")), 0)
+        listing = output.getvalue()
+        self.assertIn("snowday_puck_rolling", listing)
+        self.assertIn("(unsupported)", listing)
+
+    def test_snowday_diagnostics_are_marked_unsupported_in_report(self) -> None:
+        scenario = compare.mode_cases.snowday_diagnostics()[0]
+        comparison = compare.Comparison(
+            reference_path=Path("reference.trace"),
+            candidate_path=Path("candidate.trace"),
+            ok=False,
+            records=4,
+            whole_records_exact=3,
+        )
+        run = compare.ScenarioRun(
+            name=scenario.name,
+            scenario_path=Path(f"{scenario.name}.rgp"),
+            reference_trace=Path("reference.trace"),
+            candidate_trace=Path("candidate.trace"),
+            comparison=comparison,
+            group=compare.SNOWDAY_DIAGNOSTICS_GROUP,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "REPORT.md"
+            compare.write_report(
+                report_path,
+                "test",
+                Path("reference-bin"),
+                Path("candidate-bin"),
+                [scenario],
+                [run],
+            )
+            report = report_path.read_text(encoding="utf-8")
+        self.assertIn("## Snowday diagnostics", report)
+        self.assertIn("not an accepted result", report)
+        self.assertIn(f"| `{scenario.name}` | unsupported |", report)
+
     def test_comprehensive_refuses_to_skip_or_truncate_cases(self) -> None:
         with self.assertRaisesRegex(SystemExit, "need Soccar collision meshes"):
             compare.selected_scenarios(None, None, True, comprehensive=True)
+        with self.assertRaisesRegex(SystemExit, "unknown scenario"):
+            compare.selected_scenarios(
+                ["snowday_puck_rolling"], None, True, comprehensive=True,
+            )
         with self.assertRaisesRegex(SystemExit, "need Soccar collision meshes"):
             compare.selected_scenarios(
                 ["snowday_puck_rolling"], None, True, comprehensive=True,
+                snowday_diagnostics=True,
             )
         scenarios = compare.selected_scenarios(None, None, False, comprehensive=True)
         longest = max(s.ticks for s in scenarios)
