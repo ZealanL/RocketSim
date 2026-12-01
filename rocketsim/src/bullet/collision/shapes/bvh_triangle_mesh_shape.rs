@@ -1,3 +1,5 @@
+use glam::Vec3A;
+
 use super::{
     triangle_callback::ProcessTriangle, triangle_info_map::TriangleInfoMap,
     triangle_mesh::TriangleMesh, triangle_mesh_shape::TriangleMeshShape,
@@ -19,10 +21,43 @@ pub struct BvhTriangleMeshShape {
     mesh_interface: TriangleMesh,
     triangle_info_map: TriangleInfoMap,
     pub aabb_ident_cache: Aabb,
+    world_triangle_planes: Option<Box<[WorldTrianglePlane]>>,
+}
+
+/// Unit normal and plane offset of one triangle in stored mesh coordinates.
+///
+/// The offset is `normal.dot(triangle.points[0])`. A component-local frame can
+/// move vertices. These planes keep the stored triangle direction available
+/// for the box-mesh normal gate.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WorldTrianglePlane {
+    pub normal: Vec3A,
+    pub offset: f32,
+}
+
+impl WorldTrianglePlane {
+    pub(crate) fn from_mesh(mesh: &TriangleMesh) -> Box<[Self]> {
+        mesh.get_tris()
+            .iter()
+            .map(|triangle| Self {
+                normal: triangle.normal,
+                offset: triangle.normal.dot(triangle.points[0]),
+            })
+            .collect()
+    }
 }
 
 impl BvhTriangleMeshShape {
-    pub fn new(mesh_interface: TriangleMesh) -> Self {
+    pub(crate) fn new(
+        mesh_interface: TriangleMesh,
+        world_triangle_planes: Option<Box<[WorldTrianglePlane]>>,
+    ) -> Self {
+        debug_assert!(
+            world_triangle_planes
+                .as_ref()
+                .is_none_or(|planes| { planes.len() == mesh_interface.get_total_num_faces() })
+        );
+
         let triangle_mesh_shape = TriangleMeshShape::new(&mesh_interface);
 
         // pre-calculate the aabb
@@ -36,7 +71,12 @@ impl BvhTriangleMeshShape {
             mesh_interface,
             triangle_info_map,
             aabb_ident_cache,
+            world_triangle_planes,
         }
+    }
+
+    pub(crate) fn world_triangle_planes(&self) -> Option<&[WorldTrianglePlane]> {
+        self.world_triangle_planes.as_deref()
     }
 
     pub const fn get_triangle_info_map(&self) -> &TriangleInfoMap {

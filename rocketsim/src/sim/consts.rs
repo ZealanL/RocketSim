@@ -88,7 +88,7 @@ pub(crate) fn uu_to_bt_round_trip_vec(value: Vec3A) -> Vec3A {
 
 /// Arena collision, bounds, and goal volumes per game mode.
 pub mod arena {
-    use glam::Vec3A;
+    use glam::{Vec2, Vec3A};
 
     use super::PhysicsCoefs;
     use crate::{GameMode, shared::Aabb};
@@ -177,6 +177,12 @@ pub mod arena {
 
     /// Origin height of the Soccar side wall planes, in uu.
     pub(crate) const SOCCAR_SIDE_WALL_ORIGIN_Z_UU: f32 = 992.0;
+
+    /// Distance from midfield to each Soccar goal floor center, in uu.
+    pub(crate) const SOCCAR_GOAL_FLOOR_Y_UU: f32 = 5584.0;
+
+    /// Half extents of a Soccar goal floor in X and Y, in Bullet units.
+    pub(crate) const SOCCAR_GOAL_FLOOR_HALF_EXTENTS_BT: Vec2 = Vec2::new(17.694_72, 8.847_36);
 }
 
 /// Car mass, driving, jump/flip, boost, demo/bump, and spawn tuning.

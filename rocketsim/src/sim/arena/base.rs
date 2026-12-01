@@ -4,7 +4,10 @@ use arrayvec::ArrayVec;
 use fastrand::Rng;
 use glam::{Affine3A, EulerRot, Mat3A, Vec3A};
 
-use super::{ArenaContactTracker, ArenaStepBuffers, ContactGeometry, planes::arena_plane};
+use super::{
+    ArenaContactTracker, ArenaStepBuffers, ContactGeometry,
+    planes::{arena_plane, soccar_goal_floors},
+};
 use crate::{
     ARENA_COLLISION_SHAPES, ActivationState, ArenaConfig,
     ArenaEvent::{BallHitWorld, CarPickupBoost},
@@ -361,6 +364,16 @@ impl Arena {
         }
 
         match game_mode {
+            GameMode::Soccar => {
+                for (plane, origin) in soccar_goal_floors() {
+                    Self::add_static_collision_shape(
+                        bullet_world,
+                        CollisionShapes::StaticPlane(plane),
+                        origin,
+                        None,
+                    );
+                }
+            }
             GameMode::Hoops => {
                 // Y walls
                 add_plane(

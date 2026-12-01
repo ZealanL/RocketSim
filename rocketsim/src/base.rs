@@ -11,7 +11,9 @@ use log::{info, warn};
 use rustc_hash::FxHashMap;
 
 use crate::{
-    bullet::collision::shapes::bvh_triangle_mesh_shape::BvhTriangleMeshShape,
+    bullet::collision::shapes::bvh_triangle_mesh_shape::{
+        BvhTriangleMeshShape, WorldTrianglePlane,
+    },
     logging,
     sim::{
         GameMode,
@@ -219,6 +221,23 @@ fn canonical_mesh_mode(game_mode: GameMode) -> GameMode {
     }
 }
 
+/// Returns true when a component-local frame changes the stored triangle shape.
+///
+/// A pure translation keeps the geometry. A replaced or reordered vertex table
+/// needs the stored triangle planes for the box-mesh normal gate. The test is
+/// exact: even a low-bit change selects the stored plane.
+fn local_frame_needs_stored_triangle_planes(
+    frame: &CollisionMeshLocalFrame,
+    world: &[Vec3A],
+) -> bool {
+    frame.vertices.len() != world.len()
+        || frame
+            .vertices
+            .iter()
+            .zip(world)
+            .any(|(local, world)| *local + frame.translation != *world)
+}
+
 /// Initializes RocketSim from `.cmf` bytes and exact component-local frames.
 ///
 /// This function behaves like [`init_from_mem`], but it lets you supply exact
@@ -386,11 +405,21 @@ where
     for (&game_mode, mesh_files) in &arena_collision_mesh_files {
         let meshes = mesh_files
             .iter()
-            .map(|mesh_file| ArenaCollisionMesh {
-                shape: Arc::new(BvhTriangleMeshShape::new(
-                    mesh_file.make_bullet_mesh_local(),
-                )),
-                translation: mesh_file.component_translation(),
+            .map(|mesh_file| {
+                let world_triangle_planes = mesh_file
+                    .local_frame()
+                    .filter(|frame| {
+                        local_frame_needs_stored_triangle_planes(frame, mesh_file.get_vertices())
+                    })
+                    .map(|_| WorldTrianglePlane::from_mesh(&mesh_file.make_bullet_mesh()));
+
+                ArenaCollisionMesh {
+                    shape: Arc::new(BvhTriangleMeshShape::new(
+                        mesh_file.make_bullet_mesh_local(),
+                        world_triangle_planes,
+                    )),
+                    translation: mesh_file.component_translation(),
+                }
             })
             .collect();
         arena_collision_shapes.insert(game_mode, meshes);

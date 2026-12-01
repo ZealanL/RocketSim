@@ -14,8 +14,10 @@ use crate::{
                 persistent_manifold::{ContactAddedCallback, PersistentManifold},
             },
             shapes::{
-                bvh_triangle_mesh_shape::BvhTriangleMeshShape, compound_shape::CompoundShape,
-                triangle_callback::ProcessTriangle, triangle_shape::TriangleShape,
+                bvh_triangle_mesh_shape::{BvhTriangleMeshShape, WorldTrianglePlane},
+                compound_shape::CompoundShape,
+                triangle_callback::ProcessTriangle,
+                triangle_shape::TriangleShape,
             },
         },
         dynamics::rigid_body::{CollisionFlags, RigidBody},
@@ -102,6 +104,27 @@ fn triangle_axis_separates(
         && (a + b + c).is_finite()
 }
 
+/// Test the stored triangle plane against the full box in world space.
+///
+/// The box half extents include the margin. The threshold is the compound
+/// body contact-breaking threshold. A positive gap on either side rejects the
+/// triangle.
+#[inline]
+fn world_triangle_normal_separates(
+    plane: WorldTrianglePlane,
+    box_trans: Affine3A,
+    half_with_margin: Vec3A,
+    threshold: f32,
+) -> bool {
+    let normal = plane.normal;
+    let matrix = box_trans.matrix3;
+    let radius = normal.dot(matrix.x_axis).abs() * half_with_margin.x
+        + normal.dot(matrix.y_axis).abs() * half_with_margin.y
+        + normal.dot(matrix.z_axis).abs() * half_with_margin.z;
+    let center = normal.dot(box_trans.translation);
+    plane.offset - (center + radius) > threshold || (center - radius) - plane.offset > threshold
+}
+
 /// Contact witness for one compound box and one mesh triangle.
 ///
 /// `point_on_b_world` is on the triangle body and in world space.
@@ -125,6 +148,12 @@ impl GjkResult for GjkContactSink {
     }
 }
 
+struct WorldTriangleGate<'a> {
+    planes: &'a [WorldTrianglePlane],
+    half_with_margin: Vec3A,
+    threshold: f32,
+}
+
 /// Per-triangle sink for one compound box and one triangle mesh.
 ///
 /// The sink keeps the first manifold that receives a contact point.
@@ -142,6 +171,7 @@ struct ConvexTriangleCallback<'a, T: ContactAddedCallback> {
     gjk_bound_squared: f32,
     box_in_mesh: Affine3A,
     gate_distance_squared: f32,
+    world_triangle_gate: Option<WorldTriangleGate<'a>>,
     contact_added_callback: &'a mut T,
 }
 
@@ -165,6 +195,17 @@ impl<T: ContactAddedCallback> ProcessTriangle for ConvexTriangleCallback<'_, T> 
             self.half,
             self.gate_distance_squared,
         ) {
+            return;
+        }
+
+        if let Some(gate) = &self.world_triangle_gate
+            && world_triangle_normal_separates(
+                gate.planes[triangle_idx],
+                self.box_trans,
+                gate.half_with_margin,
+                gate.threshold,
+            )
+        {
             return;
         }
 
@@ -233,10 +274,17 @@ pub(super) fn process_box_mesh_collision<T: ContactAddedCallback>(
     // avoid constructing a manifold for empty calls.
     let half = box_shape.get_half_extents();
     let margin = box_shape.get_margin();
-    let breaking = compound_obj
-        .get_contact_breaking_threshold()
-        .min(mesh_obj.get_contact_breaking_threshold());
+    let threshold = compound_obj.get_contact_breaking_threshold();
+    let breaking = threshold.min(mesh_obj.get_contact_breaking_threshold());
     let maximum_distance = margin + breaking;
+
+    let world_triangle_gate = tri_mesh
+        .world_triangle_planes()
+        .map(|planes| WorldTriangleGate {
+            planes,
+            half_with_margin: half + margin,
+            threshold,
+        });
 
     let mut callback = ConvexTriangleCallback {
         manifold: None,
@@ -252,6 +300,7 @@ pub(super) fn process_box_mesh_collision<T: ContactAddedCallback>(
         gjk_bound_squared: BoxTriangleGjk::search_bound_squared(maximum_distance, margin),
         box_in_mesh: box_in_mesh_space,
         gate_distance_squared: triangle_gate_distance_squared(maximum_distance, margin),
+        world_triangle_gate,
         contact_added_callback,
     };
 

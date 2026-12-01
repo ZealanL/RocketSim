@@ -1,4 +1,4 @@
-use glam::{Affine3A, Mat3A, Vec3A, Vec4};
+use glam::{Affine3A, Mat3A, Vec2, Vec3A, Vec4};
 
 use crate::{
     bullet::collision::dispatch::quad_ray_callbacks::{
@@ -34,6 +34,7 @@ pub struct StaticPlaneShape {
     single_axis_idx: usize,
     single_axis_backwards: bool,
     contact_frame: Option<PlaneContactFrame>,
+    contact_half_extents: Option<Vec2>,
     pub aabb_ident_cache: Aabb,
     pub aabb_cache: Aabb,
     /// Exact plane bounds with no contact-threshold offset.
@@ -50,8 +51,10 @@ impl StaticPlaneShape {
         world_trans: Affine3A,
         plane_normal: Vec3A,
         contact_frame: Option<PlaneContactFrame>,
+        contact_half_extents: Option<Vec2>,
     ) -> Self {
         debug_assert!(plane_normal.is_normalized());
+        debug_assert!(contact_half_extents.is_none() || plane_normal == Vec3A::Z);
 
         let [x, y, z]: [bool; 3] = plane_normal.abs().cmpge(Vec3A::splat(f32::EPSILON)).into();
 
@@ -72,6 +75,7 @@ impl StaticPlaneShape {
             single_axis_idx,
             single_axis_backwards,
             contact_frame,
+            contact_half_extents,
             aabb_ident_cache: Aabb::ZERO,
             aabb_cache: Aabb::ZERO,
             exact_aabb_cache: Aabb::ZERO,
@@ -110,6 +114,12 @@ impl StaticPlaneShape {
             };
         }
 
+        if let Some(half_extents) = self.contact_half_extents {
+            let half = Vec3A::new(half_extents.x + offset, half_extents.y + offset, 0.0);
+            min = (t.translation - half).with_z(min.z);
+            max = (t.translation + half).with_z(max.z);
+        }
+
         Aabb { min, max }
     }
 
@@ -135,11 +145,27 @@ impl StaticPlaneShape {
         self.contact_frame
     }
 
+    pub fn contains_contact(&self, point_in_plane: Vec3A, threshold: f32) -> bool {
+        self.contact_half_extents.is_none_or(|half| {
+            point_in_plane
+                .truncate()
+                .abs()
+                .cmple(half + Vec2::splat(threshold))
+                .all()
+        })
+    }
+
     pub fn perform_quad_raycast<T: QuadRayResultCallback>(
         &self,
         result_callback: &mut BridgeTriQuadRayCallback<T>,
         ray_info: &QuadRayInfo,
     ) {
+        // The goal floor adds a contact surface over the main floor. Rays
+        // hit the main floor only.
+        if self.contact_half_extents.is_some() {
+            return;
+        }
+
         let plane = &self.aabb_ident_cache;
         if !ray_info.aabb.intersects(plane) {
             return;

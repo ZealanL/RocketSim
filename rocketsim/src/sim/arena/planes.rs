@@ -9,6 +9,7 @@ use crate::{
         UU_TO_BT,
         arena::{
             SOCCAR_AXIS_ALIGNED_BASIS_ROWS, SOCCAR_CEILING_BASIS_ROWS,
+            SOCCAR_GOAL_FLOOR_HALF_EXTENTS_BT, SOCCAR_GOAL_FLOOR_Y_UU,
             SOCCAR_NEG_X_NORMAL_BASIS_ROWS, SOCCAR_POS_X_NORMAL_BASIS_ROWS,
             SOCCAR_POS_X_WALL_INWARD_NORMAL, SOCCAR_SIDE_WALL_ORIGIN_Z_UU,
         },
@@ -39,7 +40,7 @@ pub(super) fn arena_plane(
 
     // Bound the wall by its arena axis. Rounding in the sphere contact
     // frame must not turn an axis-aligned wall into a world-wide pair.
-    let mut plane = StaticPlaneShape::new(trans, axis_normal, contact_frame);
+    let mut plane = StaticPlaneShape::new(trans, axis_normal, contact_frame, None);
     if game_mode == GameMode::Soccar {
         // Use origin-relative fractions for arena plane rays. The +X wall
         // also reports a small Z component. Keep the contact normal and the
@@ -50,6 +51,23 @@ pub(super) fn arena_plane(
         }
     }
     (plane, pos_bt)
+}
+
+/// Build the two bounded goal-floor contact planes and their origins.
+pub(super) fn soccar_goal_floors() -> [(StaticPlaneShape, Vec3A); 2] {
+    [-SOCCAR_GOAL_FLOOR_Y_UU, SOCCAR_GOAL_FLOOR_Y_UU].map(|y| {
+        let origin = Vec3A::new(0.0, y * UU_TO_BT, 0.0);
+        let trans = Affine3A::from_translation(origin.into());
+        let frame = soccar_plane_contact_frame(Vec3A::Z, origin);
+
+        let plane = StaticPlaneShape::new(
+            trans,
+            Vec3A::Z,
+            Some(frame),
+            Some(SOCCAR_GOAL_FLOOR_HALF_EXTENTS_BT),
+        );
+        (plane, origin)
+    })
 }
 
 /// Build the Soccar plane contact frame for a plane normal and origin.
