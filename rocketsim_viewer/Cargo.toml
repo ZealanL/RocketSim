@@ -35,9 +35,9 @@ debug-bench = []
 
 [dependencies]
 clap = { version = "4.6.0", features = ["derive"] }
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
-egui = "0.37"
-egui_glow = "0.37"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+egui = "0.38"
+egui_glow = "0.38"
 gilrs = "0.11"
 glam.workspace = true
 glow = "0.17"
