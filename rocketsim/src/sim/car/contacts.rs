@@ -1,5 +1,7 @@
 //! Refresh car contact reports and the wheel-contact gates.
 
+use glam::Vec3A;
+
 use super::base::Car;
 use crate::{
     RaycastHitInfo,
@@ -8,6 +10,19 @@ use crate::{
 };
 
 impl Car {
+    pub(crate) fn seed_world_wheel_normals(&mut self, normals: [Option<Vec3A>; 4]) {
+        let mut sum = Vec3A::ZERO;
+        let mut count = 0;
+        for normal in normals.into_iter().flatten() {
+            assert!(normal.is_finite(), "world wheel normal must be finite");
+            sum += normal;
+            count += 1;
+        }
+
+        self.seeded_world_wheels = Some((sum, count));
+        self.refresh_sticky_on_step = false;
+    }
+
     /// Refresh the prior-tick world wheel-contact gate from the current body.
     pub(crate) fn refresh_sticky_gate(&mut self, bullet_world: &DiscreteDynamicsWorld) {
         self.sticky_gate_prev = self.bullet_vehicle.refresh_wheel_contacts(
@@ -16,6 +31,11 @@ impl Car {
             TICK_TIME,
         );
         self.state.cache.world_wheels_prev = self.bullet_vehicle.num_world_contacts() as u8;
+
+        // An explicit refresh supplies the prior gate. Do not replace it with
+        // the next tick's contacts, as a newly respawned car would.
+        self.refresh_sticky_on_step = false;
+        self.seeded_world_wheels = None;
     }
 
     pub(crate) fn refresh_contacts(&mut self, world: &DiscreteDynamicsWorld) {
@@ -33,6 +53,7 @@ impl Car {
         );
         self.update_contact_state(world);
         self.state.cache.world_contact_normal = None;
+        self.seeded_world_wheels = None;
     }
 
     pub(crate) fn refresh_contact_state(&mut self, world: &DiscreteDynamicsWorld) {
@@ -47,6 +68,7 @@ impl Car {
 
     pub(crate) fn reset_transient_contacts(&mut self) {
         self.bullet_vehicle.reset_transient_contacts();
+        self.seeded_world_wheels = None;
         self.refresh_sticky_on_step = false;
         self.sticky_gate_prev = false;
         self.state.cache.world_wheels_prev = 0;

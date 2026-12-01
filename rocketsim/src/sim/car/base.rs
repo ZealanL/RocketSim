@@ -44,6 +44,8 @@ pub struct Car {
     pub(crate) state: CarState,
     pub(crate) sticky_gate_prev: bool,
     pub(super) refresh_sticky_on_step: bool,
+    /// Sum and count of measured world wheel normals for the next step.
+    pub(super) seeded_world_wheels: Option<(Vec3A, u8)>,
     /// A flip starts the clock. Landing can reset its time without stopping it.
     flip_clock_started: bool,
     quantized_controls: QuantizedControls,
@@ -136,6 +138,7 @@ impl Car {
             vel_impulse_cache: Vec3A::ZERO,
             sticky_gate_prev: false,
             refresh_sticky_on_step: false,
+            seeded_world_wheels: None,
             flip_clock_started: false,
             quantized_controls: QuantizedControls::default(),
             state: {
@@ -161,6 +164,7 @@ impl Car {
     pub(crate) const fn demolish(&mut self, respawn_delay: f32) {
         self.state.is_demoed = true;
         self.state.demo_respawn_timer = respawn_delay + TICK_TIME;
+        self.seeded_world_wheels = None;
     }
 
     /// - `boost_amount` by default is `rocketsim::consts::BOOST_RESPAWN_AMOUNT`
@@ -274,6 +278,8 @@ impl Car {
 
     pub(crate) fn set_state(&mut self, rb: &mut RigidBody, state: &CarState) {
         self.state = *state;
+        self.seeded_world_wheels = None;
+
         // A state set starts a fresh jump timer and block from the supplied
         // jump flags, as an imported state does.
         self.state.cache.jump_inactive = if state.is_jumping || state.has_jumped {

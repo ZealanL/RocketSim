@@ -38,7 +38,7 @@
 
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::{array::from_fn, path::Path};
 
 use glam::Vec3A;
 use rocketsim::{
@@ -347,6 +347,28 @@ fn apply_bump_cooldown(
     }
 }
 
+/// Take the prior world-wheel set from the seed, not from a new raycast.
+fn recorded_world_wheel_normals(row: &TickRecord, slot: usize) -> Option<[Option<Vec3A>; 4]> {
+    let wheels = &row.car_records[slot].wheels;
+    if wheels.iter().all(|wheel| !wheel.has_contact) {
+        return Some([None; 4]);
+    }
+
+    let contacts = row.replay_state.as_ref()?.cars.get(slot)?.wheel_contacts?;
+    if contacts.iter().zip(wheels).any(|(contact, wheel)| {
+        contact.has_contact != wheel.has_contact
+            || (wheel.has_contact && !Vec3A::from(wheel.contact_normal).is_finite())
+    }) {
+        return None;
+    }
+
+    Some(from_fn(|i| {
+        let contact = contacts[i];
+        (contact.has_contact && contact.has_contact_world_geometry)
+            .then(|| wheels[i].contact_normal.into())
+    }))
+}
+
 /// Fixed RNG seed for a replay window.
 const REPLAY_RNG_SEED: u64 = 0;
 
@@ -414,7 +436,17 @@ impl V3Backend {
         ReplayBackend::restore_body_state(self, seed.row);
         self.apply_seed_pads(seed);
         self.apply_collision_snapshot(seed.row);
-        self.refresh_sticky_gates();
+
+        for (slot, &car_id) in self.car_ids.iter().enumerate() {
+            let Some(car_id) = car_id else {
+                continue;
+            };
+            if let Some(normals) = recorded_world_wheel_normals(seed.row, slot) {
+                self.arena.seed_car_world_wheel_normals(car_id, normals);
+            } else {
+                self.arena.refresh_car_sticky_gate(car_id);
+            }
+        }
 
         let mut states = Vec::with_capacity(seed.cars.len() + 1);
         self.collect_phys_states(&mut states);

@@ -112,6 +112,68 @@ fn sticky_vertical_gravity_sign_matches_native_algebra() {
     println!("maximum sticky-delta vector error: {maximum_error:.9} uu/s");
 }
 
+#[test]
+fn refreshed_prior_wheel_gate_keeps_sticky_force_at_takeoff() {
+    let mut arena = Arena::new(GameMode::TheVoid);
+    let car = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
+    let mut state = CarState::DEFAULT;
+    state.phys.pos = Vec3A::Z * 500.0;
+    state.phys.vel = Vec3A::Z * 300.0;
+
+    // The prior frame had ground support. The current frame has no hits.
+    state.set_contact_flags(true, [true; 4]);
+    arena.seed_car_state(car, state);
+    arena.refresh_car_sticky_gate(car);
+    let mut without_history = arena.clone();
+    without_history.reset_car_transient_contacts(car);
+
+    arena.step_tick();
+    without_history.step_tick();
+
+    let carried = arena.get_car_state(car);
+    let no_history = without_history.get_car_state(car);
+    assert!(!carried.is_on_ground());
+    let delta_z = carried.vel.z - no_history.vel.z;
+    let expected = -NATIVE_STICKY_DELTA_BT_PER_SECOND / UU_TO_BT;
+    assert!((delta_z - expected).abs() < RESIDUAL_TOLERANCE, "{delta_z}");
+}
+
+#[test]
+fn seeded_world_wheel_normals_apply_only_on_the_next_tick() {
+    let mut empty = Arena::new(GameMode::TheVoid);
+    let car = empty.add_car(Team::Blue, CarBodyConfig::OCTANE);
+    let mut state = CarState::DEFAULT;
+    state.phys.pos = Vec3A::Z * 500.0;
+    state.set_contact_flags(true, [true; 4]);
+    empty.seed_car_state(car, state);
+    let mut supported = empty.clone();
+
+    // Supply a prior wall normal, even though there is no wall at this pose.
+    // A known empty world set must ignore the coarse wheel flags.
+    supported.seed_car_world_wheel_normals(car, [Some(Vec3A::X); 4]);
+    empty.seed_car_world_wheel_normals(car, [None; 4]);
+    supported.step_tick();
+    empty.step_tick();
+
+    let empty_motion = empty.get_car_state(car).phys;
+    let delta = supported.get_car_state(car).vel - empty_motion.vel;
+    let expected = -Vec3A::X * (NATIVE_STICKY_DELTA_BT_PER_SECOND / UU_TO_BT);
+    assert!(
+        (delta - expected).length() < RESIDUAL_TOLERANCE,
+        "{delta:?}"
+    );
+    assert!(!supported.get_car_state(car).is_on_ground());
+
+    // Keep the contact history while aligning the two poses and velocities.
+    supported.edit_car_state(car, |state| state.phys = empty_motion);
+    supported.step_tick();
+    empty.step_tick();
+    assert_eq!(
+        supported.get_car_state(car).phys,
+        empty.get_car_state(car).phys
+    );
+}
+
 /// Warm one tick without gravity, then apply gravity and one measured tick.
 ///
 /// Both runs start from the same pose and forward speed above the full-stick

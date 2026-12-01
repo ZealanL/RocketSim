@@ -44,10 +44,9 @@
 //! ## Wheel contact
 //!
 //! The v12 wheel record holds `had_contact` and `has_contact_change_time`.
-//! The current [`CarState`] has no per-wheel previous-contact latch and no
-//! per-wheel contact-change clock. This module does not write wheel state.
-//! The v12 `has_contact_world_geometry` flag is distinct unsupported data and
-//! does not replace the core wheel contact or `is_on_ground`.
+//! This module does not apply either value. The exact replay adapter uses
+//! `has_contact_world_geometry` to restore prior world-wheel normals. That
+//! restore does not replace the core wheel contact or `is_on_ground` flags.
 //!
 //! [`CarState::is_auto_flipping`]: rocketsim::CarState::is_auto_flipping
 //! [`CarState::auto_flip_torque_scale`]: rocketsim::CarState::auto_flip_torque_scale

@@ -93,8 +93,7 @@ struct RestoreCounts {
     /// At least one reset restored captured ball sleep fields.
     /// Native sleep is honored. Captured-build wake parity is not proven.
     ball_sleep_restored: bool,
-    /// Car reset writes that carried the v12 wheel world-contact group.
-    /// The group is reported but not applied.
+    /// Legacy car reset writes that did not apply the v12 wheel contact group.
     wheel_world_ignored: usize,
     /// Extra-hit suppressions at tick count 0. The next step is blocked, but
     /// the step after it is blocked too. Exact one-step suppression is not
@@ -384,7 +383,7 @@ impl V3Backend {
         }
         if counts.wheel_world_ignored > 0 {
             println!(
-                "v3 wheel world contact captured but not replayed: {} car reset writes (core wheel has_contact and is_on_ground authoritative)",
+                "v3 legacy resets without world-wheel restore: {} car resets",
                 counts.wheel_world_ignored,
             );
         }

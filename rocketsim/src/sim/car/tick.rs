@@ -225,7 +225,11 @@ impl Car {
         let refresh_sticky = take(&mut self.refresh_sticky_on_step);
         // On a continuous tick, sticky force and auto-roll use the same
         // previous wheel contacts. Reuse their direction.
-        let prior_up = if refresh_sticky {
+        let prior_up = if let Some((sum, count)) = self.seeded_world_wheels.take() {
+            self.state.cache.world_wheels_prev = count;
+            self.sticky_gate_prev = count != 0;
+            (count != 0).then(|| sum.try_normalize().unwrap_or_else(|| rb.get_up_vector()))
+        } else if refresh_sticky {
             None
         } else if self.sticky_gate_prev {
             Some(self.bullet_vehicle.get_upwards_dir_from_wheel_contacts(rb))

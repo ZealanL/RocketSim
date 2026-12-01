@@ -1244,12 +1244,30 @@ impl Arena {
 
     /// Re-syncs the sticky wheel-contact gate after externally teleporting a car.
     ///
-    /// Also updates the cached previous world-wheel count.
-    /// Call after [`Arena::seed_car_state`] when you restore snapshots mid-drive,
-    /// otherwise the next tick may apply a one-tick sticking artifact.
+    /// Also updates the cached previous world-wheel count. The next step uses
+    /// this gate instead of initializing it from the new wheel hits.
+    /// Call after [`Arena::seed_car_state`] when the prior wheel gate is unknown.
     /// Normal `set_car_controls` + `step_tick` loops don't need this.
     pub fn refresh_car_sticky_gate(&mut self, car_idx: usize) {
         self.cars[car_idx].refresh_sticky_gate(&self.bullet_world);
+    }
+
+    /// Seed the prior world-wheel normals for the next step.
+    ///
+    /// Provide finite world-space normals in wheel order. Use `None` for a
+    /// wheel that did not touch the world. An all-`None` array supplies a
+    /// known empty set. The normals control sticky force and auto-roll only.
+    /// They do not change ground flags, reported ray hits, or suspension.
+    ///
+    /// Call after [`Arena::seed_car_state`]. A state replacement, a contact
+    /// reset, or a refresh of the sticky gate clears this seed. An in-place
+    /// edit or [`Arena::refresh_car_contact_state`] leaves it in place.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `car_idx` is out of bounds or a normal is not finite.
+    pub fn seed_car_world_wheel_normals(&mut self, car_idx: usize, normals: [Option<Vec3A>; 4]) {
+        self.cars[car_idx].seed_world_wheel_normals(normals);
     }
 
     /// Refresh wheel contacts at the current car pose without advancing time.
@@ -1415,7 +1433,8 @@ impl Arena {
     /// grounding, and the world-contact normal. Keeps core state, tuning, and
     /// previous controls. Call [`Arena::refresh_car_contacts`] to query contacts
     /// at the new pose. Also clear persistent manifolds after far teleports.
-    /// Replay following must not call this; it would break contact continuity.
+    /// Do not call this between steps of a continuous replay. Use
+    /// [`Arena::seed_car_world_wheel_normals`] to import a recorded wheel set.
     pub fn reset_car_transient_contacts(&mut self, car_idx: usize) {
         self.cars[car_idx].reset_transient_contacts();
     }
