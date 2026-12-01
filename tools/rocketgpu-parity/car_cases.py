@@ -2,8 +2,9 @@
 
 Each scenario probes one car-side boundary group: body presets, dodge
 directions, flip cancel, the second-jump delay limit, supersonic timer limits,
-boost near-empty and latch behavior, nondefault import state, and control
-clamping and sign edges. Bodies start apart unless a case needs contact.
+boost near-empty and latch behavior, nondefault import state, the pitch-lock
+restart timer, and control clamping and sign edges. Bodies start apart unless a
+case needs contact.
 
 Import with the harness helpers in ``compare.py`` and ``scenario_input.py``.
 """
@@ -687,6 +688,45 @@ def _jump_hold_boundaries() -> Scenario:
     )
 
 
+def _pitch_lock_restart_timer() -> Scenario:
+    rows = (
+        (-1500.0, 0.05, 1),
+        (0.0, 0.31, 1),
+        (1500.0, 0.0, 0),
+    )
+    return _scenario(
+        "car_pitch_lock_restart_timer", 1, 1,
+        [
+            _void_car(
+                y,
+                has_jumped=1,
+                has_double_jumped=double_jumped,
+                flip_time=flip_time,
+                ang_vel=(0.0, 0.05, 0.0),
+            )
+            for y, flip_time, double_jumped in rows
+        ],
+        _constant(Controls(pitch=1.0)),
+        "Three airborne cars have no active flip and full pitch input. "
+        "Flip times 0.05 and 0.31 are inside and outside the restart-timer "
+        "pitch lock. A zero timer is unstarted and does not lock. The bodies "
+        "start apart.",
+        _car_checks(
+            (
+                (1, 0, "ang_vel.y", lambda v: 0.0 < v < 0.05,
+                 "locked pitch damps the seeded angular velocity without command torque"),
+                (1, 1, "ang_vel.y", lambda v: v < 0.0,
+                 "expired lock applies the pitch command torque"),
+                (1, 2, "ang_vel.y", lambda v: v < 0.0,
+                 "an unstarted timer applies the pitch command torque"),
+                (1, 0, "flip_time", lambda v: v > 0.05, "the lock timer advances"),
+                (1, 1, "flip_time", lambda v: v > 0.31, "the expired timer advances"),
+                (1, 2, "flip_time", lambda v: v > 0.0, "the unstarted timer starts"),
+            )
+        ),
+    )
+
+
 def _psyclops_autoflip() -> Scenario:
     upside_down = (1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0)
 
@@ -731,5 +771,6 @@ def scenarios() -> list[Scenario]:
         _control_clamp_and_sign(),
         _air_control_clamp_and_sign(),
         _jump_hold_boundaries(),
+        _pitch_lock_restart_timer(),
         _psyclops_autoflip(),
     ]

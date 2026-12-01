@@ -132,10 +132,10 @@ Use the same suite tier for capture and comparison. Select it on `capture`,
 | --- | ---: | --- |
 | None | 21 | Smoke cases |
 | `--extended` | 42 | Smoke, mesh, demolition, and control cases |
-| `--comprehensive` | 87 | Extended cases plus ball contacts, car-state boundaries, interactions, and Heatseeker |
-| `--comprehensive --snowday-diagnostics` | 90 | The 87 strict cases plus three Snowday diagnostics outside the supported scope |
+| `--comprehensive` | 88 | Extended cases plus ball contacts, car-state boundaries, interactions, and Heatseeker |
+| `--comprehensive --snowday-diagnostics` | 91 | The 88 strict cases plus three Snowday diagnostics outside the supported scope |
 
-`--comprehensive` runs 87 strict cases. Snowday is outside the supported parity
+`--comprehensive` runs 88 strict cases. Snowday is outside the supported parity
 scope. Add `--snowday-diagnostics` to run the three Snowday cases too. The
 comparison stays strict. A Snowday mismatch is a real difference, not an
 accepted result.
@@ -330,7 +330,8 @@ The comprehensive cases add:
   contacts, spin transfer, and a long roll.
 - Ground and aerial ball hits, ball pinches, and simultaneous car contacts.
 - All seven presets under ground and air controls. Dodge direction and
-  cancellation, jump and supersonic boundaries, and nondefault imported state.
+  cancellation, jump and supersonic boundaries, pitch lock after a flip
+  activity change, and nondefault imported state.
 - Big-pad pickup and small-pad refill through observed car boost. Eight-car
   contact and fixed-seed runs with mixed controls.
 - Heatseeker flight after a hit and a wall rebound. These cases use the Soccar

@@ -44,6 +44,8 @@ pub struct Car {
     pub(crate) state: CarState,
     pub(crate) sticky_gate_prev: bool,
     pub(super) refresh_sticky_on_step: bool,
+    /// A flip starts the clock. Landing can reset its time without stopping it.
+    flip_clock_started: bool,
     quantized_controls: QuantizedControls,
 }
 
@@ -134,6 +136,7 @@ impl Car {
             vel_impulse_cache: Vec3A::ZERO,
             sticky_gate_prev: false,
             refresh_sticky_on_step: false,
+            flip_clock_started: false,
             quantized_controls: QuantizedControls::default(),
             state: {
                 let mut state = CarState::from(CarCore::grounded(
@@ -280,6 +283,10 @@ impl Car {
         };
         self.state.cache.jump_blocked = state.has_jumped;
         self.state.cache.jump_cached_ground = self.state.cache.is_on_ground;
+
+        // A positive imported clock carries a phase even with no flip flag.
+        // Do not start the clock on a zero-time seed with no prior flip.
+        self.flip_clock_started = state.flip_time > 0.0 || state.is_flipping || state.has_flipped;
         self.sync_state_to_body(rb);
     }
 
@@ -384,7 +391,8 @@ impl Car {
 
             let pitch_locked = phase.prev_is_flipping
                 || self.state.is_flipping
-                || (self.state.has_flipped && phase.prev_flip_time < flip::PITCHLOCK_EXTRA_TIME);
+                || ((self.state.has_flipped || self.flip_clock_started)
+                    && phase.prev_flip_time < flip::PITCHLOCK_EXTRA_TIME);
             let pitch_torque_scale = if pitch_locked { 0.0 } else { 1.0 };
 
             let axes = rotation.axes();
@@ -538,6 +546,7 @@ impl Car {
 
                 if is_flip_input {
                     self.state.flip_time = 0.0;
+                    self.flip_clock_started = true;
                     self.state.has_flipped = true;
                     self.state.is_flipping = true;
 

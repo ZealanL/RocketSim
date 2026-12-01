@@ -329,9 +329,9 @@ class ComprehensiveSuiteTests(unittest.TestCase):
                 self.assertEqual(version, 2 if s.mode in (0, 1) else 3)
                 self.assertEqual(mode, s.mode)
 
-    def test_comprehensive_strict_tier_keeps_87_supported_cases(self) -> None:
+    def test_comprehensive_strict_tier_keeps_88_supported_cases(self) -> None:
         scenarios = compare.suite_scenarios(extended=False, comprehensive=True)
-        self.assertEqual(len(scenarios), 87)
+        self.assertEqual(len(scenarios), 88)
         names = {scenario.name for scenario in scenarios}
         self.assertIn("thevoid_tiny_controls_quantized_zero", names)
         self.assertFalse(any(s.mode == compare.mode_cases.SNOWDAY for s in scenarios))
@@ -352,7 +352,7 @@ class ComprehensiveSuiteTests(unittest.TestCase):
             comprehensive=True,
             snowday_diagnostics=True,
         )
-        self.assertEqual(len(diagnostics), 90)
+        self.assertEqual(len(diagnostics), 91)
         self.assertEqual(
             {scenario.name for scenario in diagnostics}, supported_names | snowday_names
         )
