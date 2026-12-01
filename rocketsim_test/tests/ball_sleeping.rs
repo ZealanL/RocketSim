@@ -2,8 +2,8 @@ use std::sync::Once;
 
 use glam::{Mat3A, Vec3A};
 use rocketsim::{
-    ActivationState, Arena, ArenaConfig, BallRotationMode, BallState, CarBodyConfig, GameMode,
-    MutatorConfig, Team,
+    ActivationState, Arena, ArenaConfig, ArenaEvent, BallRotationMode, BallState, CarBodyConfig,
+    GameMode, MutatorConfig, Team,
 };
 
 fn ensure_collision_meshes() {
@@ -503,6 +503,33 @@ fn locked_ball_rotation_does_not_apply_to_snowday_puck() {
         first, second,
         "the Snowday puck must keep integrating rotation"
     );
+}
+
+#[test]
+fn snowday_puck_lands_on_its_flat_face() {
+    ensure_collision_meshes();
+    let mut arena = Arena::new(GameMode::Snowday);
+
+    arena.edit_ball_state(|ball| {
+        ball.phys.pos = Vec3A::Z * 160.0;
+        ball.wake();
+    });
+
+    // Drop the puck on its flat face. A sphere of the same radius would hit
+    // with its center more than 100 uu above the floor.
+    for _ in 0..120 {
+        let hit_floor = arena.step_tick().iter().any(|event| {
+            matches!(event, ArenaEvent::BallHitWorld(hit) if hit.contact_normal.z.abs() > 0.99)
+        });
+
+        if hit_floor {
+            let height = arena.get_ball_state().pos.z;
+            assert!((20.0..60.0).contains(&height), "puck height: {height}");
+            return;
+        }
+    }
+
+    panic!("the puck did not hit the floor");
 }
 
 #[test]

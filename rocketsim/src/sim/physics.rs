@@ -169,7 +169,7 @@ pub struct ContactPoint {
     pub applied_impulse: f32,
     /// True when the arena marked this contact for special solver treatment.
     ///
-    /// The arena sets this flag for a ball contact with static world geometry.
+    /// The arena sets this flag for a spherical ball contact with static world geometry.
     pub is_special: bool,
 }
 

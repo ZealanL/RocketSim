@@ -15,6 +15,7 @@ use crate::{
                 quad_ray_callbacks::{QuadRayCallback, QuadRayResultCallback},
             },
             narrowphase::persistent_manifold::{ContactAddedCallback, PersistentManifold},
+            shapes::collision_shape::CollisionShapes,
         },
         dynamics::rigid_body::Impulse,
     },
@@ -337,11 +338,14 @@ impl DiscreteDynamicsWorld {
             &mut self.collision_world.dispatcher1.active_manifolds,
         );
 
-        let ball_only = self.ball_only
-            && self.dynamic_body_idcs.len() == 1
-            && self.collision_world.collision_objs[self.dynamic_body_idcs[0]].user_idx
-                == UserInfoType::Ball;
-        self.solver.skip_separated_special_rows = ball_only;
+        // The fast solver processes one synthetic velocity row. A puck can
+        // have multiple normal rows that must support it at the same time.
+        let single_ball = self.ball_only && self.dynamic_body_idcs.len() == 1;
+        self.solver.skip_separated_special_rows = single_ball && {
+            let body = &self.collision_world.collision_objs[self.dynamic_body_idcs[0]];
+            body.user_idx == UserInfoType::Ball
+                && matches!(body.get_collision_shape(), CollisionShapes::Sphere(_))
+        };
         self.solve_constraints(time_step);
         self.integrate_trans(time_step);
         self.update_activation_state(time_step);

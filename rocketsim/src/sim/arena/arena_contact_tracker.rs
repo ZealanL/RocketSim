@@ -10,6 +10,7 @@ use crate::{
                 manifold_point::ManifoldPoint,
                 persistent_manifold::{ContactAddedCallback, PersistentManifold},
             },
+            shapes::collision_shape::CollisionShapes,
         },
         dynamics::rigid_body::RigidBody,
     },
@@ -194,7 +195,10 @@ impl ContactAddedCallback for ArenaContactTracker {
         } else if user_idx_a == UserInfoType::Ball
             && user_idx_b == UserInfoType::None
             && body_b.is_static_obj()
+            && matches!(body_a.get_collision_shape(), CollisionShapes::Sphere(_))
         {
+            // The special solver puts the contact lever on the normal axis.
+            // A puck needs its actual rim contact to generate torque.
             manifold_point.is_special = true;
         }
 
