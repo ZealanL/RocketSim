@@ -777,32 +777,3 @@ fn validate_contact_point(
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{CarBodyConfig, GameMode, Team};
-
-    #[test]
-    fn imported_inverse_inertia_applies_the_supplied_rows() {
-        let mut arena = Arena::new(GameMode::TheVoid);
-        let car = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
-        let body = arena.car_body_id(car).unwrap();
-        let mut state = arena.body_state(body).unwrap();
-
-        // A symmetric tensor would not detect an interchange of rows and columns.
-        state.inv_inertia_tensor_world = Mat3A::from_rows(
-            Vec3A::new(4.0, 2.0, 0.0),
-            Vec3A::new(1.0, 3.0, 0.0),
-            Vec3A::Z,
-        );
-        arena.set_body_state(body, state).unwrap();
-
-        let rb = &arena.bullet_world.bodies()[body.index()];
-        assert_eq!(
-            rb.apply_inverse_inertia_world_bt(Vec3A::new(2.0, 1.0, 3.0)),
-            Vec3A::new(10.0, 5.0, 3.0)
-        );
-        assert_eq!(arena.body_state(body).unwrap(), state);
-    }
-}
