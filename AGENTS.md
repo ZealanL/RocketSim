@@ -15,6 +15,7 @@ This is a Rust 2024 workspace. The minimum Rust version is set in `Cargo.toml`.
 - `rocketsim_vis/`: Simulation attachment, retained debug drawings, protocol,
   and network transport. Do not add viewer graphics dependencies here.
 - `rocketsim_viewer/`: Separate OpenGL viewer, cameras, input, and settings.
+- `rocketsim_py/`: PyO3 bindings, Python guides, examples, and wheel tests.
 - `tools/`: Screenshot review, input integration, and CI tools.
 - `target/`: Build output and local validation artifacts. Do not commit them.
 
@@ -49,6 +50,26 @@ Keep these boundaries:
   frame clones and unchanged geometry uploads.
 - Preserve deterministic behavior. For physics changes, compare results with
   fixed seeds and the relevant bundled recordings.
+
+## Python bindings
+
+- Keep the public import and PyPI project name `rocketsim`. Keep the PyO3
+  extension private. Expose types, units, ownership rules, and errors in the
+  Python API. Update `rocketsim_py/docs/` and the relevant examples with it.
+- Keep the Python wheels headless. Do not add C++ or graphics dependencies.
+  Do not include a viewer executable, viewer assets, or collision meshes.
+- Support regular CPython 3.11 and later. Preserve free-threaded CPython
+  support. Do not use the GIL to guard native state. Keep each arena and step
+  buffer set exclusive during a call. Detach from Python for long native work.
+- Build wheels with the Maturin `python-dist` profile. It must unwind Rust
+  panics. Validate expected input errors before they reach a panic.
+- Use `uv` for Python tests. Start with `uv run pytest` in `rocketsim_py/`.
+  Verify affected APIs against an installed wheel. For threading changes,
+  include a free-threaded interpreter and check that import leaves the GIL off.
+  Use `TheVoid` and loopback tests unless the change needs a display or meshes.
+- Use the tag workflow and trusted publishers for the Python package and
+  headless Rust crates. Do not add registry secrets. Keep package publishing
+  independent of the viewer binary build. See `tools/ci/README.md`.
 
 ## Protocol and retained scenes
 

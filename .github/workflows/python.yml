@@ -1,0 +1,180 @@
+name: Python
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/python.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rocketsim/**"
+      - "rocketsim_vis/**"
+      - "rocketsim_py/**"
+  pull_request:
+    paths:
+      - ".github/workflows/python.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rocketsim/**"
+      - "rocketsim_vis/**"
+      - "rocketsim_py/**"
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The python- prefix keeps this group separate from release-<ref>.
+concurrency:
+  group: python-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  wheel:
+    name: Wheel (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-x86_64, os: ubuntu-22.04, build: "3.11", wheel: "*-cp311-abi3-*.whl", tests: "3.11 3.12 3.13 3.14", free_threaded: "0"}
+          - {name: windows-x86_64, os: windows-2022, build: "3.11", wheel: "*-cp311-abi3-*.whl", tests: "3.11 3.14", free_threaded: "0"}
+          - {name: macos-x86_64, os: macos-15-intel, build: "3.11", wheel: "*-cp311-abi3-*.whl", tests: "3.11 3.14", free_threaded: "0"}
+          - {name: macos-arm64, os: macos-15, build: "3.11", wheel: "*-cp311-abi3-*.whl", tests: "3.11 3.14", free_threaded: "0"}
+          - {name: linux-x86_64-3.14t, os: ubuntu-22.04, build: "3.14t", wheel: "*-cp314-cp314t-*.whl", tests: "3.14t", free_threaded: "1"}
+          - {name: linux-x86_64-3.15t, os: ubuntu-22.04, build: "3.15t", wheel: "*-abi3t*.whl", tests: "3.15t", free_threaded: "1"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ startsWith(matrix.os, 'macos') && '11.0' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.95.0"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: python-${{ matrix.name }}
+          lookup-only: true
+
+      - name: Build wheel
+        run: |
+          set -euo pipefail
+          uv python install "${{ matrix.build }}"
+          uvx --from 'maturin>=1.15,<2' maturin build --locked --compatibility pypi \
+            --manifest-path rocketsim_py/Cargo.toml \
+            --interpreter "$(uv python find "${{ matrix.build }}")" \
+            --out "$RUNNER_TEMP/dist"
+          shopt -s nullglob
+          wheels=("$RUNNER_TEMP/dist"/${{ matrix.wheel }})
+          [ ${#wheels[@]} -eq 1 ] || { echo "Expected one ${{ matrix.wheel }}"; ls -1 "$RUNNER_TEMP/dist"; exit 1; }
+          echo "WHEEL=${wheels[0]}" >> "$GITHUB_ENV"
+
+      - name: Test installed wheel
+        run: |
+          set -euo pipefail
+          compgen -G "$GITHUB_WORKSPACE/rocketsim_py/tests/test_*.py" >/dev/null \
+            || { echo "No pytest files in rocketsim_py/tests"; exit 1; }
+          for version in ${{ matrix.tests }}; do
+            uv python install "$version"
+            venv="$RUNNER_TEMP/venv-$version"
+            uv venv --python "$version" "$venv"
+            uv pip install --python "$venv" "$WHEEL" "pytest>=8,<10"
+            ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python -m pytest -q "$GITHUB_WORKSPACE/rocketsim_py/tests" )
+            if [ "${{ matrix.free_threaded }}" = "1" ]; then
+              # Do not set PYTHON_GIL or -Xgil. A real import must keep the GIL off.
+              ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python -c "import sys, rocketsim; assert sys._is_gil_enabled() is False, 'import enabled the GIL'" )
+            fi
+          done
+          for example in simulate.py viewer_loopback.py; do
+            path="$GITHUB_WORKSPACE/rocketsim_py/examples/$example"
+            if [ -f "$path" ]; then
+              ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python "$path" )
+            fi
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-wheel-${{ matrix.name }}
+          path: ${{ runner.temp }}/dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  sdist:
+    name: Source distribution (linux-x86_64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.95.0"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+
+      - name: Build sdist and wheel outside the checkout
+        run: |
+          set -euo pipefail
+          uv python install 3.11
+          uvx --from 'maturin>=1.15,<2' maturin sdist \
+            --manifest-path rocketsim_py/Cargo.toml \
+            --out "$RUNNER_TEMP/sdist"
+          shopt -s nullglob
+          sdists=("$RUNNER_TEMP/sdist"/*.tar.gz)
+          [ ${#sdists[@]} -eq 1 ] || { echo "Expected one sdist"; exit 1; }
+          sdist="${sdists[0]}"
+          tar -tzf "$sdist" > "$RUNNER_TEMP/sdist-files.txt"
+          if grep -Eqi '(^|/)(collision_meshes|models|assets)/|\.(cmf|obj|fbx|dae|gltf|glb)$' "$RUNNER_TEMP/sdist-files.txt"; then
+            echo "The sdist contains external assets."
+            exit 1
+          fi
+          for required in 'Cargo.lock$' 'pyproject.toml$' 'rocketsim_py/Cargo.toml$' 'python/rocketsim/__init__.py$'; do
+            grep -Eq "$required" "$RUNNER_TEMP/sdist-files.txt" || { echo "The sdist is missing $required"; exit 1; }
+          done
+          src="$RUNNER_TEMP/sdist-src"
+          mkdir -p "$src" "$RUNNER_TEMP/dist-sdist"
+          tar -xzf "$sdist" -C "$src" --strip-components=1
+          # The sdist workspace is smaller, so Cargo must prune the lock.
+          uvx --from 'maturin>=1.15,<2' maturin build --compatibility pypi \
+            --manifest-path "$src/rocketsim_py/Cargo.toml" \
+            --interpreter "$(uv python find 3.11)" \
+            --out "$RUNNER_TEMP/dist-sdist"
+          wheels=("$RUNNER_TEMP/dist-sdist"/*-cp311-abi3-*.whl)
+          [ ${#wheels[@]} -eq 1 ] || { echo "Expected one cp311-abi3 wheel"; exit 1; }
+          echo "SDIST_WHEEL=${wheels[0]}" >> "$GITHUB_ENV"
+
+      - name: Test the source-built wheel
+        run: |
+          set -euo pipefail
+          compgen -G "$GITHUB_WORKSPACE/rocketsim_py/tests/test_*.py" >/dev/null \
+            || { echo "No pytest files in rocketsim_py/tests"; exit 1; }
+          venv="$RUNNER_TEMP/venv-sdist"
+          uv venv --python 3.11 "$venv"
+          uv pip install --python "$venv" "$SDIST_WHEEL" "pytest>=8,<10"
+          ( cd "$RUNNER_TEMP" && uv run --no-project --python "$venv" -- python -m pytest -q "$GITHUB_WORKSPACE/rocketsim_py/tests" )
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-sdist
+          path: ${{ runner.temp }}/sdist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7

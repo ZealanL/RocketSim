@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify RocketSim release archives."""
+"""Check release metadata and build or verify RocketSim release archives."""
 
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ TARGETS = (
 BINARIES = ("rocketsim-viewer",)
 ARCHIVE_FILES = ("LICENSE", "LICENSES.md", "README.md", "MODEL_LICENSE_README.md")
 PKG_URL = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }{ archive-suffix }"
+PYTHON_DISTRIBUTION = "rocketsim"
+PYTHON_PROJECT = Path("rocketsim_py") / "pyproject.toml"
+BINDING_MANIFEST = Path("rocketsim_py") / "Cargo.toml"
 
 
 class ReleaseError(Exception):
@@ -42,6 +45,13 @@ def _manifest_version(path: Path, version: str) -> dict:
     return package
 
 
+def _inherited_version(path: Path) -> dict:
+    package = _load_toml(path).get("package", {})
+    if package.get("version") != {"workspace": True}:
+        raise ReleaseError(f"Package version must inherit the workspace version: {path}")
+    return package
+
+
 def package_version(root: Path) -> str:
     workspace = _load_toml(root / "Cargo.toml").get("workspace", {}).get("package", {})
     version = workspace.get("version")
@@ -51,6 +61,31 @@ def package_version(root: Path) -> str:
     _manifest_version(root / "rocketsim" / "Cargo.toml", version)
     _manifest_version(root / "rocketsim_vis" / "Cargo.toml", version)
     _manifest_version(root / "rlbot-rocketsim" / "Cargo.toml", version)
+    return version
+
+
+def python_distribution_version(root: Path) -> str:
+    """Check the Python distribution metadata and return its version.
+
+    Maturin checks PEP 440 compliance when it builds the distribution. This
+    function rejects only a missing name, a missing version, or a dynamic
+    version. The Python version is independent of the Rust workspace version.
+    """
+    path = root / PYTHON_PROJECT
+    project = _load_toml(path).get("project", {})
+    name = project.get("name")
+    if name != PYTHON_DISTRIBUTION:
+        raise ReleaseError(
+            f"Python project name must be {PYTHON_DISTRIBUTION!r}, got {name!r}: {path}"
+        )
+    dynamic = project.get("dynamic", [])
+    if not isinstance(dynamic, list):
+        raise ReleaseError(f"Python project dynamic field must be an array: {path}")
+    if "version" in dynamic:
+        raise ReleaseError(f"Python project version must be explicit: {path}")
+    version = project.get("version")
+    if not isinstance(version, str) or not version:
+        raise ReleaseError(f"Python project version is missing: {path}")
     return version
 
 
@@ -87,6 +122,8 @@ def _expected_members(target: str) -> set[str]:
 
 def check(root: Path, tag: str | None = None) -> str:
     version = package_version(root)
+    _inherited_version(root / BINDING_MANIFEST)
+    python_distribution_version(root)
     if tag is not None and tag != f"v{version}":
         raise ReleaseError(f"Tag must be v{version}, got {tag}")
     viewer_path = root / "rocketsim_viewer" / "Cargo.toml"

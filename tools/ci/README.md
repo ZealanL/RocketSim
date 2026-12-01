@@ -1,10 +1,14 @@
-# GitHub Actions and releases
+# CI, package publication, and viewer releases
+
+A `v0.*` tag starts `.github/workflows/release.yml`. The workflow publishes
+Python and headless Rust packages without waiting for the viewer build. It
+publishes the viewer crate after you review and publish the GitHub release.
 
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on branch pushes and pull requests. You can
 also run it from the GitHub Actions page. The release workflow calls the same
-checks before it builds release binaries.
+checks before it builds viewer archives.
 
 The checks include:
 
@@ -12,7 +16,6 @@ The checks include:
 - Workspace compilation on Rust 1.95, the minimum supported Rust version.
 - A core-library build without default features.
 - Tests on Linux, Windows, and Apple Silicon macOS.
-
 - Documentation tests and a headless viewer `--help` check.
 - Release metadata, archive-tool, and mesh-fixture tests.
 - Core and RLBot adapter source-package verification.
@@ -31,6 +34,137 @@ The jobs use the root `Cargo.lock` with `--locked`. Keep this file in Git.
 GitHub Actions dependencies are pinned to commit IDs. Update the IDs when you
 update the corresponding actions.
 
+---
+
+## Package publication
+
+The Python and headless Rust jobs share tag validation. Neither job waits for
+the other or for the viewer. The viewer crate job waits for the headless crates
+and the verified viewer archives. The registries do not share a transaction.
+
+| Lane | Registry | Environment | Packages | Version source |
+| --- | --- | --- | --- | --- |
+| Python | PyPI | `pypi` | `rocketsim` distribution | `rocketsim_py/pyproject.toml` |
+| Headless Rust | crates.io | `crates-io` | `rocketsim`, `rocketsim_vis`, `rlbot-rocketsim` | workspace `Cargo.toml` |
+| Viewer crate | crates.io | `crates-io-viewer` | `rocketsim_viewer` | workspace `Cargo.toml` |
+
+### Python lane
+
+The Python job uses the reusable wheel and sdist checks in
+`.github/workflows/python.yml`. It publishes the `rocketsim` distribution with
+Trusted Publishing. It does not download or run a viewer binary.
+
+The Python version is `3.0.0a1`. The Rust workspace version is `0.4.0`. The
+two numbers are independent. Do not change one to match the other. The tag
+always uses the Rust form, such as `v0.4.0`.
+
+The Python version does not change with every Rust tag. PyPI rejects a second
+upload of the same version. Change `project.version` before a release that
+publishes new Python files.
+
+`release.py check` rejects a distribution name other than `rocketsim`, a
+missing version, and a `dynamic` version. Maturin validates PEP 440 when it
+builds the distribution. The checker adds no Python dependency.
+
+### Rust lane
+
+A preflight job runs `cargo publish --dry-run` without OIDC. The dry run checks
+the packages without a registry token. The crates.io job then exchanges the
+OIDC token. Cargo publishes `rocketsim` before its dependents, `rocketsim_vis`
+and `rlbot-rocketsim`.
+
+The publish step uses `--no-verify` because the preflight already built the
+packages. Build scripts cannot read the short-lived token.
+
+The binding crate `rocketsim_py` is not published. It has `publish = false`
+and builds a native extension library. `release.py check` requires its version
+to inherit the workspace version.
+
+The viewer has a separate job. The Linux viewer build verifies the packaged
+crate without a registry token. The publisher checks that the reviewed GitHub
+release is public before it requests a token.
+
+### Trusted publisher registration
+
+Register each package against the repository that creates the tag. The
+canonical repository is `ZealanL/RocketSim`. A fork must register the fork
+owner and repository name. The canonical registration does not authorize a
+fork. The fork owner must also control the registry packages. Registry
+ownership does not follow a GitHub fork.
+
+PyPI:
+
+1. Sign in as an owner of the `rocketsim` project.
+2. Open the project, then select `Publishing`.
+3. Add a GitHub publisher with owner `ZealanL`, repository `RocketSim` (or the
+   fork), workflow `release.yml`, and environment `pypi`.
+
+crates.io:
+
+1. Sign in as an owner of the crate.
+2. Open the crate `Settings`, then select `Trusted Publishing`.
+3. Add a GitHub publisher with owner `ZealanL`, repository `RocketSim` (or the
+   fork), and workflow `release.yml`.
+4. Use environment `crates-io` for `rocketsim`, `rocketsim_vis`, and
+   `rlbot-rocketsim`. Use environment `crates-io-viewer` for `rocketsim_viewer`.
+
+Use the workflow filename only, `release.yml`. Do not enter the
+`.github/workflows/` path.
+
+PyPI creates a new project from a pending publisher. The `rocketsim` project
+already exists with 2.x releases, so add a publisher to that project instead.
+`3.0.0a1` is a new, higher version.
+
+crates.io requires an existing crate. Publish a new crate one time with an
+owner API token from a local machine before you add its trusted publisher.
+All four crates in the workflow already have crates.io releases.
+
+Do not store a registry token in the repository or its secrets. PyPI trusts the
+OIDC identity from the `pypi` environment. The
+`rust-lang/crates-io-auth-action` step exchanges the OIDC token for a 30-minute
+crates.io token.
+
+### Environment protection
+
+Create the GitHub environments `pypi`, `crates-io`, and `crates-io-viewer`
+before the first release. Under **Selected branches and tags**, add a **tag**
+rule for `v0.*`. A branch rule for `v3-rust` does not match a tag push. Protect
+creation and updates of release tags so only release maintainers can push them.
+
+Require reviewers for `crates-io-viewer`. This keeps the viewer job on hold
+while you review and publish the draft. You can also require reviewers for the
+other environments independently.
+
+Only the publishing jobs have `id-token: write`. Only the viewer draft job
+has `contents: write`. Do not add a personal access token.
+
+### Recover a partial publication
+
+A partial publication is a normal failure mode. PyPI and crates.io do not share
+a transaction.
+
+1. Do not move the tag. Do not delete the tag. Do not force-push it.
+2. Check the version that already exists:
+
+   ```sh
+   curl -fsS https://pypi.org/pypi/rocketsim/3.0.0a1/json
+   curl -fsS -A 'RocketSim release check' https://crates.io/api/v1/crates/rocketsim/0.4.0
+   ```
+
+   A `404` response means the version is absent. The crates.io API rejects a
+   request without a `User-Agent` header.
+3. Compare the PyPI file list with the tested workflow artifacts. Upload
+   only missing files. PyPI does not let you overwrite an uploaded file.
+4. On crates.io, publish only missing crate versions. If `rocketsim` already
+   exists, leave it in place and publish the missing dependent crates.
+5. Use a local token for a manual repair if needed. Do not store the token in
+   the repository.
+
+Re-run a failed publish job only if it did not upload any files or crates.
+Use a new tag for a new version.
+
+---
+
 ## RLBot adapter package
 
 The `rlbot-rocketsim` adapter inherits the workspace version. Its `rocketsim`
@@ -45,8 +179,8 @@ cargo package --locked -p rocketsim -p rlbot-rocketsim
 The release metadata check rejects an adapter package or dependency version
 that differs from the workspace version.
 
-Publish the adapter after the matching `rocketsim` version is on crates.io. The
-current workflows do not publish it.
+The crates.io lane publishes the adapter after `rocketsim` and `rocketsim_vis`.
+For a manual publish, use the same order.
 
 ## Collision mesh fixtures
 
@@ -101,51 +235,45 @@ has a SHA-256 checksum file. The draft release also has a `SHA256SUMS` file.
 5. Push a version tag that exactly matches the workspace version. For example:
 
    ```sh
-   git tag -a v0.3.0 -m "RocketSim 0.3.0"
-   git push origin v0.3.0
+   git tag -a v0.4.0 -m "RocketSim 0.4.0"
+   git push origin v0.4.0
    ```
 
-`.github/workflows/release.yml` accepts `v0.*` tags. It checks the version,
-runs CI, and builds all four targets with Rust 1.95. It tests the viewer's
-`--version` and `--help` output without opening a window. It then checks the
-archive contents and checksums before it creates a draft GitHub Release.
+Tag a commit from `v3-rust` that contains `release.yml` and the reusable
+`ci.yml` and `python.yml` workflows under `.github/workflows/`. GitHub reads
+those files from the tagged commit. They do not need to be on the default
+branch. The workflow uses a tag push, not `workflow_dispatch`.
+
+The workflow checks the version, runs CI, starts the Python and headless Rust
+jobs, and builds all four viewer targets with Rust 1.95. It tests `--version`
+and `--help` without opening a window. It checks the archive contents and
+checksums before it creates or updates a draft GitHub release.
+
+The tag must equal `v` plus the workspace version. It does not contain the
+Python version. One tag can publish Python `3.0.0a1` and Rust `0.4.0`.
+
+A failure in the Python lane does not stop the Rust lane. A failure in the Rust
+lane does not stop the Python lane.
 
 The workflow can update an existing draft. It refuses to replace assets on
 a published release. Do not move a published version tag to another commit.
 
-Only the draft-release job has `contents: write` permission. It uses the
-repository's automatic `GITHUB_TOKEN`. No personal access token or crates.io
-secret is needed by these workflows. Repository or organization policies must
-permit the workflow to create releases.
+The publication jobs use `id-token: write`. Only the draft-release job has
+`contents: write`. It uses the repository's automatic `GITHUB_TOKEN`.
+Repository or organization policies must permit the workflow to create
+releases.
 
-## Publish the release
-
-The workflow does not publish crates or publish the draft automatically.
+## Publish the viewer release
 
 1. Review the draft assets and all license notices. Resolve the unconfirmed
    texture terms and shader attribution recorded in
    [`LICENSES.md`](../../rocketsim_viewer/LICENSES.md) before redistribution.
-2. Publish the library crates in dependency order:
+2. Publish the draft GitHub release. Mark prerelease versions as prereleases.
+3. In the tag's Actions run, approve the `crates-io-viewer` deployment. The
+   job publishes `rocketsim_viewer` to crates.io after the headless crates.
 
-   ```sh
-   cargo publish --locked -p rocketsim
-   cargo publish --locked -p rocketsim_vis
-   ```
-
-3. Publish the draft GitHub Release. Mark prerelease versions as prereleases.
-4. Publish the viewer crate after its dependencies are available on crates.io:
-
-   ```sh
-   cargo publish --locked -p rocketsim_viewer
-   ```
-
-5. Publish the adapter after the matching `rocketsim` release is on crates.io:
-
-   ```sh
-   cargo publish --locked -p rlbot-rocketsim
-   ```
-
-   The workflows do not publish it now.
+If the viewer job fails because the release is still a draft, publish the
+reviewed release and re-run that job. Do not move or push the tag again.
 
 The public GitHub assets must be available before users install the viewer
 with `cargo binstall`. Its metadata uses this URL pattern:
@@ -161,21 +289,30 @@ Third-party QuickInstall downloads are disabled for this package.
 Verify the published installation with:
 
 ```sh
-cargo binstall rocketsim_viewer --version 0.3.0
+cargo binstall rocketsim_viewer --version 0.4.0
 rocketsim-viewer --version
+```
+
+Verify the Python distribution and the headless crates:
+
+```sh
+uv pip install rocketsim==3.0.0a1
+cargo info rocketsim@0.4.0
+cargo info rocketsim_vis@0.4.0
+cargo info rlbot-rocketsim@0.4.0
 ```
 
 ## Local checks
 
-Use Python 3.12 or later for the helper scripts.
+Use Python 3.12 or later for the helper scripts. `uv` selects the interpreter.
 
 ```sh
-cargo fmt --all -- --check
+cargo +nightly fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets -- --test-threads=1
 cargo test --locked --workspace --doc
-python3 -m unittest discover -s tools/ci -v
-python3 tools/ci/release.py check
+uv run --no-project python -m unittest discover -s tools/ci -v
+uv run --no-project python tools/ci/release.py check
 ```
 
 The Rust tests need the collision meshes at `collision_meshes/`.
@@ -184,7 +321,7 @@ To build and package a native Linux archive:
 
 ```sh
 cargo +1.95 build --locked --profile dist -p rocketsim_viewer --bin rocketsim-viewer --target x86_64-unknown-linux-gnu
-python3 tools/ci/release.py package --target x86_64-unknown-linux-gnu
+uv run --no-project python tools/ci/release.py package --target x86_64-unknown-linux-gnu
 ```
 
 The helper writes the archive and checksum into `dist/`. It does not upload

@@ -79,6 +79,17 @@ pkg-fmt = "zip"
             'rocketsim = { path = "../rocketsim", version = "0.3.0" }\n',
             encoding="utf-8",
         )
+        binding = self.root / "rocketsim_py"
+        binding.mkdir()
+        (binding / "Cargo.toml").write_text(
+            '[package]\nname = "rocketsim_py"\nversion.workspace = true\n'
+            'publish = false\n',
+            encoding="utf-8",
+        )
+        (binding / "pyproject.toml").write_text(
+            '[project]\nname = "rocketsim"\nversion = "3.0.0a1"\n',
+            encoding="utf-8",
+        )
         (self.root / "LICENSE").write_text("license", encoding="utf-8")
 
     def _binary_file_names(self, target):
@@ -109,6 +120,45 @@ pkg-fmt = "zip"
 
     def test_check_accepts_feature_gated_benchmark(self):
         self.assertEqual(release.check(self.root, "v0.3.0"), "0.3.0")
+
+    def test_check_accepts_independent_python_version(self):
+        self.assertEqual(release.package_version(self.root), "0.3.0")
+        self.assertEqual(release.python_distribution_version(self.root), "3.0.0a1")
+        self.assertEqual(release.check(self.root, "v0.3.0"), "0.3.0")
+
+    def test_check_requires_inherited_binding_version(self):
+        (self.root / "rocketsim_py" / "Cargo.toml").write_text(
+            '[package]\nname = "rocketsim_py"\nversion = "0.3.0"\n'
+            'publish = false\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(release.ReleaseError, "must inherit"):
+            release.check(self.root)
+
+    def test_check_rejects_wrong_python_distribution_name(self):
+        path = self.root / "rocketsim_py" / "pyproject.toml"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                'name = "rocketsim"', 'name = "rocketsim_py"'
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(release.ReleaseError, "Python project name"):
+            release.check(self.root)
+
+    def test_check_requires_explicit_python_version(self):
+        path = self.root / "rocketsim_py" / "pyproject.toml"
+        cases = [
+            ("missing", "", "version is missing"),
+            ("dynamic", 'dynamic = ["version"]\n', "must be explicit"),
+        ]
+        for label, field, error in cases:
+            with self.subTest(label=label):
+                path.write_text(
+                    f'[project]\nname = "rocketsim"\n{field}', encoding="utf-8"
+                )
+                with self.assertRaisesRegex(release.ReleaseError, error):
+                    release.check(self.root)
 
     def test_check_rejects_wrong_tag(self):
         with self.assertRaisesRegex(release.ReleaseError, "Tag must be"):
