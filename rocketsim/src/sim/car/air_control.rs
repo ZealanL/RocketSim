@@ -8,8 +8,9 @@
 
 use std::f32::consts::PI;
 
-use glam::{Mat3A, Vec3A};
+use glam::Vec3A;
 
+use super::inertia::world_inertia_columns;
 use crate::{
     bullet::dynamics::rigid_body::{Impulse, RigidBody},
     consts::TICK_TIME,
@@ -124,32 +125,4 @@ pub(crate) fn apply_world_torque(body: &mut RigidBody, torque: Vec3A) {
     let angular_delta = inverse_inertia * torque_bt * TICK_TIME;
 
     body.add_impulse(Impulse::Angular(angular_delta), false, true);
-}
-
-/// Return the columns of the world inertia tensor.
-///
-/// `inverse_inertia` is the world inverse inertia tensor in column-major
-/// storage. Each stored column holds one row of the tensor in the torque-path
-/// order. A zero determinant gives zero columns.
-fn world_inertia_columns(inverse_inertia: Mat3A) -> Mat3A {
-    let a = inverse_inertia.x_axis;
-    let b = inverse_inertia.y_axis;
-    let c = inverse_inertia.z_axis;
-
-    let a_yzx = Vec3A::new(a.y, a.z, a.x);
-    let a_zxy = Vec3A::new(a.z, a.x, a.y);
-    let b_yzx = Vec3A::new(b.y, b.z, b.x);
-    let b_zxy = Vec3A::new(b.z, b.x, b.y);
-    let c_yzx = Vec3A::new(c.y, c.z, c.x);
-    let c_zxy = Vec3A::new(c.z, c.x, c.y);
-
-    let x0 = b_yzx * c_zxy - b_zxy * c_yzx;
-    let x1 = c_yzx * a_zxy - c_zxy * a_yzx;
-    let x2 = a_yzx * b_zxy - a_zxy * b_yzx;
-
-    let p = a * x0;
-    let det = (p.x + p.y) + p.z;
-    let scale = if det != 0.0 { 1.0 / det } else { 0.0 };
-
-    Mat3A::from_cols(x0 * scale, x1 * scale, x2 * scale)
 }

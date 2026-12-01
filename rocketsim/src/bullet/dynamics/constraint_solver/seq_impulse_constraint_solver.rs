@@ -5,8 +5,7 @@ use crate::bullet::{
     collision::narrowphase::{
         manifold_point::ManifoldPoint, persistent_manifold::PersistentManifold,
     },
-    dynamics::rigid_body::{ActivationState, CollisionFlags, RigidBody},
-    linear_math::{integrate_trans, integrate_trans_no_rot},
+    dynamics::rigid_body::{ActivationState, RigidBody},
 };
 
 /// Hold one flagged sample for the per-body accumulator.
@@ -640,24 +639,12 @@ impl SeqImpulseConstraintSolver {
             solver.ang_vel += solver.delta_ang_vel;
 
             if solver.push_vel.length_squared() != 0.0 || solver.turn_vel.length_squared() != 0.0 {
-                let mut world_trans = *body.get_world_trans();
-                let mut world_rot = body.get_world_rot();
-                if body.collision_flags & CollisionFlags::NoAngularMotion != 0 {
-                    integrate_trans_no_rot(
-                        &mut world_trans.translation,
-                        solver.push_vel,
-                        time_step,
-                    );
-                } else {
-                    integrate_trans(
-                        &mut world_trans,
-                        &mut world_rot,
-                        solver.push_vel,
-                        solver.turn_vel * contact_solver_info::SPLIT_IMPULSE_TURN_ERP,
-                        time_step,
-                    );
-                }
-
+                let (world_trans, world_rot) = body.integrate_motion(
+                    solver.push_vel,
+                    solver.turn_vel * contact_solver_info::SPLIT_IMPULSE_TURN_ERP,
+                    time_step,
+                    body.applies_split_turn(),
+                );
                 body.set_world_trans_and_rot(world_trans, world_rot);
             }
 

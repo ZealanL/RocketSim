@@ -7,7 +7,9 @@ use fastrand::Rng;
 use glam::{Affine3A, EulerRot, Mat3A, Vec3A};
 
 use super::{
+    air_control,
     car_controls::{quantize_axis_input, quantize_axis_inputs},
+    inertia::torque_delta_transposed,
     tick::{CarTickConfig, FlipPhase, TickRotation},
 };
 use crate::{
@@ -329,7 +331,7 @@ impl Car {
             let axes = rotation.axes();
             // Add the seeded and flip torques to the same inertia round trip
             // as the air control torque. One conversion keeps the low bits.
-            super::air_control::apply(
+            air_control::apply(
                 rb,
                 axes,
                 self.state.phys.ang_vel,
@@ -354,7 +356,7 @@ impl Car {
                 *linear_force += force;
             }
         } else if let Some(flip_torque) = flip_world_torque {
-            super::air_control::apply_world_torque(rb, flip_torque);
+            air_control::apply_world_torque(rb, flip_torque);
         }
     }
 
@@ -612,20 +614,31 @@ impl Car {
 
         let ground_down_dir = -ground_up_dir;
 
-        let forward_dir = self.state.get_forward_dir();
-        let right_dir = self.state.get_right_dir();
+        // The auto-roll axes come from the quantized quaternion, not from the
+        // quantized basis columns. The two forms differ in the low bits.
+        let (forward_dir, right_dir, _) = ue3::quat_axes(rb.get_world_rot());
 
         let cross_right_dir = ground_up_dir.cross(forward_dir);
         let cross_forward_dir = ground_down_dir.cross(cross_right_dir);
 
-        let right_torque_factor = 1.0 - right_dir.dot(cross_right_dir).clamp(0.0, 1.0);
-        let forward_torque_factor = 1.0 - forward_dir.dot(cross_forward_dir).clamp(0.0, 1.0);
+        let right_dot = right_dir.dot(cross_right_dir).clamp(0.0, 1.0);
+        let forward_dot = forward_dir.dot(cross_forward_dir).clamp(0.0, 1.0);
 
-        let torque_dir_right = forward_dir * -right_dir.dot(ground_up_dir).signum();
-        let torque_dir_forward = right_dir * forward_dir.dot(ground_up_dir).signum();
+        // A zero dot picks the negative axis.
+        let forward_axis = if right_dir.dot(ground_up_dir) >= 0.0 {
+            -forward_dir
+        } else {
+            forward_dir
+        };
+        let right_axis = if forward_dir.dot(ground_up_dir) < 0.0 {
+            -right_dir
+        } else {
+            right_dir
+        };
 
-        let torque_right = torque_dir_right * right_torque_factor;
-        let torque_forward = torque_dir_forward * forward_torque_factor;
+        let right_factor = (1.0 - right_dot) * car_consts::autoroll::TORQUE;
+        let forward_factor = (1.0 - forward_dot) * car_consts::autoroll::TORQUE;
+        let torque = forward_factor * right_axis + right_factor * forward_axis;
 
         rb.add_impulse(
             Impulse::Linear(
@@ -635,14 +648,14 @@ impl Car {
             true,
         );
 
-        rb.add_impulse(
-            Impulse::Angular(
-                (torque_forward + torque_right)
-                    * const { car_consts::autoroll::TORQUE * TICK_TIME },
-            ),
-            false,
-            true,
-        );
+        // The torque passes through an inertia round trip. The final multiply
+        // uses the transposed world matrix, so keep that order.
+        let delta = torque_delta_transposed(
+            self.state.cache.tick_start_basis,
+            rb.inv_inertia_local,
+            torque,
+        ) * TICK_TIME;
+        rb.add_impulse(Impulse::Angular(delta), false, true);
     }
 
     /// Add boost force using the same acceleration in the air and on the ground.

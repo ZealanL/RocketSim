@@ -140,7 +140,7 @@ impl SolverConstraint {
     ) {
         let denom0 = rb0.map_or(0.0, |rb| {
             let torque_axis = rel_pos1.cross(cp.normal_world_on_b);
-            self.angular_component_a = rb.inv_inertia_tensor_world.transpose_mul_vec3a(torque_axis);
+            self.angular_component_a = rb.apply_inverse_inertia_world_bt(torque_axis);
             let vec = self.angular_component_a.cross(rel_pos1);
             let denom = rb.inv_mass + cp.normal_world_on_b.dot(vec);
             self.contact_normal_1 = cp.normal_world_on_b;
@@ -150,9 +150,7 @@ impl SolverConstraint {
 
         let denom1 = rb1.map_or(0.0, |rb| {
             let torque_axis = rel_pos2.cross(cp.normal_world_on_b);
-            self.angular_component_b = rb
-                .inv_inertia_tensor_world
-                .transpose_mul_vec3a(-torque_axis);
+            self.angular_component_b = rb.apply_inverse_inertia_world_bt(-torque_axis);
             let vec = (-self.angular_component_b).cross(rel_pos2);
             let denom = rb.inv_mass + cp.normal_world_on_b.dot(vec);
             self.contact_normal_2 = -cp.normal_world_on_b;
@@ -216,7 +214,7 @@ impl SolverConstraint {
 
         let (denom0, vel0, vel_1_dot_n) = rb0.map_or((0.0, Vec3A::ZERO, 0.0), |rb| {
             let torque_axis = rel_pos1.cross(cp.normal_world_on_b);
-            self.angular_component_a = rb.inv_inertia_tensor_world.transpose_mul_vec3a(torque_axis);
+            self.angular_component_a = rb.apply_inverse_inertia_world_bt(torque_axis);
             let vec = self.angular_component_a.cross(rel_pos1);
             let denom = rb.inv_mass + cp.normal_world_on_b.dot(vec);
             let vel = rb.get_vel_in_local_point(rel_pos1);
@@ -244,9 +242,7 @@ impl SolverConstraint {
 
         let (denom1, vel1, vel_2_dot_n) = rb1.map_or((0.0, Vec3A::ZERO, 0.0), |rb| {
             let torque_axis = rel_pos2.cross(cp.normal_world_on_b);
-            self.angular_component_b = rb
-                .inv_inertia_tensor_world
-                .transpose_mul_vec3a(-torque_axis);
+            self.angular_component_b = rb.apply_inverse_inertia_world_bt(-torque_axis);
             let vec = (-self.angular_component_b).cross(rel_pos2);
             let denom = rb.inv_mass + cp.normal_world_on_b.dot(vec);
             let vel = rb.get_vel_in_local_point(rel_pos2);
@@ -308,9 +304,8 @@ impl SolverConstraint {
         let (vel_1_dot_n, denom1) = rb0.map_or((0.0, 0.0), |rb| {
             self.contact_normal_1 = normal_axis;
             self.rel_pos1_cross_normal = rel_pos1.cross(self.contact_normal_1);
-            self.angular_component_a = rb
-                .inv_inertia_tensor_world
-                .transpose_mul_vec3a(self.rel_pos1_cross_normal);
+            self.angular_component_a =
+                rb.apply_inverse_inertia_world_bt(self.rel_pos1_cross_normal);
 
             let vec = self.angular_component_a.cross(rel_pos1);
             let denom = rb.inv_mass + normal_axis.dot(vec);
@@ -326,9 +321,8 @@ impl SolverConstraint {
         let (vel_2_dot_n, denom2) = rb1.map_or((0.0, 0.0), |rb| {
             self.contact_normal_2 = -normal_axis;
             self.rel_pos2_cross_normal = rel_pos2.cross(self.contact_normal_2);
-            self.angular_component_b = rb
-                .inv_inertia_tensor_world
-                .transpose_mul_vec3a(self.rel_pos2_cross_normal);
+            self.angular_component_b =
+                rb.apply_inverse_inertia_world_bt(self.rel_pos2_cross_normal);
 
             let vec = (-self.angular_component_b).cross(rel_pos2);
             let denom = rb.inv_mass + normal_axis.dot(vec);

@@ -64,16 +64,11 @@ impl CarToiTransform {
         let mut out = self;
         out.origin = dt * lin + self.origin;
 
-        let mut q_mirror = Quat::IDENTITY;
-        integrate_orientation_basis(
-            &mut out.fwd,
-            &mut out.right,
-            &mut out.up,
-            &mut q_mirror,
-            ang,
-            dt,
-            None,
-        );
+        let mut basis = Mat3A::from_cols(self.fwd, self.right, self.up);
+        integrate_orientation_basis(&mut basis, ang, dt);
+        out.fwd = basis.x_axis;
+        out.right = basis.y_axis;
+        out.up = basis.z_axis;
 
         out
     }

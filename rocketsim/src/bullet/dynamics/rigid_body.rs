@@ -8,7 +8,10 @@ use crate::{
             narrowphase::persistent_manifold::CONTACT_BREAKING_THRESHOLD,
             shapes::collision_shape::CollisionShapes,
         },
-        linear_math::{bullet_quat_from_basis_columns, integrate_trans, integrate_trans_no_rot},
+        linear_math::{
+            bullet_quat_from_basis_columns, integrate_orientation_from_quat,
+            integrate_trans_no_rot, quat_from_basis_columns, world_inverse_inertia,
+        },
     },
     shared::math::powf,
     sim::UserInfoType,
@@ -156,6 +159,10 @@ pub enum Impulse {
 pub struct RigidBody {
     world_trans: Affine3A,
     world_quat: Quat,
+    /// Input quaternion for rotation integration. The solver can reuse it
+    /// while the basis stays unchanged, even if the angular velocity changes.
+    rotation_source: Quat,
+    rotation_source_valid: bool,
     shape: CollisionShapes,
     activation: ActivationState,
     broadphase_handle: usize,
@@ -181,6 +188,11 @@ pub struct RigidBody {
     pub user_idx: UserInfoType,
 
     pub inv_inertia_tensor_world: Mat3A,
+    /// Body basis used to build `inv_inertia_tensor_world`.
+    ///
+    /// Quantizing the transform does not refresh the inertia tensor, so this
+    /// keeps the pre-quantize tick-start basis for row-form reuse.
+    inertia_basis: Mat3A,
     pub lin_vel: Vec3A,
     pub ang_vel: Vec3A,
     pub mass: f32,
@@ -229,7 +241,7 @@ impl RigidBody {
         );
 
         let inv_inertia_tensor_world =
-            Self::get_inertia_tensor(info.start_world_trans.matrix3, inv_inertia_local);
+            world_inverse_inertia(info.start_world_trans.matrix3, inv_inertia_local);
 
         // Cache the angular-disc threshold for manifold creation.
         let contact_breaking_threshold = info
@@ -243,6 +255,8 @@ impl RigidBody {
                 info.start_world_trans.matrix3.y_axis,
                 info.start_world_trans.matrix3.z_axis,
             ),
+            rotation_source: Quat::IDENTITY,
+            rotation_source_valid: false,
             interp_world_trans: info.start_world_trans,
             contact_processing_threshold: f32::MAX,
             contact_breaking_threshold,
@@ -258,6 +272,7 @@ impl RigidBody {
             user_pointer: 0,
             user_idx: UserInfoType::default(),
             inv_inertia_tensor_world,
+            inertia_basis: info.start_world_trans.matrix3,
             lin_vel: Vec3A::ZERO,
             ang_vel: Vec3A::ZERO,
             mass: info.mass,
@@ -320,6 +335,7 @@ impl RigidBody {
 
         self.world_quat = world_quat;
         self.world_trans = world_trans;
+        self.rotation_source_valid = false;
         self.update_transform_flags();
     }
 
@@ -364,6 +380,7 @@ impl RigidBody {
         self.assert_static_transform_unchanged(&world_trans);
         self.world_trans = world_trans;
         self.world_quat = quat;
+        self.rotation_source_valid = false;
         self.update_transform_flags();
     }
 
@@ -442,18 +459,42 @@ impl RigidBody {
         self.ang_vel = ang_vel;
     }
 
-    fn get_inertia_tensor(world_mat: Mat3A, inv_inertia_local: Vec3A) -> Mat3A {
-        let mut scaled_mat = world_mat.transpose();
-        scaled_mat.x_axis *= inv_inertia_local;
-        scaled_mat.y_axis *= inv_inertia_local;
-        scaled_mat.z_axis *= inv_inertia_local;
-
-        world_mat * scaled_mat
+    pub fn update_inertia_tensor(&mut self) {
+        self.inertia_basis = self.get_world_trans().matrix3;
+        self.inv_inertia_tensor_world = self.world_inverse_inertia_from_basis();
     }
 
-    pub fn update_inertia_tensor(&mut self) {
-        self.inv_inertia_tensor_world =
-            Self::get_inertia_tensor(self.get_world_trans().matrix3, self.inv_inertia_local);
+    /// Rebuild the tensor from the basis used at the last inertia update.
+    /// This excludes any separate tensor override supplied with a body state.
+    pub(crate) fn world_inverse_inertia_from_basis(&self) -> Mat3A {
+        world_inverse_inertia(self.inertia_basis, self.inv_inertia_local)
+    }
+
+    /// Apply the world inverse inertia in row order.
+    #[inline]
+    pub(crate) fn apply_inverse_inertia_world_bt(&self, torque_world_bt: Vec3A) -> Vec3A {
+        self.inv_inertia_tensor_world
+            .transpose_mul_vec3a(torque_world_bt)
+    }
+
+    /// Return true when a split-impulse turn can change this body's basis.
+    ///
+    /// Apply split turn to cars and to the round ball. Keep the original puck
+    /// behavior: the hull applies split turn unless angular motion is disabled.
+    #[inline]
+    pub(crate) fn applies_split_turn(&self) -> bool {
+        if self.user_idx != UserInfoType::Ball {
+            return true;
+        }
+        if self.collision_flags & CollisionFlags::NoAngularMotion != 0 {
+            return false;
+        }
+        if self.collision_flags & CollisionFlags::LockRotation == 0 {
+            return true;
+        }
+
+        let inv = self.inv_inertia_local;
+        inv.x != inv.y || inv.y != inv.z
     }
 
     /// Add an impulse of a given type
@@ -508,29 +549,59 @@ impl RigidBody {
     }
 
     #[inline]
-    pub fn predict_integration_trans(&self, time_step: f32) -> Affine3A {
-        self.predict_integration_trans_and_rot(time_step).0
+    pub(crate) fn integrates_rotation(&self) -> bool {
+        self.collision_flags & (CollisionFlags::NoAngularMotion | CollisionFlags::LockRotation) == 0
     }
 
-    /// Predict the transform and the matching orientation.
-    ///
-    /// `time_step` is in seconds. Keep the returned values together.
-    /// Converting the matrix back to a quaternion can discard low bits of
-    /// the integrated orientation.
+    /// True when the body still has the basis used by rotation prediction.
     #[inline]
-    pub(crate) fn predict_integration_trans_and_rot(&self, time_step: f32) -> (Affine3A, Quat) {
-        let mut trans = self.world_trans;
-        let mut quat = self.world_quat;
+    pub(crate) fn rotation_source_is_cached(&self) -> bool {
+        self.rotation_source_valid
+    }
 
-        if (self.collision_flags & (CollisionFlags::NoAngularMotion | CollisionFlags::LockRotation))
-            != 0
-        {
-            integrate_trans_no_rot(&mut trans.translation, self.lin_vel, time_step);
+    /// Integrate motion without replacing the current transform.
+    ///
+    /// `time_step` is in seconds. Keep the result matrix and quaternion
+    /// together. Converting back from the matrix can discard low bits.
+    #[inline]
+    pub(crate) fn integrate_motion(
+        &mut self,
+        lin_vel: Vec3A,
+        ang_vel: Vec3A,
+        time_step: f32,
+        rotates: bool,
+    ) -> (Affine3A, Quat) {
+        let mut trans = self.world_trans;
+        integrate_trans_no_rot(&mut trans.translation, lin_vel, time_step);
+        let quat = if rotates {
+            if !self.rotation_source_valid {
+                let basis = trans.matrix3;
+                self.rotation_source =
+                    quat_from_basis_columns(basis.x_axis, basis.y_axis, basis.z_axis);
+                self.rotation_source_valid = true;
+            }
+
+            integrate_orientation_from_quat(
+                &mut trans.matrix3,
+                self.rotation_source,
+                ang_vel,
+                time_step,
+            )
         } else {
-            integrate_trans(&mut trans, &mut quat, self.lin_vel, self.ang_vel, time_step);
-        }
+            self.world_quat
+        };
 
         (trans, quat)
+    }
+
+    #[inline]
+    pub(crate) fn predict_integration_trans_and_rot(&mut self, time_step: f32) -> (Affine3A, Quat) {
+        self.integrate_motion(
+            self.lin_vel,
+            self.ang_vel,
+            time_step,
+            self.integrates_rotation(),
+        )
     }
 
     /// Set the center-of-mass transform and its matching orientation.

@@ -37,6 +37,8 @@ mod trig;
 pub(crate) use acos::ucrt_acosf;
 pub(crate) use atan2::ucrt_atan2f;
 pub(crate) use pow::ucrt_powf;
+#[allow(unused_imports)] // The math fixture tool does not use the paired path.
+pub(crate) use trig::reduced_sin_cosf;
 #[allow(unused_imports)] // The math fixture tool calls the bounded cosine function.
 pub(crate) use trig::ucrt_cosf;
 pub(crate) use trig::{cosf, sinf, ucrt_sinf};

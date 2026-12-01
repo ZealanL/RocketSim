@@ -36,7 +36,11 @@ const PIO2_LO: f64 = f64::from_bits(0x3dd0b4611a626331); // 0x1.0b4611a626331p-3
 /// Evaluates the sine polynomial at `r`. Uses one fused multiply-add per step.
 #[inline(always)]
 fn sin_poly(r: f64) -> f64 {
-    let r2 = r * r;
+    sin_poly_squared(r, r * r)
+}
+
+#[inline(always)]
+fn sin_poly_squared(r: f64, r2: f64) -> f64 {
     let p = r2.mul_add(SIN_C1, SIN_C2);
     let p = p.mul_add(r2, SIN_C3);
     let p = p.mul_add(r2, SIN_C4);
@@ -46,12 +50,40 @@ fn sin_poly(r: f64) -> f64 {
 /// Evaluates the cosine polynomial at `r`. Uses one fused multiply-add per step.
 #[inline(always)]
 fn cos_poly(r: f64) -> f64 {
-    let r2 = r * r;
+    cos_poly_squared(r * r)
+}
+
+#[inline(always)]
+fn cos_poly_squared(r2: f64) -> f64 {
     let base = 1.0 - r2 * 0.5;
     let p = r2.mul_add(COS_C1, COS_C2);
     let p = p.mul_add(r2, COS_C3);
     let p = p.mul_add(r2, COS_C4);
     p.mul_add(r2 * r2, base)
+}
+
+/// Return sine and cosine together for an input in `[-pi/4, pi/4]`.
+#[inline(always)]
+pub(crate) fn reduced_sin_cosf(x: f32) -> (f32, f32) {
+    let ax = abs_bits(x);
+    if ax < 0x3900_0000 {
+        return (x, 1.0);
+    }
+
+    let d = f64::from(x);
+    let squared = d * d;
+    if ax < 0x3c00_0000 {
+        // The square of an f32 is exact in f64. The cosine needs only one
+        // rounding step, as in the fused scalar form.
+        let sin = (-(squared * d)).mul_add(ONE_SIXTH, d);
+        let cos = 1.0 - squared * 0.5;
+        (sin as f32, cos as f32)
+    } else {
+        (
+            sin_poly_squared(d, squared) as f32,
+            cos_poly_squared(squared) as f32,
+        )
+    }
 }
 
 /// Reduces `a` by multiples of pi/2.

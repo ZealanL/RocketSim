@@ -8,11 +8,13 @@
 //! - Time integration bounds the angle used by the step rotation.
 //! - Quaternion normalization uses a caller-supplied minimum squared length.
 
+#[cfg(target_arch = "x86_64")]
+use std::arch::is_x86_feature_detected;
 use std::f32::consts::FRAC_PI_4;
 
-use glam::{Mat3A, Quat, Vec3A, Vec3Swizzles};
+use glam::{Mat3A, Quat, Vec3A, Vec3Swizzles, Vec4};
 
-use crate::shared::math::{cosf, sinf};
+use crate::shared::math::{cosf, reduced_sin_cosf, sinf};
 
 /// Maximum angular displacement in radians for one integration step.
 const ANGULAR_MOTION_THRESHOLD: f32 = FRAC_PI_4;
@@ -121,24 +123,21 @@ pub(crate) fn quat_from_basis_columns(fwd: Vec3A, right: Vec3A, up: Vec3A) -> Qu
 /// `q` must have a finite, nonzero length.
 #[must_use]
 pub(crate) fn basis_columns_from_quat(q: Quat) -> Mat3A {
-    let d = ((q.x * q.x + q.y * q.y) + q.z * q.z) + q.w * q.w;
-    let s = 2.0 / d;
-    let xs = q.x * s;
-    let ys = q.y * s;
-    let zs = q.z * s;
-    let wx = q.w * xs;
-    let wy = q.w * ys;
-    let wz = q.w * zs;
-    let xx = q.x * xs;
-    let xy = q.x * ys;
-    let xz = q.x * zs;
-    let yy = q.y * ys;
-    let yz = q.y * zs;
-    let zz = q.z * zs;
+    let quat = Vec4::from(q);
+    let xyz = Vec3A::from_vec4(quat);
+    let scaled = xyz * (2.0 / quat_length_squared(quat));
+
+    let squares = xyz * scaled;
+    let diagonal = 1.0 - (squares.yzx() + squares.zxy());
+    let products = xyz.xxy() * scaled.yzz();
+    let mixed = (scaled * q.w).zyx();
+    let plus = products + mixed;
+    let minus = products - mixed;
+
     Mat3A::from_cols(
-        Vec3A::new(1.0 - (yy + zz), xy + wz, xz - wy),
-        Vec3A::new(xy - wz, 1.0 - (xx + zz), yz + wx),
-        Vec3A::new(xz + wy, yz - wx, 1.0 - (xx + yy)),
+        Vec3A::new(diagonal.x, plus.x, minus.y),
+        Vec3A::new(minus.x, diagonal.y, plus.z),
+        Vec3A::new(plus.y, minus.z, diagonal.z),
     )
 }
 
@@ -173,69 +172,56 @@ pub(crate) fn rot_mat_from_quat(q: Quat) -> Mat3A {
     )
 }
 
-/// Normalize a quaternion with scalar arithmetic.
+/// Normalize a quaternion with a fixed sum order.
 ///
 /// Return the identity when the squared length is NaN or is not greater than
 /// `min_len_sq`. Otherwise, multiply each component by the inverse length.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
 #[must_use]
 pub(crate) fn normalize_quat(q: Quat, min_len_sq: f32) -> Quat {
-    let len_sq = ((q.x * q.x + q.y * q.y) + q.z * q.z) + q.w * q.w;
+    let len_sq = quat_length_squared(q.into());
     if !(len_sq > min_len_sq) {
         return Quat::IDENTITY;
     }
-    let s = 1.0 / len_sq.sqrt();
-    Quat::from_xyzw(q.x * s, q.y * s, q.z * s, q.w * s)
+
+    q * (1.0 / len_sq.sqrt())
+}
+
+#[inline]
+fn quat_length_squared(q: Vec4) -> f32 {
+    let [x, y, z, w] = (q * q).to_array();
+    ((x + y) + z) + w
 }
 
 /// Integrate the orientation of basis columns by one time step.
 ///
-/// `ang_vel_world` is in radians per second. `dt` is in seconds.
-/// Use the current columns as the source orientation when `basis_rot` is
-/// `None`. Write both the new columns and the matching quaternion.
-/// Construct the columns from the normalized result to keep both values
-/// consistent.
-pub(crate) fn integrate_orientation_basis(
-    fwd: &mut Vec3A,
-    right: &mut Vec3A,
-    up: &mut Vec3A,
-    q_mirror: &mut Quat,
+/// `ang_vel_world` is in radians per second. `dt` is in seconds. Derive the
+/// source orientation from the current columns and update `basis`.
+pub(crate) fn integrate_orientation_basis(basis: &mut Mat3A, ang_vel_world: Vec3A, dt: f32) {
+    let source = quat_from_basis_columns(basis.x_axis, basis.y_axis, basis.z_axis);
+    integrate_orientation_from_quat(basis, source, ang_vel_world, dt);
+}
+
+/// Update the basis and return its matching quaternion. The source must come
+/// from converting the current basis, not the quaternion saved by the last
+/// transform update. Those values can round differently.
+pub(crate) fn integrate_orientation_from_quat(
+    basis: &mut Mat3A,
+    source: Quat,
     ang_vel_world: Vec3A,
     dt: f32,
-    basis_rot: Option<Quat>,
-) {
+) -> Quat {
     #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("fma") {
-            // SAFETY: The runtime check reported FMA support.
-            unsafe {
-                integrate_orientation_basis_fma(
-                    fwd,
-                    right,
-                    up,
-                    q_mirror,
-                    ang_vel_world,
-                    dt,
-                    basis_rot,
-                );
-            }
-            return;
-        }
+    if is_x86_feature_detected!("fma") {
+        // SAFETY: The runtime check reported FMA support.
+        return unsafe { integrate_orientation_fma(basis, source, ang_vel_world, dt) };
     }
 
-    integrate_orientation_basis_impl(fwd, right, up, q_mirror, ang_vel_world, dt, basis_rot);
+    integrate_orientation_impl(basis, source, ang_vel_world, dt)
 }
 
 #[inline(always)]
-fn integrate_orientation_basis_impl(
-    fwd: &mut Vec3A,
-    right: &mut Vec3A,
-    up: &mut Vec3A,
-    q_mirror: &mut Quat,
-    ang_vel_world: Vec3A,
-    dt: f32,
-    basis_rot: Option<Quat>,
-) {
+fn integrate_orientation_impl(basis: &mut Mat3A, o: Quat, ang_vel_world: Vec3A, dt: f32) -> Quat {
     let angle_sq = (ang_vel_world.x * ang_vel_world.x + ang_vel_world.y * ang_vel_world.y)
         + ang_vel_world.z * ang_vel_world.z;
     let mut angle = angle_sq.sqrt();
@@ -243,17 +229,8 @@ fn integrate_orientation_basis_impl(
         angle = ANGULAR_MOTION_THRESHOLD / dt;
     }
 
-    let f = if angle < 0.001 {
-        dt * 0.5 - (((dt * dt) * dt) * 0.020_833_334 * angle) * angle
-    } else {
-        let half_angle = (angle * 0.5) * dt;
-        sinf(half_angle) / angle
-    };
-
+    let (f, c) = step_rotation_factors(angle, dt);
     let a = ang_vel_world * f;
-    let c = cosf((angle * dt) * 0.5);
-
-    let o = basis_rot.unwrap_or_else(|| quat_from_basis_columns(*fwd, *right, *up));
     // Pack the three vector terms into one lane-wise operation. Each lane keeps
     // the product and addition order of the scalar form. Addition and
     // multiplication are commutative in IEEE-754, so swapping the first two
@@ -269,24 +246,59 @@ fn integrate_orientation_basis_impl(
         xyz.z,
         ((c * o.w - a.x * o.x) - a.y * o.y) - a.z * o.z,
     );
-    *q_mirror = normalize_quat(p, -1.0);
+    let rot = normalize_quat(p, -1.0);
+    *basis = basis_columns_from_quat(rot);
+    rot
+}
 
-    let columns = basis_columns_from_quat(*q_mirror);
-    *fwd = columns.x_axis;
-    *right = columns.y_axis;
-    *up = columns.z_axis;
+#[inline(always)]
+fn step_rotation_factors(angle: f32, dt: f32) -> (f32, f32) {
+    let cos_phase = (angle * dt) * 0.5;
+    let magnitude = cos_phase.abs();
+
+    if angle < 0.001 {
+        let series = dt * 0.5 - (((dt * dt) * dt) * 0.020_833_334 * angle) * angle;
+        return (series, step_cosine(cos_phase));
+    }
+
+    // Scaling by a power of two commutes with rounding in the normal range.
+    // Keep the original two expressions outside that range.
+    if (f32::MIN_POSITIVE..=FRAC_PI_4).contains(&magnitude) {
+        let (sin, cos) = reduced_sin_cosf(cos_phase);
+        (sin / angle, cos)
+    } else {
+        step_rotation_factors_wide(angle, dt, cos_phase)
+    }
+}
+
+#[inline(always)]
+fn step_cosine(phase: f32) -> f32 {
+    if phase.abs() < f32::from_bits(0x3900_0000) {
+        1.0
+    } else {
+        step_cosine_wide(phase)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn step_cosine_wide(phase: f32) -> f32 {
+    cosf(phase)
+}
+
+#[cold]
+#[inline(never)]
+fn step_rotation_factors_wide(angle: f32, dt: f32, cos_phase: f32) -> (f32, f32) {
+    (sinf((angle * 0.5) * dt) / angle, cosf(cos_phase))
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "fma")]
-unsafe fn integrate_orientation_basis_fma(
-    fwd: &mut Vec3A,
-    right: &mut Vec3A,
-    up: &mut Vec3A,
-    q_mirror: &mut Quat,
+fn integrate_orientation_fma(
+    basis: &mut Mat3A,
+    source: Quat,
     ang_vel_world: Vec3A,
     dt: f32,
-    basis_rot: Option<Quat>,
-) {
-    integrate_orientation_basis_impl(fwd, right, up, q_mirror, ang_vel_world, dt, basis_rot);
+) -> Quat {
+    integrate_orientation_impl(basis, source, ang_vel_world, dt)
 }
