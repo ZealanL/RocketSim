@@ -60,6 +60,8 @@ pub struct DiscreteDynamicsWorld {
     island_manager: SimulationIslandManager,
     gravity: Vec3A,
     ball_only: bool,
+    /// True when the arena handles ball drag before the wheel-ray updates.
+    ball_drag_pre_applied: bool,
     /// Scratch rotations in dynamic body order. Prediction writes every entry
     /// before the solver runs. Integration uses the same time step.
     predicted_rotations: Vec<Option<PredictedRotation>>,
@@ -74,12 +76,18 @@ impl DiscreteDynamicsWorld {
             island_manager: SimulationIslandManager::default(),
             gravity,
             ball_only: false,
+            ball_drag_pre_applied: false,
             predicted_rotations: Vec::new(),
         }
     }
 
     pub(crate) fn set_gravity(&mut self, gravity: Vec3A) {
         self.gravity = gravity;
+    }
+
+    /// Record whether the caller already damped the ball for this step.
+    pub(crate) fn set_ball_drag_pre_applied(&mut self, applied: bool) {
+        self.ball_drag_pre_applied = applied;
     }
 
     /// Build the frozen packed static table for a single-cell broadphase.
@@ -275,6 +283,7 @@ impl DiscreteDynamicsWorld {
 
     fn predict_unconstraint_motion(&mut self, time_step: f32) {
         let gravity = Impulse::Linear(self.gravity * time_step);
+        let ball_drag_pre_applied = self.ball_drag_pre_applied;
         let bodies = &mut self.collision_world.collision_objs;
         self.predicted_rotations
             .resize(self.dynamic_body_idcs.len(), None);
@@ -298,7 +307,12 @@ impl DiscreteDynamicsWorld {
                 continue;
             }
 
-            body.apply_damping(time_step);
+            // The caller can damp the ball in the tick pre-phase, before the
+            // wheel rays push it. Do not damp it again here.
+            if !(ball_drag_pre_applied && body.user_idx == UserInfoType::Ball) {
+                body.apply_damping(time_step);
+            }
+
             let rotates = body.integrates_rotation();
             let (trans, quat) =
                 body.integrate_motion(body.lin_vel, body.ang_vel, time_step, rotates);

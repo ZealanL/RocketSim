@@ -308,6 +308,9 @@ pub(crate) struct CarCache {
     /// the jump block at once.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) jump_cached_ground: bool,
+    /// A replay seed for an impulse inferred to have occurred before the next tick.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) previous_extra_hit: Option<u64>,
 }
 
 #[cfg(feature = "serde")]
@@ -334,6 +337,7 @@ impl Default for CarCache {
             jump_inactive: 0.0,
             jump_blocked: false,
             jump_cached_ground: true,
+            previous_extra_hit: None,
         }
     }
 }
@@ -488,6 +492,7 @@ impl CarState {
             jump_inactive: 0.0,
             jump_blocked: false,
             jump_cached_ground: true,
+            previous_extra_hit: None,
         },
     };
 
@@ -769,6 +774,7 @@ impl From<CarCore> for CarState {
                 },
                 jump_blocked: core.has_jumped || core.has_double_jumped || core.has_flipped,
                 jump_cached_ground: false,
+                previous_extra_hit: None,
             },
         }
     }

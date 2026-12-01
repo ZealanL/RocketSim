@@ -485,6 +485,35 @@ fn apply_car_state(arena: &mut Arena, index: usize, input: &CarStateInput) -> Re
     Ok(())
 }
 
+// An absent history field asks the compatibility layer to infer a prior hit
+// from the imported car and ball. An explicit empty history does not.
+fn overlapping_and_separating(
+    car: &CarStateInput,
+    config: CarBodyConfig,
+    ball: &BallState,
+    ball_radius: f32,
+) -> bool {
+    let axes = [car.rot.x_axis, car.rot.y_axis, car.rot.z_axis];
+    let mut center = car.pos;
+    for (axis, offset) in axes.into_iter().zip(config.hitbox_pos_offset().to_array()) {
+        center += axis * offset;
+    }
+
+    let delta = ball.pos - center;
+    let mut normal = delta;
+    for (axis, half_size) in axes
+        .into_iter()
+        .zip((config.hitbox_size() * 0.5).to_array())
+    {
+        let projection = axis.dot(delta);
+        let outside = projection - projection.clamp(-half_size, half_size);
+        normal -= axis * (projection - outside);
+    }
+
+    let distance = normal.length();
+    distance > 0.0 && distance - ball_radius <= 2.0 && (ball.vel - car.vel).dot(normal) > 0.0
+}
+
 fn push_f32(items: &mut Vec<String>, value: f32) {
     items.push(format!("0x{:08x}", value.to_bits()));
 }
@@ -718,6 +747,23 @@ fn run() -> Result<(), Box<dyn Error>> {
     write_ball_record(&mut out, 0, arena.get_ball_state())?;
     for (idx, _) in scenario.cars.iter().enumerate() {
         write_car_record(&mut out, 0, idx, arena.get_car_state(idx))?;
+    }
+
+    let ball = *arena.get_ball_state();
+    let ball_radius = arena.mutator_config().ball_radius;
+    for car in &scenario.cars {
+        let state = &car.state;
+        let previous = state.last_extra_hit_tick == Some(arena.tick_count())
+            || (!state.has_last_extra_hit_tick
+                && overlapping_and_separating(
+                    state,
+                    car_body_config(car.body)?,
+                    &ball,
+                    ball_radius,
+                ));
+        if previous {
+            arena.seed_car_previous_extra_hit(car.index);
+        }
     }
 
     let car_count = scenario.cars.len();

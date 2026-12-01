@@ -761,8 +761,8 @@ impl Arena {
         // TODO: Make it not need to be called manually
         self.bullet_world.clear_accum_forces();
 
-        // Limit velocities, then quantize physics values
-        {
+        // Limit velocities, then quantize physics values.
+        let ball_tick_start_vel = {
             use consts::ball;
 
             if !self.ball_only {
@@ -780,11 +780,30 @@ impl Arena {
                 self.config.mutators.ball_max_speed * UU_TO_BT,
                 ball::MAX_ANG_SPEED,
             );
-            quantize::quantize(ball_rb);
+            // Keep the inertia tensor in the basis before quantization.
             ball_rb.update_inertia_tensor();
+            let tick_start_vel = quantize::quantize(ball_rb);
+
             self.ball.state.phys.vel = ball_rb.lin_vel * BT_TO_UU;
             self.ball.state.phys.ang_vel = ball_rb.ang_vel;
-        }
+
+            // Quantization can put a velocity above its limit again.
+            ball_rb.limit_vels(
+                self.config.mutators.ball_max_speed * UU_TO_BT,
+                ball::MAX_ANG_SPEED,
+            );
+
+            // Apply drag before a wheel ray can push the ball. Heatseeker
+            // steers the ball before applying drag in the world step.
+            let ball_drag_pre_applied = self.config.game_mode != GameMode::Heatseeker;
+            if ball_drag_pre_applied && ball_rb.activation_state() != ActivationState::Sleeping {
+                ball_rb.apply_damping(TICK_TIME);
+            }
+            self.bullet_world
+                .set_ball_drag_pre_applied(ball_drag_pre_applied);
+
+            tick_start_vel
+        };
 
         if !self.ball_only {
             // Apply flip damping before another car's wheels read its velocity.
@@ -852,6 +871,7 @@ impl Arena {
                                 user_pointer_a,
                                 &contact.geometry,
                                 contact.is_swap,
+                                ball_tick_start_vel,
                             );
                         }
                         UserInfoType::Car => {
@@ -1310,6 +1330,21 @@ impl Arena {
     pub fn place_car(&mut self, car_idx: usize, core: CarCore) {
         self.seed_car_state(car_idx, CarState::from(core));
         self.reset_car_transient_contacts(car_idx);
+    }
+
+    /// Seed a car's extra ball-hit history when an impulse occurred just
+    /// before the next simulated tick but its original tick is not known.
+    ///
+    /// This records the current arena tick and blocks an extra impulse on
+    /// the next step only. It does not move the car or change its velocity.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `car_idx` is out of bounds.
+    pub fn seed_car_previous_extra_hit(&mut self, car_idx: usize) {
+        let state = &mut self.cars[car_idx].state;
+        state.last_extra_hit_tick = Some(self.tick_count);
+        state.cache.previous_extra_hit = Some(self.tick_count);
     }
 
     /// Deprecated name for [`Arena::place_car`].
@@ -1864,6 +1899,7 @@ impl Arena {
         car_idx: usize,
         geometry: &ContactGeometry,
         ball_is_body_a: bool,
+        ball_tick_start_vel: Vec3A,
     ) {
         let ball_rb = &mut self.bullet_world.bodies_mut()[self.ball.rigid_body_idx];
         let ball_lin_vel_before = ball_rb.lin_vel;
@@ -1873,6 +1909,7 @@ impl Arena {
             &self.config.mutators,
             self.tick_count,
             ball_rb,
+            ball_tick_start_vel,
         );
 
         let contact_point = if ball_is_body_a {

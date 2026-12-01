@@ -1,9 +1,11 @@
 use std::{
-    f32::consts::{FRAC_PI_2, PI, TAU},
+    f32::consts::{FRAC_PI_2, PI},
     ops::Sub,
 };
 
 use glam::Vec3A;
+
+use super::math::{atan2f, cosf, sinf};
 
 /// Yaw/pitch/roll angles in radians driving Heatseeker steering.
 ///
@@ -21,10 +23,10 @@ impl From<Vec3A> for Angle {
         let (yaw, pitch);
 
         if forward.y.abs() > f32::EPSILON || forward.x.abs() > f32::EPSILON {
-            yaw = forward.y.atan2(forward.x);
+            yaw = atan2f(forward.y, forward.x);
 
-            let dist_2d = forward.with_z(0.0).length();
-            pitch = -(-forward.z).atan2(dist_2d);
+            let dist_2d = (forward.x * forward.x + forward.y * forward.y).sqrt();
+            pitch = -atan2f(-forward.z, dist_2d);
         } else {
             yaw = 0.0;
             pitch = if forward.z > f32::EPSILON {
@@ -57,15 +59,29 @@ impl Sub for Angle {
 }
 
 impl Angle {
+    /// Wrap one angle by `fmod` and fold the remainder into `[-minmax, minmax]`.
+    /// In-range values keep their exact bits, as the wrap step does.
+    fn wrap_normalize(val: f32, minmax: f32) -> f32 {
+        let mut result = val % (minmax * 2.0);
+        if result > minmax {
+            result -= minmax * 2.0;
+        } else if result < -minmax {
+            result += minmax * 2.0;
+        }
+        result
+    }
+
     pub fn normalize_fix(&mut self) {
-        self.yaw = (self.yaw + PI).rem_euclid(TAU) - PI;
-        self.pitch = (self.pitch + FRAC_PI_2).rem_euclid(PI) - FRAC_PI_2;
-        self.roll = (self.roll + PI).rem_euclid(TAU) - PI;
+        self.yaw = Self::wrap_normalize(self.yaw, PI);
+        self.pitch = Self::wrap_normalize(self.pitch, FRAC_PI_2);
+        self.roll = Self::wrap_normalize(self.roll, PI);
     }
 
     pub fn get_forward_vec(self) -> Vec3A {
-        let (sp, cp) = (-self.pitch).sin_cos();
-        let (sy, cy) = self.yaw.sin_cos();
+        let sp = sinf(-self.pitch);
+        let cp = cosf(-self.pitch);
+        let sy = sinf(self.yaw);
+        let cy = cosf(self.yaw);
 
         Vec3A::new(cp * cy, cp * sy, -sp)
     }
