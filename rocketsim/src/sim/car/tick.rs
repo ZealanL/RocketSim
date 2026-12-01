@@ -159,14 +159,39 @@ impl Car {
         // throttle, so quantize it once.
         let quant_throttle = quantize_axis_input(self.state.controls.throttle);
 
+        // A landing edge releases the jump block at once. Use the previous
+        // tick's contacts and the previous tick-start ground state.
+        let jump_grounded = self.state.cache.is_on_ground;
+        if jump_grounded && !self.state.cache.jump_cached_ground {
+            self.state.cache.jump_blocked = false;
+        }
+        self.state.cache.jump_cached_ground = jump_grounded;
+
+        // On the ground, release an inactive jump block after its timer.
+        if self.state.cache.jump_blocked
+            && jump_grounded
+            && !self.state.is_jumping
+            && self.state.cache.jump_inactive >= car_consts::jump::JUMP_BLOCK_TIME
+        {
+            self.state.cache.jump_blocked = false;
+        }
+
         let mut rotation = TickRotation::new(rb.get_world_rot());
         let lin_vel_before_jump = rb.lin_vel;
         let vel_uu = velocity_uu(lin_vel_before_jump * BT_TO_UU);
         let forward_speed_uu = rotation.forward.dot(vel_uu);
 
         let jump_pressed = self.state.controls.jump && !self.state.cache.prev_controls.jump;
-        let flip =
+        let (flip, jump_force) =
             self.update_jump_and_flip(rb, config, &mut rotation, jump_pressed, forward_speed_uu);
+
+        // Track how long the jump has been inactive. A double jump or flip
+        // sets the jump block when it starts, in the flip update.
+        if self.state.is_jumping {
+            self.state.cache.jump_inactive = 0.0;
+        } else {
+            self.state.cache.jump_inactive += TICK_TIME;
+        }
 
         // A jump or flip can change the velocity before the wheel pass.
         let wheel_forward_speed_uu = if rb.lin_vel == lin_vel_before_jump {
@@ -237,8 +262,9 @@ impl Car {
             linear_force = sticky_force + linear_force;
         }
 
-        // Separate impulses would change the rounding of the total force.
-        let total_force = linear_force + config.gravity_force;
+        // Add the sustained jump force to the other pre-tick forces first, so
+        // the total uses one rounding step like the other force sources.
+        let total_force = (linear_force + jump_force) + config.gravity_force;
         if total_force != Vec3A::ZERO {
             rb.add_impulse(
                 Impulse::Linear((total_force * rb.inv_mass) * TICK_TIME),
@@ -252,6 +278,35 @@ impl Car {
         }
 
         self.update_contact_state(collision_world);
+
+        // Re-arm a jump that ended on flat ground once its hold window
+        // passed. A steep wheel contact keeps the settled window instead.
+        // Use this tick's contacts because a liftoff this tick must block it.
+        if self.state.has_jumped
+            && !self.state.is_jumping
+            && self.state.cache.is_on_ground
+            && self.state.cache.jump_elapsed >= car_consts::jump::GROUND_REARM_TIME
+        {
+            let flat_ground = self
+                .state
+                .cache
+                .wheels_with_contact
+                .iter()
+                .flatten()
+                .any(|hit| hit.hit_normal.z > car_consts::jump::FLAT_GROUND_NORMAL_Z);
+
+            if flat_ground {
+                self.state.has_jumped = false;
+            }
+        }
+
+        // Track elapsed jump time while the jump still counts. The timer does
+        // not reset when the hold ends, so the ground re-arm uses it.
+        if self.state.is_jumping || self.state.has_jumped {
+            self.state.cache.jump_elapsed += TICK_TIME;
+        } else {
+            self.state.cache.jump_elapsed = 0.0;
+        }
     }
 
     fn activate_for_tick(
@@ -292,7 +347,7 @@ impl Car {
         rotation: &mut TickRotation,
         jump_pressed: bool,
         forward_speed_uu: f32,
-    ) -> FlipPhase {
+    ) -> (FlipPhase, Vec3A) {
         // Capture the tick-start flip phase before landing clears it. The
         // auto-flip press gate uses the phase the tick started with.
         let tick_start_is_flipping = self.state.is_flipping;
@@ -312,7 +367,7 @@ impl Car {
         let jump_press = jump_pressed && !auto_flip_takes_press;
 
         let was_is_jumping = self.state.is_jumping;
-        self.update_jump(rb, config, rotation, jump_press);
+        let jump_force = self.update_jump(rb, config, rotation, jump_press);
         self.update_auto_flip(rb, config, rotation, auto_flip_starts);
 
         let prev_is_flipping = self.state.is_flipping;
@@ -327,11 +382,14 @@ impl Car {
             was_is_jumping,
         );
 
-        FlipPhase {
-            prev_is_flipping,
-            prev_flip_time,
-            ended: flip_ended,
-        }
+        (
+            FlipPhase {
+                prev_is_flipping,
+                prev_flip_time,
+                ended: flip_ended,
+            },
+            jump_force,
+        )
     }
 
     fn apply_pre_tick_forces(

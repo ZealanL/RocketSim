@@ -276,6 +276,25 @@ pub(crate) struct CarCache {
     /// product does not match `boost`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub(crate) boost_amount: f32,
+    /// Seconds since the last jump started, while the jump still counts.
+    ///
+    /// This timer advances while the car jumps or keeps its jump flag. It
+    /// resets when the car re-arms on the ground. A serialized state does not
+    /// carry this timer.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) jump_elapsed: f32,
+    /// Seconds since the jump hold ended. Zero while jumping.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) jump_inactive: f32,
+    /// Blocks a new ground jump until the inactive window passes.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) jump_blocked: bool,
+    /// Ground state seen at the previous tick start.
+    ///
+    /// A false-to-true change is a landing edge. The landing edge releases
+    /// the jump block at once.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) jump_cached_ground: bool,
 }
 
 #[cfg(feature = "serde")]
@@ -296,6 +315,10 @@ impl Default for CarCache {
             demo_tick: u64::MAX,
             demoer_idx: None,
             boost_amount: CarCore::DEFAULT.boost / 100.0,
+            jump_elapsed: 0.0,
+            jump_inactive: 0.0,
+            jump_blocked: false,
+            jump_cached_ground: true,
         }
     }
 }
@@ -444,6 +467,10 @@ impl CarState {
             demo_tick: u64::MAX,
             demoer_idx: None,
             boost_amount: CarCore::DEFAULT.boost / 100.0,
+            jump_elapsed: 0.0,
+            jump_inactive: 0.0,
+            jump_blocked: false,
+            jump_cached_ground: true,
         },
     };
 
@@ -707,6 +734,22 @@ impl From<CarCore> for CarState {
                 demoer_idx: None,
                 // The import path starts the amount from the public boost.
                 boost_amount: core.boost / 100.0,
+                // An imported jump keeps its elapsed time from the jump tick
+                // count. Other imports start from zero.
+                jump_elapsed: if core.is_jumping || core.has_jumped {
+                    core.jump_ticks as f32 * consts::TICK_TIME
+                } else {
+                    0.0
+                },
+                jump_inactive: if core.is_jumping {
+                    0.0
+                } else if core.has_jumped {
+                    core.jump_ticks as f32 * consts::TICK_TIME
+                } else {
+                    0.0
+                },
+                jump_blocked: core.has_jumped || core.has_double_jumped || core.has_flipped,
+                jump_cached_ground: false,
             },
         }
     }

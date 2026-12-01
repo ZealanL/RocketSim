@@ -10,6 +10,7 @@ use super::{
     air_control,
     car_controls::{quantize_axis_input, quantize_axis_inputs},
     inertia::torque_delta_transposed,
+    three_wheel::{air_torque as three_wheel_air_torque, apply_jump_torque},
     tick::{CarTickConfig, FlipPhase, TickRotation},
 };
 use crate::{
@@ -220,6 +221,15 @@ impl Car {
 
     pub(crate) fn set_state(&mut self, rb: &mut RigidBody, state: &CarState) {
         self.state = *state;
+        // A state set starts a fresh jump timer and block from the supplied
+        // jump flags, as an imported state does.
+        self.state.cache.jump_inactive = if state.is_jumping || state.has_jumped {
+            state.jump_ticks as f32 * TICK_TIME
+        } else {
+            0.0
+        };
+        self.state.cache.jump_blocked = state.has_jumped;
+        self.state.cache.jump_cached_ground = self.state.cache.is_on_ground;
         self.sync_state_to_body(rb);
     }
 
@@ -280,8 +290,7 @@ impl Car {
             && self.state.is_boosting
             && self.state.cache.world_contact_normal.is_none()
         {
-            super::three_wheel::air_torque(rb.get_world_pos(), rotation.axes())
-                .unwrap_or(Vec3A::ZERO)
+            three_wheel_air_torque(rb.get_world_pos(), rotation.axes()).unwrap_or(Vec3A::ZERO)
         } else {
             Vec3A::ZERO
         };
@@ -366,15 +375,22 @@ impl Car {
         config: &CarTickConfig<'_>,
         rotation: &mut TickRotation,
         jump_pressed: bool,
-    ) {
+    ) -> Vec3A {
         use car_consts::jump;
 
         // Check jump activation
-        if !self.state.has_jumped && self.state.cache.is_on_ground && jump_pressed {
+        if !self.state.has_jumped
+            && !self.state.cache.jump_blocked
+            && self.state.cache.is_on_ground
+            && jump_pressed
+        {
             self.state.is_jumping = true;
             self.state.has_jumped = true;
             self.state.jump_ticks = 0;
             self.state.jump_hold_broken = false;
+            self.state.cache.jump_elapsed = 0.0;
+            self.state.cache.jump_inactive = 0.0;
+            self.state.cache.jump_blocked = true;
         }
 
         self.state.jump_ticks += 1;
@@ -396,40 +412,32 @@ impl Car {
             }
         }
 
-        // Apply forces (only if still jumping)
-        if self.state.is_jumping {
-            let axes = rotation.axes();
-            let mass = config.mutators.car_mass;
+        if !self.state.is_jumping {
+            return Vec3A::ZERO;
+        }
 
-            if self.state.jump_ticks == 1 {
-                if self.config.three_wheels() {
-                    super::three_wheel::apply_jump_torque(
-                        rb,
-                        self.state.cache.tick_start_basis,
-                        axes,
-                    );
-                }
+        let axes = rotation.axes();
+        let mass = config.mutators.car_mass;
 
-                // Convert the mass-scaled impulse after applying the up axis.
-                let jump_impulse =
-                    (axes.up * (config.mutators.jump_immediate_force * mass)) * UU_TO_BT;
-                rb.add_impulse(
-                    Impulse::Linear(jump_impulse * config.inv_mass),
-                    false,
-                    false,
-                );
-                // Clamp speed after the impulse, as after a dodge impulse.
-                rb.limit_vels(car_consts::MAX_SPEED * UU_TO_BT, car_consts::MAX_ANG_SPEED);
+        if self.state.jump_ticks == 1 {
+            if self.config.three_wheels() {
+                apply_jump_torque(rb, self.state.cache.tick_start_basis, axes);
             }
 
-            // Convert to Bullet units before scaling by inverse mass and time.
-            let jump_force = (axes.up * (config.mutators.jump_accel * mass)) * UU_TO_BT;
+            // Convert the mass-scaled impulse after applying the up axis.
+            let jump_impulse = (axes.up * (config.mutators.jump_immediate_force * mass)) * UU_TO_BT;
             rb.add_impulse(
-                Impulse::Linear((jump_force * config.inv_mass) * TICK_TIME),
+                Impulse::Linear(jump_impulse * config.inv_mass),
                 false,
-                true,
+                false,
             );
+            // Clamp speed after the impulse, as after a dodge impulse.
+            rb.limit_vels(car_consts::MAX_SPEED * UU_TO_BT, car_consts::MAX_ANG_SPEED);
         }
+
+        // Return the sustained force in Bullet units. The caller adds it to the
+        // other pre-tick forces so the total uses one rounding step.
+        (axes.up * (config.mutators.jump_accel * mass)) * UU_TO_BT
     }
 
     pub(super) fn update_double_jump_or_flip(
@@ -476,6 +484,7 @@ impl Car {
 
             if can_use {
                 self.state.has_jumped = true;
+                self.state.cache.jump_blocked = true;
 
                 if is_flip_input {
                     self.state.flip_time = 0.0;
@@ -497,9 +506,11 @@ impl Car {
                         dodge_dir,
                     );
 
-                    if deadzone_dodge_dir.length_squared() > f32::EPSILON * f32::EPSILON {
-                        self.state.flip_rel_torque = Vec3A::new(-dodge_dir.y, dodge_dir.x, 0.0);
+                    // Store the flip direction before the zero-length check. A
+                    // zero dodge still writes the signed zero components.
+                    self.state.flip_rel_torque = Vec3A::new(-dodge_dir.y, dodge_dir.x, 0.0);
 
+                    if deadzone_dodge_dir.length_squared() > f32::EPSILON * f32::EPSILON {
                         let should_dodge_backwards = if forward_speed_uu.abs() < 100. {
                             deadzone_dodge_dir.x.is_sign_negative()
                         } else {
@@ -547,11 +558,7 @@ impl Car {
                 } else {
                     let axes = rotation.axes();
                     if self.config.three_wheels() {
-                        super::three_wheel::apply_jump_torque(
-                            rb,
-                            self.state.cache.tick_start_basis,
-                            axes,
-                        );
+                        apply_jump_torque(rb, self.state.cache.tick_start_basis, axes);
                     }
 
                     let mass = config.mutators.car_mass;

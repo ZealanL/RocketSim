@@ -299,12 +299,24 @@ pub mod car {
         pub const MIN_TICKS: u32 = 3;
         /// Maximum hold duration: 24 ticks (0.2 s @ 120 Hz)
         pub const MAX_TICKS: u32 = 24;
-        /// Grounded re-arm delay: 15 ticks (0.125 s @ 120 Hz)
+        /// Minimum jump hold time in seconds. A grounded jump re-arms after
+        /// this time plus the reset pad has elapsed.
+        pub const MIN_HOLD_TIME: f32 = 0.0249;
+        /// Extra ground time before a jump re-arms, in seconds.
+        pub const GROUND_RESET_PAD: f32 = 1.0 / 40.0;
+        /// Settled re-arm delay for steep contacts: 15 ticks (0.125 s).
         ///
-        /// A jump that ends without liftoff re-arms once `jump_time`
-        /// passes this delay. The end tick counts as 1, so the reset
-        /// fires at tick 16.
+        /// A jump that ends on a steep surface re-arms once `jump_time`
+        /// passes this delay. The end tick counts as 1.
         pub const SETTLED_REARM_TICKS: u32 = 15;
+        /// Ground re-arm delay in seconds. A jump that ends without a long
+        /// airborne phase re-arms once this time has elapsed.
+        pub const GROUND_REARM_TIME: f32 = MIN_HOLD_TIME + GROUND_RESET_PAD;
+        /// Up-normal Z above which a wheel contact counts as flat ground for
+        /// the short re-arm window. Steeper surfaces use the settled window.
+        pub const FLAT_GROUND_NORMAL_Z: f32 = 0.707;
+        /// Time after jump hold ends before the jump block can expire.
+        pub const JUMP_BLOCK_TIME: f32 = 0.125;
         /// Can be at most 1.25 seconds after the jump is finished
         pub const DOUBLEJUMP_MAX_DELAY: f32 = 1.25;
     }
