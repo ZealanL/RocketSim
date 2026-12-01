@@ -9,7 +9,7 @@ from typing import Callable
 U64_MAX = (1 << 64) - 1
 IDENTITY_ROT = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 ZERO3 = (0.0, 0.0, 0.0)
-MODE_NAMES = {0: "soccar", 1: "void", 2: "heatseeker", 3: "snowday"}
+MODE_NAMES = {0: "soccar", 1: "void", 2: "heatseeker"}
 
 
 @dataclass(frozen=True)

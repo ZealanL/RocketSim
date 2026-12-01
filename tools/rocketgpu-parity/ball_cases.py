@@ -175,6 +175,22 @@ def scenarios() -> list[Scenario]:
             exercises_mesh_contact=True,
         ),
         _ball_case(
+            "ball_goal_floor_seam_rebound",
+            21,
+            BallInput(pos=(315.0, 5307.0, 150.0), vel=(0.0, 0.0, -300.0)),
+            (
+                TraceCheck(20, "ball", -1, "vel.z", lambda v: v < -300.0,
+                           "ball moves down toward the goal floor"),
+                TraceCheck(21, "ball", -1, "vel.z", lambda v: v > 0.0,
+                           "ball rebounds upward"),
+                TraceCheck(21, "ball", -1, "vel.y", lambda v: v < -50.0,
+                           "the seam deflects the ball toward the field"),
+            ),
+            "Drop the ball where the goal-floor mesh meets the field floor. "
+            "The ball has no initial horizontal speed.",
+            exercises_mesh_contact=True,
+        ),
+        _ball_case(
             "ball_floor_spin_transfer",
             90,
             BallInput(

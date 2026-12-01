@@ -3,8 +3,8 @@
 Each scenario probes one car-side boundary group: body presets, dodge
 directions, flip cancel, the second-jump delay limit, supersonic timer limits,
 boost near-empty and latch behavior, nondefault import state, the pitch-lock
-restart timer, and control clamping and sign edges. Bodies start apart unless a
-case needs contact.
+restart timer, control clamping and sign edges, and goal-floor wheel contacts.
+Bodies start apart unless a case needs contact.
 
 Import with the harness helpers in ``compare.py`` and ``scenario_input.py``.
 """
@@ -754,6 +754,33 @@ def _psyclops_autoflip() -> Scenario:
     )
 
 
+def _goal_floor_nose_down_landing() -> Scenario:
+    pitch = math.radians(30.0)
+    c, s = math.cos(pitch), math.sin(pitch)
+    nose_down = (c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c)
+    car = CarSpec(0, _air_state(5400.0, z=150.0, rot=nose_down, vel=(0.0, 0.0, -600.0)))
+
+    return Scenario(
+        name="car_goal_floor_nose_down_landing",
+        mode=0,
+        ticks=21,
+        no_ball_rot=0,
+        ball=BallInput(pos=(0.0, -3000.0, 93.15)),
+        cars=[car],
+        controls=_constant(NEUTRAL),
+        notes="An Octane drops nose-down onto the floor inside the +Y goal.",
+        checks=_car_checks(
+            (
+                (18, 0, "wheel0_contact", _is_false, "front left wheel is clear of the floor"),
+                (19, 0, "wheel0_contact", bool, "front left wheel touches the goal floor"),
+                (19, 0, "wheel1_contact", bool, "front right wheel touches the goal floor"),
+                (21, 0, "has_world_contact", _is_false, "the car body stays clear of the floor"),
+            )
+        ),
+        exercises_mesh_contact=True,
+    )
+
+
 def scenarios() -> list[Scenario]:
     """Return the deterministic car boundary scenarios."""
     return [
@@ -773,4 +800,5 @@ def scenarios() -> list[Scenario]:
         _jump_hold_boundaries(),
         _pitch_lock_restart_timer(),
         _psyclops_autoflip(),
+        _goal_floor_nose_down_landing(),
     ]

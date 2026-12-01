@@ -43,7 +43,8 @@ using rocketgpu::compat::RotMat;
 
 constexpr uint32_t kMagic = 0x31504752u;  // "RGP1"
 // Version 2 is the original format for Soccar (0) and TheVoid (1).
-// Version 3 keeps the same layout and adds Heatseeker (2) and Snowday (3).
+// Version 3 keeps the same layout and adds Heatseeker (2). RocketGPU does not
+// support Snowday, so mode 3 is rejected.
 constexpr uint32_t kBaseVersion = 2;
 constexpr uint32_t kModeVersion = 3;
 
@@ -196,12 +197,6 @@ Scenario ReadScenario(const std::string& path) {
                 throw std::runtime_error("Heatseeker mode needs scenario version 3");
             }
             scenario.mode = GameMode::HEATSEEKER;
-            break;
-        case 3:
-            if (version < kModeVersion) {
-                throw std::runtime_error("Snowday mode needs scenario version 3");
-            }
-            scenario.mode = GameMode::SNOWDAY;
             break;
         default:
             throw std::runtime_error("unsupported game mode");

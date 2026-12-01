@@ -316,6 +316,53 @@ def scenarios() -> list[Scenario]:
                            "same-team victim is not demoed"),
             ),
         ),
+        _soccar(
+            name="int_car_sidewall_pinch",
+            ticks=17,
+            cars=[
+                CarSpec(0, airborne_state(pos=(4000.0, -1280.0, 350.0), boost=0.0)),
+                CarSpec(1, airborne_state(
+                    pos=(3730.0, -1305.0, 350.0), vel=(1350.0, 50.0, 0.0), boost=0.0,
+                )),
+            ],
+            controls=lambda tick, car: NEUTRAL,
+            notes="An airborne car bumps a second car into the +X wall.",
+            checks=(
+                TraceCheck(15, "car", 1, "bump_cooldown_victim", bool,
+                           "the moving car registers the bump"),
+                TraceCheck(16, "car", 0, "has_world_contact", lambda v: not v,
+                           "the bumped car has not touched the wall"),
+                TraceCheck(17, "car", 0, "has_world_contact", bool,
+                           "the bumped car hits the wall"),
+                TraceCheck(17, "car", 0, "world_contact_normal.x", lambda v: v < -0.9,
+                           "the wall normal points into the field"),
+            ),
+        ),
+        _soccar(
+            name="int_bump_supersonic_onset",
+            ticks=18,
+            cars=[
+                CarSpec(0, airborne_state(
+                    pos=(-350.0, 0.0, 450.0), vel=(1500.0, 35.0, 0.0),
+                    rot=_rot_yaw(math.radians(15.0)), boost=0.0,
+                ), body=1),
+                CarSpec(1, airborne_state(
+                    pos=(0.0, 52.0, 455.0), vel=(0.0, -150.0, 0.0),
+                    rot=_rot_yaw(math.radians(-20.0)), boost=0.0,
+                ), body=3),
+            ],
+            controls=lambda tick, car: NEUTRAL,
+            notes="An airborne Dominus bumps a Breakout past supersonic speed. "
+                  "Neither car uses boost.",
+            checks=(
+                TraceCheck(17, "car", 1, "is_supersonic", lambda v: not v,
+                           "the Breakout starts below supersonic speed"),
+                TraceCheck(18, "car", 1, "vel.x", lambda v: v > 2200.0,
+                           "the bump takes the Breakout above supersonic speed"),
+                TraceCheck(18, "car", 1, "is_supersonic", bool,
+                           "the Breakout reports supersonic speed on the bump tick"),
+            ),
+        ),
         # The car starts on a big pad with an empty tank.
         _soccar(
             name="int_big_pad_pickup",

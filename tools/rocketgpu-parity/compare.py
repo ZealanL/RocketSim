@@ -69,7 +69,6 @@ LOCAL_FRAMES_FILENAME = "local_frames.rgsl"
 LOCAL_FRAMES_EXPORTER = "rg_local_frames"
 LOCAL_FRAMES_COMPONENTS = 4
 FIELD_BITS = {"bool": 1, "f32": 32, "u32": 32, "u64": 64}
-SNOWDAY_DIAGNOSTICS_GROUP = "Snowday diagnostics (unsupported)"
 
 # These fields define a physical body state (pose and motion). They are a
 # summary only. The all-state comparison always checks every schema field.
@@ -1838,9 +1837,6 @@ def write_report(
     )
     aggregate = aggregate_runs(runs)
     scores = car_tick_score_rows(scenarios, runs)
-    unsupported_names = {
-        scenario.name for scenario in scenarios if is_unsupported_parity(scenario)
-    }
     by_entity_agg = ", ".join(
         f"{entity} {stats['exact']}/{stats['total']}"
         for entity, stats in sorted(aggregate["physical_by_entity"].items())
@@ -1896,38 +1892,16 @@ def write_report(
         "ticks. Earlier differences, including differences on import, can affect",
         "later steps. The fresh probes each step a new arena once near impact.",
         "",
+        "## Per-scenario results",
+        "",
+        "| Scenario | Whole exact | Physical body-ticks | Tick 0 import | First car difference | First ball difference |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
-    if unsupported_names:
-        lines.extend(
-            [
-                "## Snowday diagnostics",
-                "",
-                "RocketGPU is accurate for Soccar and Heatseeker. The harness does",
-                "not treat Snowday as supported parity. These cases ran only because",
-                "`--snowday-diagnostics` was set. The comparison stays strict. A",
-                "mismatch is a real difference, not an accepted result.",
-                "",
-            ]
-        )
-    lines.extend(
-        [
-            "## Per-scenario results",
-            "",
-            "| Scenario | Scope | Whole exact | Physical body-ticks | Tick 0 import | First car difference | First ball difference |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
-        ]
-    )
 
     for run in runs:
-        scope = "unsupported" if run.name in unsupported_names else "supported"
-        if run.error is not None or run.comparison is None:
-            lines.append(
-                f"| `{run.name}` | {scope} | ERROR | - | - | - | - |"
-            )
-            continue
         comparison = run.comparison
-        if comparison.error is not None:
-            lines.append(f"| `{run.name}` | {scope} | ERROR | - | - | - | - |")
+        if run.error is not None or comparison is None or comparison.error is not None:
+            lines.append(f"| `{run.name}` | ERROR | - | - | - | - |")
             continue
         by_entity = ", ".join(
             f"{entity} {stats['exact']}/{stats['total']}"
@@ -1946,7 +1920,7 @@ def write_report(
             return f"tick {difference.tick} `{difference.field_name}`"
 
         lines.append(
-            f"| `{run.name}` | {scope} | {comparison.whole_records_exact}/{comparison.records} "
+            f"| `{run.name}` | {comparison.whole_records_exact}/{comparison.records} "
             f"| {physical} "
             f"| {comparison.tick0_exact}/{comparison.tick0_records} "
             f"| {first_text(comparison.first_by_entity.get('car'))} "
@@ -2000,18 +1974,12 @@ def write_manifest(
     reference_pin: dict | None = None,
     mesh_dir_source: str | None = None,
     local_frames: dict | None = None,
-    snowday_diagnostics: bool = False,
 ) -> None:
     scenarios = []
     for run in runs:
         entry = {
             "name": run.name,
             "group": run.group,
-            "parity_scope": (
-                "unsupported"
-                if run.group == SNOWDAY_DIAGNOSTICS_GROUP
-                else "supported"
-            ),
             "scenario_sha256": sha256_file(run.scenario_path),
             "reference_trace_sha256": (
                 sha256_file(run.reference_trace) if run.reference_trace.is_file() else None
@@ -2062,7 +2030,6 @@ def write_manifest(
         "captured_at_unix": int(time.time()),
         "command": command,
         "allow_mismatch": allow_mismatch,
-        "snowday_diagnostics": bool(snowday_diagnostics),
         "rocketsim_worktree": str(root),
         "rocketsim_revision": git_revision(root),
         "rocketgpu_source": str(reference_source),
@@ -2111,14 +2078,7 @@ def write_manifest(
     path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
-def is_unsupported_parity(scenario: Scenario) -> bool:
-    """Return true when a scenario is outside the supported parity scope."""
-    return scenario.mode == mode_cases.SNOWDAY
-
-
-def suite_scenarios(
-    *, extended: bool, comprehensive: bool, snowday_diagnostics: bool = False
-) -> list[Scenario]:
+def suite_scenarios(*, extended: bool, comprehensive: bool) -> list[Scenario]:
     groups = [("Smoke", scenario_definitions)]
     if extended or comprehensive:
         groups.append(("Extended", extended_scenario_definitions))
@@ -2129,8 +2089,6 @@ def suite_scenarios(
             ("Interactions and seeded runs", interaction_cases.scenarios),
             ("Heatseeker", mode_cases.heatseeker_scenarios),
         ))
-    if snowday_diagnostics:
-        groups.append((SNOWDAY_DIAGNOSTICS_GROUP, mode_cases.snowday_diagnostics))
 
     scenarios = []
     for group, make_scenarios in groups:
@@ -2147,13 +2105,8 @@ def selected_scenarios(
     *,
     extended: bool = False,
     comprehensive: bool = False,
-    snowday_diagnostics: bool = False,
 ) -> list[Scenario]:
-    all_scenarios = suite_scenarios(
-        extended=extended,
-        comprehensive=comprehensive,
-        snowday_diagnostics=snowday_diagnostics,
-    )
+    all_scenarios = suite_scenarios(extended=extended, comprehensive=comprehensive)
     if names:
         wanted = set(names)
         unknown = wanted - {scenario.name for scenario in all_scenarios}
@@ -2190,12 +2143,7 @@ def add_suite_arguments(parser: argparse.ArgumentParser) -> None:
     tier.add_argument("--extended", action="store_true", help="include the extended parity cases")
     tier.add_argument(
         "--comprehensive", action="store_true",
-        help="include all extended, ball, controls, interaction, and extra-mode cases",
-    )
-    parser.add_argument(
-        "--snowday-diagnostics", action="store_true",
-        help="also run the Snowday diagnostics; Snowday is outside the supported "
-        "parity scope and the comparison stays strict",
+        help="include all extended, ball, controls, interaction, and Heatseeker cases",
     )
 
 
@@ -2403,17 +2351,11 @@ def execute(
     scenarios = selected_scenarios(
         args.scenario, paths["mesh_dir"], True,
         extended=args.extended, comprehensive=args.comprehensive,
-        snowday_diagnostics=getattr(args, "snowday_diagnostics", False),
     )
     if not scenarios:
         raise SystemExit("no scenarios selected")
     validate_tick_budget(scenarios, args.max_ticks, args.comprehensive)
-    if any(is_unsupported_parity(scenario) for scenario in scenarios):
-        print(
-            "[warn] Snowday is outside the supported parity scope. "
-            "RocketGPU is accurate for Soccar and Heatseeker. "
-            "Snowday diagnostics stay strict; mismatches are not accepted."
-        )
+
     if replace_capture:
         shutil.rmtree(out_dir)
     prepare_binaries(args, root, paths)
@@ -2468,11 +2410,8 @@ def execute(
             "explicit reproducible path"
         )
     for scenario, path in written:
-        mode_text = MODE_NAMES[scenario.mode]
-        if is_unsupported_parity(scenario):
-            mode_text += " (unsupported)"
         print(
-            f"[scenario] {scenario.name}: mode={mode_text} "
+            f"[scenario] {scenario.name}: mode={MODE_NAMES[scenario.mode]} "
             f"ticks={min(scenario.ticks, args.max_ticks)} "
             f"cars={len(scenario.cars)} controls={scenario.controls(0, 0) if scenario.cars else 'n/a'}"
         )
@@ -2497,13 +2436,6 @@ def execute(
     print("Exact scenarios by group")
     for group, count, exact, errors, _ in group_score_rows(runs):
         print(f"{group}: {exact}/{count} exact, {errors} errors")
-
-    if any(is_unsupported_parity(scenario) for scenario in scenarios):
-        print()
-        print(
-            "Snowday diagnostics use the strict compare. "
-            "They do not mark Snowday exact and they do not relax a tolerance."
-        )
 
     print()
     print("Bit-perfect car physics vs RocketGPU (steps only)")
@@ -2555,7 +2487,6 @@ def command_capture(args, root: Path) -> int:
         paths["reference_pin"],
         paths["mesh_dir_source"],
         local_frames=paths.get("local_frames_metadata"),
-        snowday_diagnostics=getattr(args, "snowday_diagnostics", False),
     )
     write_report(
         out_dir / "REPORT.md",
@@ -2667,7 +2598,6 @@ def command_compare(args, root: Path) -> int:
         paths["reference_pin"],
         paths["mesh_dir_source"],
         local_frames=paths.get("local_frames_metadata"),
-        snowday_diagnostics=getattr(args, "snowday_diagnostics", False),
     )
     write_report(
         out_dir / "REPORT.md",
@@ -2711,28 +2641,15 @@ def command_traces(args, root: Path) -> int:
 
 
 def command_list(args, root: Path) -> int:
-    scenarios = suite_scenarios(
-        extended=args.extended,
-        comprehensive=args.comprehensive,
-        snowday_diagnostics=getattr(args, "snowday_diagnostics", False),
-    )
+    scenarios = suite_scenarios(extended=args.extended, comprehensive=args.comprehensive)
     for scenario in scenarios:
-        mode_text = MODE_NAMES[scenario.mode]
-        if is_unsupported_parity(scenario):
-            mode_text += " (unsupported)"
         print(
-            f"{scenario.name:28s} mode={mode_text:22s} "
+            f"{scenario.name:28s} mode={MODE_NAMES[scenario.mode]:10s} "
             f"ticks={scenario.ticks:4d} cars={len(scenario.cars)} "
             f"no_ball_rot={scenario.no_ball_rot}"
         )
         if scenario.notes:
             print(f"  {scenario.notes}")
-    if any(is_unsupported_parity(scenario) for scenario in scenarios):
-        print()
-        print(
-            "Snowday is outside the supported parity scope. "
-            "These diagnostics use the strict compare."
-        )
     return 0
 
 
@@ -2741,7 +2658,6 @@ def command_write(args, root: Path) -> int:
     check_output_location(out_dir, root)
     scenarios = selected_scenarios(
         args.scenario, None, False, extended=args.extended, comprehensive=args.comprehensive,
-        snowday_diagnostics=getattr(args, "snowday_diagnostics", False),
     )
     validate_tick_budget(scenarios, args.max_ticks, args.comprehensive)
     written = write_scenario_files(scenarios, out_dir, args.max_ticks)

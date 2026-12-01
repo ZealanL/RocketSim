@@ -123,7 +123,8 @@ end_schema
 
 const MAGIC: u32 = 0x3150_4752; // "RGP1"
 // Version 2 is the original format for Soccar (0) and TheVoid (1).
-// Version 3 keeps the same layout and adds Heatseeker (2) and Snowday (3).
+// Version 3 keeps the same layout and adds Heatseeker (2). RocketGPU does not
+// support Snowday, so mode 3 is rejected.
 const BASE_VERSION: u32 = 2;
 const MODE_VERSION: u32 = 3;
 
@@ -279,8 +280,7 @@ fn read_scenario(path: &str) -> Result<Scenario, String> {
         0 => GameMode::Soccar,
         1 => GameMode::TheVoid,
         2 if version >= MODE_VERSION => GameMode::Heatseeker,
-        3 if version >= MODE_VERSION => GameMode::Snowday,
-        2 | 3 => {
+        2 => {
             return Err(format!(
                 "game mode {mode_code} needs scenario version {MODE_VERSION}"
             ));
@@ -696,8 +696,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             && !scenario.mode.has_soccar_arena()
         {
             return Err(
-                "local frame overrides only support Soccar, Heatseeker, and Snowday scenarios"
-                    .into(),
+                "local frame overrides only support Soccar and Heatseeker scenarios".into(),
             );
         }
         let mesh_dir = Path::new(&mesh_dir);
