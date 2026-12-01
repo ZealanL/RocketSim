@@ -538,15 +538,15 @@ impl Car {
             return;
         }
 
-        let mut vel_uu = rb.lin_vel * BT_TO_UU;
-        if !self.state.is_demoed {
-            self.post_tick_update(rb, vel_uu.length_squared());
-        }
-
         if self.vel_impulse_cache != Vec3A::ZERO {
             rb.lin_vel += self.vel_impulse_cache;
             self.vel_impulse_cache = Vec3A::ZERO;
-            vel_uu = rb.lin_vel * BT_TO_UU;
+        }
+
+        // Use the same velocity for the supersonic flag and the car state.
+        let vel_uu = rb.lin_vel * BT_TO_UU;
+        if !self.state.is_demoed {
+            self.post_tick_update(rb, vel_uu.length_squared());
         }
 
         self.state.phys.pos = rb.get_world_trans().translation * BT_TO_UU;

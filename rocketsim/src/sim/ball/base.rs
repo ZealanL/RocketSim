@@ -192,10 +192,14 @@ impl Ball {
                     return;
                 }
 
-                // Use the tick-start quantized velocity and center, as the
-                // per-tick solver does. The state still holds the previous
-                // tick's mirrored values.
-                let ball_vel = velocity_uu(self.state.phys.vel);
+                // A wheel can push the ball after the tick-start snap.
+                // Use the pushed velocity without snapping it again.
+                let body_vel = rb.lin_vel * BT_TO_UU;
+                let ball_vel = if body_vel == self.state.phys.vel {
+                    velocity_uu(body_vel)
+                } else {
+                    body_vel
+                };
                 let ball_pos = position_uu(self.state.phys.pos);
                 let vel_angle = Angle::from(ball_vel);
 
