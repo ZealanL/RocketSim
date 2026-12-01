@@ -1,11 +1,8 @@
 use glam::Vec3A;
 
 use super::{contact_solver_info, solver_body::SolverBody};
-use crate::{
-    bullet::{
-        collision::narrowphase::manifold_point::ManifoldPoint, dynamics::rigid_body::RigidBody,
-    },
-    sim::UserInfoType,
+use crate::bullet::{
+    collision::narrowphase::manifold_point::ManifoldPoint, dynamics::rigid_body::RigidBody,
 };
 
 fn bullet_dot(vec0: Vec3A, vec1: Vec3A) -> f32 {
@@ -35,9 +32,6 @@ pub struct SolverConstraint {
     pub solver_body_id_a: usize,
     pub solver_body_id_b: usize,
     pub is_split_only: bool,
-    /// Both contact bodies are cars. Keep all split rows in this island
-    /// active until an iteration applies no impulse.
-    pub is_car_car: bool,
 }
 
 impl SolverConstraint {
@@ -160,12 +154,11 @@ impl SolverConstraint {
 
         self.jac_diag_ab_inv = contact_solver_info::SOR / (denom0 + denom1);
 
-        let inv_time_step = 1.0 / time_step;
         let penetration = cp.distance_1;
         let positional_error = if penetration > 0.0 {
             0.0
         } else {
-            -penetration * contact_solver_info::ERP_2 * inv_time_step
+            (-penetration * contact_solver_info::ERP_2) / time_step
         };
         let penetration_impulse = positional_error * self.jac_diag_ab_inv;
         self.rhs_penetration =
@@ -203,9 +196,6 @@ impl SolverConstraint {
         apply_warmstart: bool,
     ) {
         let erp = contact_solver_info::ERP_2;
-        let both_cars = rb0.is_some_and(|rb| rb.user_idx == UserInfoType::Car)
-            && rb1.is_some_and(|rb| rb.user_idx == UserInfoType::Car);
-        self.is_car_car = both_cars;
         self.applied_impulse = if apply_warmstart {
             cp.applied_impulse * contact_solver_info::WARMSTARTING_FACTOR
         } else {
