@@ -6,20 +6,18 @@ use super::{
     rows::{any_teleport, frame_is_contiguous, tick_is_frozen, tick_is_kickoff_stasis},
 };
 
-/// Ball-kick magnitude that counts as an extra-hit firing, in uu/s.
+/// Minimum ball velocity residual to consider for an extra hit, in uu/s.
 ///
-/// A Bullet step integrates position from the velocity that exists at the end
-/// of the step, so an untouched recorded tick satisfies
-/// `(p[t]-p[t-1])/dt == v[t]`. The residual between the two is the velocity
-/// change that never moved the position — the kick the touch produced.
-/// [`compute_extra_firings`] uses this to tell a real kick from noise.
+/// Compare the recorded velocity with the velocity implied by displacement.
+/// A late impulse changes velocity without moving the ball that tick.
+/// Snapping and contact correction can also change the residual.
 pub const BALL_KICK_TOL_UU_S: f32 = 1.0;
 
-/// Velocity change the recorded ball state applied without moving its
-/// position, in uu/s: `(p[t]-p[t-1])/dt - v[t]`.
+/// Displacement velocity minus recorded velocity, in uu/s.
 fn kick_residual(prev_pos: Vec3A, cur_pos: Vec3A, cur_vel: Vec3A) -> Vec3A {
     (cur_pos - prev_pos) / rocketsim::consts::TICK_TIME - cur_vel
 }
+
 /// Extra-hit firing state for one car on one tick: did RL apply the ball
 /// extra impulse during the step into this tick?
 ///
@@ -56,12 +54,10 @@ fn touch_recent(last_touch_frame: u32, phys_frame: u32) -> bool {
 
 /// Detect RL extra-hit firings, one entry per tick per car.
 ///
-/// A firing needs all three at once: a recent touch for exactly one car,
-/// ball kick above [`BALL_KICK_TOL_UU_S`] on the same tick (the kick the
-/// touch produced), and unambiguous attribution. Anything else is
-/// [`ExtraFiring::NoFire`] (clean ball) or [`ExtraFiring::Unknown`]
-/// (ambiguous: kick with zero or several recent touches, or no touch data
-/// at all when `has_touch_state` is false).
+/// A firing needs one recent touch, no ball-world contact, and a late
+/// change in velocity above [`BALL_KICK_TOL_UU_S`] that points away from
+/// the car. A small residual is [`ExtraFiring::NoFire`]. Missing or
+/// conflicting evidence is [`ExtraFiring::Unknown`].
 ///
 /// Unknown is fail-safe by construction: [`restore_extra_cooldown`] leaves
 /// the sim alone there, so unknown ticks replay with live gating evolution.
@@ -86,13 +82,12 @@ pub fn compute_extra_firings(ticks: &[TickRecord], has_touch_state: bool) -> Vec
             out.push(vec![ExtraFiring::Unknown; count]);
             continue;
         }
-        let ball_drift = kick_residual(
+        let late_velocity = -kick_residual(
             prev.ball_record.pos.into(),
             tick.ball_record.pos.into(),
             tick.ball_record.lin_vel.into(),
-        )
-        .length();
-        if ball_drift <= BALL_KICK_TOL_UU_S {
+        );
+        if late_velocity.length() <= BALL_KICK_TOL_UU_S {
             out.push(vec![ExtraFiring::NoFire; count]);
             continue;
         }
@@ -115,13 +110,21 @@ pub fn compute_extra_firings(ticks: &[TickRecord], has_touch_state: bool) -> Vec
         // validated Fire here would suppress the sim on the next reset even
         // when RL refires there. Downgrade to Unknown; the sim replays with
         // live gating evolution.
-        if recent.len() == 1 && !tick.ball_record.has_world_contact {
-            let mut row = vec![ExtraFiring::NoFire; count];
-            row[recent[0]] = ExtraFiring::Fire;
-            out.push(row);
-        } else {
-            out.push(vec![ExtraFiring::Unknown; count]);
+        if let [slot] = recent[..]
+            && !tick.ball_record.has_world_contact
+        {
+            // The extra hit uses the car-to-ball direction at tick start.
+            // A residual toward the car can come from position correction.
+            let ball_pos = Vec3A::from(prev.ball_record.pos);
+            let car_to_ball = ball_pos - Vec3A::from(prev.car_records[slot].phys.pos);
+            if late_velocity.dot(car_to_ball) > 0.0 {
+                let mut row = vec![ExtraFiring::NoFire; count];
+                row[slot] = ExtraFiring::Fire;
+                out.push(row);
+                continue;
+            }
         }
+        out.push(vec![ExtraFiring::Unknown; count]);
     }
     out
 }
@@ -332,18 +335,19 @@ mod tests {
         let firings = compute_extra_firings(&ticks, true);
         assert_eq!(firings[1], vec![ExtraFiring::NoFire]);
 
-        // Kick plus exactly one recent touch: validated firing.
-        let ticks = vec![
-            steady_tick(0, 0.0, 1200.0),
-            kick_tick(1, 10.0, (2000.0, 0.0, 0.0), 1),
-        ];
-        let firings = compute_extra_firings(&ticks, true);
-        assert_eq!(firings[1], vec![ExtraFiring::Fire]);
+        // Only a late velocity change away from the car is a firing.
+        for (vx, expected) in [(2000.0, ExtraFiring::Fire), (-2000.0, ExtraFiring::Unknown)] {
+            let ticks = vec![
+                steady_tick(0, -130.0, 1200.0),
+                kick_tick(1, -120.0, (vx, 0.0, 0.0), 1),
+            ];
+            assert_eq!(compute_extra_firings(&ticks, true)[1], vec![expected]);
+        }
 
         // Same-frame touch (zero frames back) also counts.
         let ticks = vec![
-            steady_tick(5, 40.0, 1200.0),
-            kick_tick(6, 50.0, (2000.0, 0.0, 0.0), 6),
+            steady_tick(5, -130.0, 1200.0),
+            kick_tick(6, -120.0, (2000.0, 0.0, 0.0), 6),
         ];
         assert_eq!(
             compute_extra_firings(&ticks, true)[1],
@@ -386,11 +390,10 @@ mod tests {
             vec![ExtraFiring::Unknown, ExtraFiring::Unknown]
         );
         // Only car 1 recent: attributed to car 1.
-        let mut t1 = kick_tick(1, 10.0, (2000.0, 0.0, 0.0), 0);
-        t1.car_records.push(t1.car_records[0].clone());
-        t1.car_records[0].last_ball_touch_frame = 0;
+        let mut t1 = kick_tick(1, -120.0, (2000.0, 0.0, 0.0), 0);
+        t1.car_records.push(t1.car_records[0]);
         t1.car_records[1].last_ball_touch_frame = 1;
-        let mut t0 = steady_tick(0, 0.0, 1200.0);
+        let mut t0 = steady_tick(0, -130.0, 1200.0);
         t0.car_records.push(t0.car_records[0].clone());
         let ticks = vec![t0, t1];
         assert_eq!(

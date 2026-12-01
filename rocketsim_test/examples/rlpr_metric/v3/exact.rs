@@ -806,8 +806,9 @@ mod tests {
         prev.last_ball_touch_frame = 0;
         let mut cur = blank_car(1, Vec3A::new(0.0, 0.0, 100.0), Vec3A::ZERO);
         cur.last_ball_touch_frame = 1;
-        let ball_prev = blank_phys(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
-        let ball_cur = blank_phys(1, Vec3A::new(400.0, 0.0, 500.0), Vec3A::ZERO);
+        let ball_pos = Vec3A::new(140.0, 0.0, 100.0);
+        let ball_prev = blank_phys(0, ball_pos, Vec3A::ZERO);
+        let ball_cur = blank_phys(1, ball_pos, Vec3A::X * 200.0);
         let ticks = vec![tick(0, vec![prev], ball_prev), tick(1, vec![cur], ball_cur)];
 
         let history = ReplayHistory::new(&ticks);
