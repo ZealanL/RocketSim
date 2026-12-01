@@ -5,14 +5,24 @@
 //! side builds a fresh Soccar arena for each window, steps it, and returns one
 //! body state per available car and one ball state.
 //!
-//! The worker applies the seed car and ball state, the recorded world and
-//! wheel contact normals, the recorded boost pad cooldowns, and the validated
-//! v12 ball sleep state. It maps the seed bump victim slot to the arena car
-//! that holds that recording slot.
+//! The seed control record is the input that produced the seed row. The worker
+//! imports it as the previous controls and keeps its jump bit. The first target
+//! row's `prev_controls` is the next input; the worker installs it with
+//! `SetControls` before the first step. The copy of the next input that the
+//! state import sees has its jump bit clear. RocketGPU would otherwise read a
+//! captured active jump or flip at timer zero as a new start and clear the
+//! captured flags.
 //!
-//! The worker does not restore collision manifolds, warmstart impulses,
-//! native inertia tensors, or pad pickup history. Do not treat the worker as
-//! a full native state replay.
+//! The worker applies the seed car and ball state, the recorded world contact
+//! normal and wheel contact set, the captured car and ball inverse inertia,
+//! the recorded boost pad cooldowns, and the validated v12 ball sleep state.
+//! The wheel set is authoritative, including a set with no contact: the wire
+//! always carries all four recorded bits. It maps the seed bump victim slot to
+//! the arena car that holds that recording slot.
+//!
+//! The worker does not restore collision manifolds, warmstart impulses, ball
+//! interpolation state, or pad pickup history. Do not treat the worker as a
+//! full native state replay.
 //!
 //! The protocol is binary and little-endian. It sends floats as their 32-bit
 //! bit patterns, never as decimal text. The car count is bounded to 8 and a
@@ -216,9 +226,11 @@ impl Worker {
     ///
     /// `seed` holds the state before the first target row. `targets` holds the
     /// scored rows in order. The worker receives only each target car's
-    /// `prev_controls`, never the target state. The visited slice holds the
-    /// available cars in recording-slot order, then the ball. Every target row
-    /// must keep the seed availability mask.
+    /// `prev_controls`, never the target state. The seed control record is the
+    /// input that produced the seed row and becomes the previous controls. The
+    /// first target `prev_controls` is the next input. The visited slice holds
+    /// the available cars in recording-slot order, then the ball. Every target
+    /// row must keep the seed availability mask.
     ///
     /// `visit` receives the seed state, then the state after each step. A
     /// callback error kills the child before this function returns.
@@ -773,6 +785,9 @@ fn write_seed_car(
         )?;
     }
 
+    // The seed always carries the full contact set. A false bit means no
+    // contact, not missing evidence; the worker treats all four bits as
+    // authoritative.
     let wheel_contacts = state.wheels_with_contact();
     for wheel in 0..4 {
         let has_contact = wheel_contacts[wheel].is_some();
@@ -910,4 +925,238 @@ fn write_targets(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use rocketsim::BallState;
+    use rocketsim_test::rlpr::cpp_records::VecRecord;
+
+    use super::*;
+    use crate::common::restore_test_tick;
+
+    const SKIP_MESSAGE: &str =
+        "skip: set RLPR_ROCKETGPU_WORKER to run the RocketGPU seed regression";
+
+    fn worker_and_meshes() -> Option<(PathBuf, PathBuf)> {
+        let worker = std::env::var_os("RLPR_ROCKETGPU_WORKER")?;
+        let mesh_dir = std::env::var_os("RLPR_MESH_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../collision_meshes")
+            });
+        Some((PathBuf::from(worker), mesh_dir))
+    }
+
+    /// Start one worker for the seed regressions, or print the skip message
+    /// when the opt-in variable is unset.
+    fn start_worker() -> Option<Worker> {
+        let Some((worker_exe, mesh_dir)) = worker_and_meshes() else {
+            eprintln!("{SKIP_MESSAGE}");
+            return None;
+        };
+        Some(
+            Worker::start(&worker_exe, &mesh_dir, &[0], &[Team::Blue], 0.5)
+                .expect("start RocketGPU worker"),
+        )
+    }
+
+    /// Build a one-car seed whose recorded row is `tick`.
+    fn seed_for(tick: &TickRecord, prior_jump: bool) -> ReplaySeed<'_> {
+        ReplaySeed {
+            cars: vec![seed_car(tick, prior_jump)],
+            ball: BallState::DEFAULT,
+            pads: Vec::new(),
+            row: tick,
+        }
+    }
+
+    /// A seed at timer zero with no ground or wheel contact.
+    fn airborne_seed_tick(prior_jump: bool) -> TickRecord {
+        let mut tick =
+            restore_test_tick(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::new(0.0, 0.0, 93.15));
+        let car = &mut tick.car_records[0];
+        car.is_on_ground = false;
+        car.prev_controls.jump = prior_jump;
+        for wheel in &mut car.wheels {
+            wheel.has_contact = false;
+        }
+        tick
+    }
+
+    fn jump_seed_tick(active_jump: bool, prior_jump: bool) -> TickRecord {
+        let mut tick = airborne_seed_tick(prior_jump);
+        let car = &mut tick.car_records[0];
+        car.is_jumping = active_jump;
+        car.has_jumped = active_jump;
+        car.jump_time = 0.0;
+        car.flip_time = 0.0;
+        tick
+    }
+
+    fn flip_seed_tick(active_flip: bool, prior_jump: bool) -> TickRecord {
+        let mut tick = airborne_seed_tick(prior_jump);
+        let car = &mut tick.car_records[0];
+        car.is_flipping = active_flip;
+        car.has_flip = active_flip;
+        car.flip_time = 0.0;
+        car.flip_rel_torque = if active_flip {
+            VecRecord::new(0.0, 1.0, 0.0)
+        } else {
+            VecRecord::new(0.0, 0.0, 0.0)
+        };
+        tick
+    }
+
+    fn seed_car(tick: &TickRecord, prior_jump: bool) -> CarState {
+        let mut state = CarState::from(tick.car_records[0]);
+        let mut prior = CarControls::DEFAULT;
+        prior.jump = prior_jump;
+        state.controls = prior;
+        state.set_prev_controls(prior);
+        state
+    }
+
+    fn target_tick(next_jump: bool) -> TickRecord {
+        let mut tick = restore_test_tick(1, Vec3A::ZERO, Vec3A::new(0.0, 0.0, 93.15));
+        tick.car_records[0].prev_controls.jump = next_jump;
+        tick
+    }
+
+    fn near_ground_seed_tick(wheel_contacts: [bool; 4]) -> TickRecord {
+        let mut tick =
+            restore_test_tick(0, Vec3A::new(0.0, 0.0, 25.0), Vec3A::new(0.0, 0.0, 500.0));
+        let car = &mut tick.car_records[0];
+        car.is_on_ground = false;
+        car.phys.lin_vel = VecRecord::new(0.0, 0.0, -223.81863);
+        for (wheel, has_contact) in car.wheels.iter_mut().zip(wheel_contacts) {
+            wheel.has_contact = has_contact;
+            wheel.contact_normal = VecRecord::new(0.0, 0.0, 1.0);
+        }
+        tick
+    }
+
+    fn first_step(worker: &mut Worker, seed: &ReplaySeed<'_>, target: &TickRecord) -> PhysState {
+        let mut states = Vec::new();
+        worker
+            .replay_window(seed, &[target], |visit| {
+                states.push(visit.to_vec());
+                Ok(())
+            })
+            .expect("RocketGPU window");
+        assert_eq!(states.len(), 2, "seed frame and one target frame");
+        states[1][0]
+    }
+
+    /// Step the active and idle seeds once with a held next jump and once with
+    /// a released next jump. `check` receives both results for each case.
+    fn check_held_and_released(
+        worker: &mut Worker,
+        active_seed: &ReplaySeed<'_>,
+        idle_seed: &ReplaySeed<'_>,
+        mut check: impl FnMut(bool, PhysState, PhysState),
+    ) {
+        for next_jump in [true, false] {
+            let target = target_tick(next_jump);
+            let active = first_step(worker, active_seed, &target);
+            let idle = first_step(worker, idle_seed, &target);
+            check(next_jump, active, idle);
+        }
+    }
+
+    /// A captured active jump at timer zero must survive the seed import for a
+    /// held next jump and for a released next jump. The idle seed is the same
+    /// state without the active jump. Only the active seed applies the jump
+    /// hold, so its first step reaches a larger vertical velocity.
+    #[test]
+    fn seed_keeps_active_jump_at_timer_zero() {
+        let Some(mut worker) = start_worker() else {
+            return;
+        };
+
+        let active_tick = jump_seed_tick(true, true);
+        let idle_tick = jump_seed_tick(false, true);
+        let active_seed = seed_for(&active_tick, true);
+        let idle_seed = seed_for(&idle_tick, true);
+
+        check_held_and_released(
+            &mut worker,
+            &active_seed,
+            &idle_seed,
+            |next_jump, active, idle| {
+                assert!(
+                    active.vel.z > idle.vel.z + 1.0,
+                    "next_jump={next_jump}: the captured active jump was cleared at import: \
+                     active vel.z={} idle vel.z={}",
+                    active.vel.z,
+                    idle.vel.z
+                );
+            },
+        );
+        worker.finish().expect("stop RocketGPU worker");
+    }
+
+    /// The flip branch uses the same `controls.jump` start heuristic. A
+    /// captured active flip at timer zero must also survive the seed import
+    /// for a held next jump and for a released next jump. Only the active seed
+    /// applies the flip torque.
+    #[test]
+    fn seed_keeps_active_flip_at_timer_zero() {
+        let Some(mut worker) = start_worker() else {
+            return;
+        };
+
+        let active_tick = flip_seed_tick(true, true);
+        let idle_tick = flip_seed_tick(false, true);
+        let mut active_seed = seed_for(&active_tick, true);
+        active_seed.cars[0].has_flipped = true;
+        let idle_seed = seed_for(&idle_tick, true);
+
+        check_held_and_released(
+            &mut worker,
+            &active_seed,
+            &idle_seed,
+            |next_jump, active, idle| {
+                let delta = (active.ang_vel - idle.ang_vel).length();
+                assert!(
+                    delta > 0.1,
+                    "next_jump={next_jump}: the captured active flip was cleared at import: \
+                     active ang_vel={:?} idle ang_vel={:?}",
+                    active.ang_vel,
+                    idle.ang_vel
+                );
+            },
+        );
+        worker.finish().expect("stop RocketGPU worker");
+    }
+
+    /// A captured wheel set with no contact is authoritative. The seed pose is
+    /// near the floor, so RocketGPU could infer a prior contact from the seed
+    /// pose. It must use the captured empty set instead. A seed with one
+    /// recorded contact keeps the sticky force, so its first step has the
+    /// lower z velocity.
+    #[test]
+    fn seed_treats_empty_wheel_set_as_authoritative() {
+        let Some(mut worker) = start_worker() else {
+            return;
+        };
+
+        let empty_tick = near_ground_seed_tick([false; 4]);
+        let contact_tick = near_ground_seed_tick([false, false, true, false]);
+        let empty_seed = seed_for(&empty_tick, false);
+        let contact_seed = seed_for(&contact_tick, false);
+        let target = target_tick(false);
+        let empty = first_step(&mut worker, &empty_seed, &target);
+        let contact = first_step(&mut worker, &contact_seed, &target);
+        assert!(
+            empty.vel.z > contact.vel.z + 0.5,
+            "the empty wheel set was read as unknown and synthesized a prior contact: \
+             empty vel.z={} contact vel.z={}",
+            empty.vel.z,
+            contact.vel.z
+        );
+        worker.finish().expect("stop RocketGPU worker");
+    }
 }

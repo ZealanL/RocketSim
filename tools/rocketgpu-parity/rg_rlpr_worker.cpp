@@ -6,10 +6,13 @@
 // protocol frames to stdout. Diagnostics go to stderr.
 //
 // The worker restores the seed car and ball state with the RocketGPU compat
-// API. It also applies the recorded world and wheel contact normals, the
-// known boost pad cooldowns, and the validated v12 ball sleep state. It does
-// not restore collision manifolds, warmstart impulses, inv inertia tensors,
-// or the full native state.
+// API. It also applies the recorded world contact normal and the recorded
+// wheel contact set, including a set with no contact, the captured car and
+// ball inverse inertia, the known boost pad cooldowns, and the validated v12
+// ball sleep state. The seed controls are the controls that produced the seed
+// row. The first target controls are the next input. It does not restore
+// collision manifolds, warmstart impulses, ball interpolation, or the full
+// native state.
 //
 // Build this target with the strict portable scalar CPU profile. Do not use
 // CUDA, ISPC, native CPU tuning, or PGO for fixture data.
@@ -758,11 +761,16 @@ void ApplySeedCar(Car& car, const WireSeedCar& in, size_t car_count, size_t slot
     state.vel = in.vel;
     state.angVel = in.ang_vel;
 
-    // The seed carries the controls that produced this state. Use them as
-    // both the next controls and the replay previous controls.
-    state.controls = ToControls(in.controls);
-    state.prevControls = state.controls;
+    // The wire seed carries the controls that produced this state. They are
+    // the replay previous controls, not the next controls.
+    state.prevControls = ToControls(in.controls);
     state.hasPrevControls = true;
+    // RocketGPU infers a jump or flip start from CarStateV3.controls and
+    // clears the captured flags at timer zero. A captured replay state already
+    // has its flags, so mask only the jump bit for the state import. The real
+    // next input is installed with SetControls before the first step.
+    state.controls = state.prevControls;
+    state.controls.jump = false;
 
     state.hasJumped = flag(kCarHasJumped);
     state.hasDoubleJumped = flag(kCarHasDoubleJumped);
@@ -810,13 +818,15 @@ void ApplySeedCar(Car& car, const WireSeedCar& in, size_t car_count, size_t slot
     state.demoRespawnTimer = in.demo_respawn_timer;
 
     state.isOnGround = flag(kCarIsOnGround);
-    bool has_wheel_normals = false;
     for (size_t wheel = 0; wheel < 4; ++wheel) {
         state.wheelsWithContact[wheel] = in.wheel_has_contact[wheel] != 0;
         state.wheelContactNormals[wheel] = in.wheel_contact_normal[wheel];
-        has_wheel_normals = has_wheel_normals || state.wheelsWithContact[wheel];
     }
-    state.hasWheelContactNormals = has_wheel_normals;
+    // The wire always carries the recorded contact set for all four wheels.
+    // Four false bits are a known empty set, not missing evidence. Mark the
+    // set as authoritative so RocketGPU does not infer prior contacts from the
+    // seed pose.
+    state.hasWheelContactNormals = true;
 
     state.hasWorldContact = flag(kCarHasWorldContact);
     state.worldContactNormal =
@@ -1004,6 +1014,9 @@ bool HandleWindow(const Setup& setup, WindowRequest&& request) {
 
     std::unique_ptr<Arena> arena;
     try {
+        for (size_t i = 0; i < request.controls.size(); ++i) {
+            ValidateControls(request.controls[i], i);
+        }
         arena = MakeArena(setup, available_slots);
         for (size_t i = 0; i < request.cars.size(); ++i) {
             ApplySeedCar(*arena->cars[i], request.cars[i], request.car_count,
@@ -1012,9 +1025,6 @@ bool HandleWindow(const Setup& setup, WindowRequest&& request) {
         ApplySeedBall(*arena, request.ball);
         ApplyInvInertia(*arena, request.cars, request.ball);
         ApplyPads(*arena, request.pads);
-        for (size_t i = 0; i < request.controls.size(); ++i) {
-            ValidateControls(request.controls[i], i);
-        }
     } catch (const std::exception& error) {
         return WriteWindowError(request.window_id, request.car_count, error.what());
     }

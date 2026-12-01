@@ -140,13 +140,21 @@ Finite mismatches are results, not errors.
 
 ### State a seed cannot restore
 
-RLPR v12 is not a full physics checkpoint. The adapters share body state,
-prior controls, and derived clocks and pad cooldowns. Both import captured
-inertia and ball sleep where supported. RocketSim v3 also restores supported
-dynamic contact geometry and ball interpolation state. RocketGPU does not
-restore these fields. Static shape identity, solver history, and prior pad
-membership are not restored. An exact seed import checks public body state,
-not these internal fields.
+RLPR v12 is not a full physics checkpoint. Both adapters use the recorded
+prior controls and wheel contacts. An empty wheel set does not request a new
+wheel cast. When the capture identifies world contacts, v3 uses their recorded
+normals for sticky force and auto-roll. New wheel casts still control
+suspension and friction.
+
+The adapters use captured inertia and ball sleep where supported. They infer
+pad cooldowns and some timers. An observed flip in the prefix can identify a
+completed flip. An unknown prefix cannot always distinguish it from a double
+jump.
+
+RocketSim v3 restores supported dynamic contact geometry and ball interpolation
+state. RocketGPU does not restore these fields. Neither adapter restores static
+shape identity, solver history, or prior pad membership. Exact seed motion
+checks do not prove that the internal state matches.
 
 The [RocketGPU full-state suite](https://github.com/thecosmicskye/RocketGPU-fullstate-suite)
 starts from internal checkpoints. Its exact counts do not predict an RLPR score.
