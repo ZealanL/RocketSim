@@ -97,7 +97,9 @@ mod sync;
 pub use arena::ArenaVisExt;
 pub use launcher::{ViewerHandle, ensure_viewer_running, try_ensure_viewer_running};
 use rocketsim::GameMode;
-pub use transport::simulation::{NetVis, SenderDiagnostics, SenderError, SenderErrorKind};
+pub use transport::simulation::{
+    FramePublisher, NetVis, SenderDiagnostics, SenderError, SenderErrorKind,
+};
 
 /// Default numeric address for a viewer started by [`ArenaVisExt`].
 ///

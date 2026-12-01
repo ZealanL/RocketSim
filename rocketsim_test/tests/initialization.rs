@@ -2,7 +2,7 @@ use std::{
     collections::HashMap, fs, io::ErrorKind, path::Path, sync::mpsc, thread, time::Duration,
 };
 
-use rocketsim::{Arena, CollisionMeshFile, GameMode};
+use rocketsim::{Arena, ArenaConfig, CollisionMeshFile, GameMode};
 use sha2::{Digest, Sha256};
 
 type MeshMap = Vec<(GameMode, Vec<Vec<u8>>)>;
@@ -45,6 +45,23 @@ fn error(map: MeshMap, expected: ErrorKind) {
 
 #[test]
 fn initialization_is_atomic_complete_retryable_and_once_only() {
+    assert_eq!(rocketsim::loaded_mesh_modes(), vec![GameMode::TheVoid]);
+    assert_eq!(
+        rocketsim::try_get_arena_collision_mesh_files(GameMode::Soccar)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+    assert!(
+        rocketsim::try_get_arena_collision_mesh_files(GameMode::TheVoid)
+            .unwrap()
+            .is_empty()
+    );
+    match Arena::try_new_with_config(ArenaConfig::new(GameMode::Soccar)) {
+        Ok(_) => panic!("an uninitialized mode must not create an arena"),
+        Err(error) => assert_eq!(error.kind(), ErrorKind::NotFound),
+    }
+
     let mut valid = fixtures();
 
     error(
@@ -100,9 +117,10 @@ fn initialization_is_atomic_complete_retryable_and_once_only() {
             .is_err()
     );
 
-    let panic_map = vec![(GameMode::Soccar, vec![vec![0; 8]])];
-    assert!(std::panic::catch_unwind(|| rocketsim::init_from_mem(panic_map, true)).is_err());
-    assert!(!rocketsim::is_initialized());
+    error(
+        vec![(GameMode::Soccar, vec![vec![0; 8]])],
+        ErrorKind::InvalidData,
+    );
     error(
         vec![(GameMode::Soccar, vec![vec![0; 3]])],
         ErrorKind::UnexpectedEof,
@@ -159,6 +177,23 @@ fn initialization_is_atomic_complete_retryable_and_once_only() {
     blocker.join().unwrap();
     competing.join().unwrap();
     assert!(rocketsim::is_initialized());
+    assert_eq!(
+        rocketsim::loaded_mesh_modes(),
+        vec![
+            GameMode::Soccar,
+            GameMode::Hoops,
+            GameMode::Heatseeker,
+            GameMode::Snowday,
+            GameMode::Dropshot,
+            GameMode::TheVoid,
+        ]
+    );
+    assert_eq!(
+        rocketsim::try_get_arena_collision_mesh_files(GameMode::Hoops)
+            .unwrap()
+            .len(),
+        12
+    );
     rocketsim::init_from_mem(
         std::iter::from_fn(|| -> Option<(GameMode, Vec<Vec<u8>>)> {
             panic!("successful initialization must not consume later inputs");

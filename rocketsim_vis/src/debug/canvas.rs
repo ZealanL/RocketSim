@@ -151,12 +151,40 @@ impl Canvas {
     }
 }
 
+/// Name of the reserved temporary frame group.
+const FRAME_GROUP: &str = "debug/frame";
+
 impl DebugRenderer {
+    /// Replace the reserved `debug/frame` group with a prebuilt drawing.
+    ///
+    /// This method uses the same group name, [`Lifetime::Frame`], and default
+    /// options as [`Self::draw_frame`]. The drawing remains through the next
+    /// simulation update and expires at the following update. Use this method
+    /// when the items are already in a [`DrawList`].
+    ///
+    /// # Errors
+    ///
+    /// Return the validation, resource, or scene-limit errors from
+    /// [`Self::replace_group`]. The previous drawing remains if replacement
+    /// fails, unless its existing lifetime has expired.
+    pub fn replace_frame(&self, list: DrawList) -> DebugResult<u64> {
+        self.replace_group(
+            FRAME_GROUP,
+            list,
+            GroupOptions {
+                lifetime: Lifetime::Frame,
+                ..GroupOptions::default()
+            },
+        )
+    }
+
     /// Replace the reserved `debug/frame` group with a temporary drawing.
     ///
     /// The drawing remains through the next simulation update and expires at
     /// the following update. Call this once per tick to refresh moving marks.
     /// Return the new group revision. The closure runs synchronously.
+    ///
+    /// This method builds a [`DrawList`] and calls [`Self::replace_frame`].
     ///
     /// # Errors
     ///
@@ -166,14 +194,7 @@ impl DebugRenderer {
     pub fn draw_frame(&self, draw: impl FnOnce(&mut Canvas)) -> DebugResult<u64> {
         let mut canvas = Canvas::new();
         draw(&mut canvas);
-        self.replace_group(
-            "debug/frame",
-            canvas.into_list(),
-            GroupOptions {
-                lifetime: Lifetime::Frame,
-                ..GroupOptions::default()
-            },
-        )
+        self.replace_frame(canvas.into_list())
     }
 }
 
@@ -355,6 +376,19 @@ mod tests {
         assert_eq!(line.color, Color::RED);
         assert_eq!(line.width, Width::Pixels(3.0));
         assert_eq!(line.depth, DepthMode::Xray);
+    }
+
+    #[test]
+    fn replace_frame_uses_reserved_group_and_expires() {
+        let renderer = DebugRenderer::new_detached();
+        let mut list = DrawList::new();
+        list.point([0.0; 3], Color::WHITE, Width::Pixels(4.0), DepthMode::Test);
+        renderer.replace_frame(list).unwrap();
+        assert!(renderer.snapshot().groups.contains_key(FRAME_GROUP));
+        renderer.advance_tick();
+        assert!(renderer.snapshot().groups.contains_key(FRAME_GROUP));
+        renderer.advance_tick();
+        assert!(!renderer.snapshot().groups.contains_key(FRAME_GROUP));
     }
 
     #[test]

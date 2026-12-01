@@ -111,4 +111,59 @@ impl Arena {
                 arena.step_tick();
             });
     }
+
+    /// Advances each borrowed arena in `arenas` by one tick.
+    ///
+    /// This method accepts a list of exclusive arena borrows. Use it when the
+    /// caller owns the arenas through another container, such as a Python
+    /// object guard. Safe Rust cannot put the same arena in the list twice.
+    ///
+    /// Execution, determinism, and panic behavior match
+    /// [`Arena::step_batch`]. A panic propagates to the caller. Other arenas
+    /// can finish and keep their new state, so the batch can make partial
+    /// progress.
+    ///
+    /// ```
+    /// use rocketsim::{Arena, GameMode};
+    ///
+    /// let mut first = Arena::new(GameMode::TheVoid);
+    /// let mut second = Arena::new(GameMode::TheVoid);
+    /// let mut arenas = [&mut first, &mut second];
+    /// Arena::step_batch_borrowed(&mut arenas);
+    /// assert_eq!(first.tick_count(), 1);
+    /// assert_eq!(second.tick_count(), 1);
+    /// ```
+    pub fn step_batch_borrowed(arenas: &mut [&mut Arena]) {
+        Self::step_batch_borrowed_with(arenas, |_, _| {});
+    }
+
+    /// Advances each borrowed arena after a control callback.
+    ///
+    /// `before_step` has the same rules as in [`Arena::step_batch_with`].
+    /// Execution, determinism, and panic behavior match
+    /// [`Arena::step_batch_borrowed`].
+    pub fn step_batch_borrowed_with(
+        arenas: &mut [&mut Arena],
+        before_step: impl Fn(usize, &mut Arena) + Sync,
+    ) {
+        if arenas.len() < 2 {
+            for (arena_idx, arena) in arenas.iter_mut().enumerate() {
+                before_step(arena_idx, arena);
+                arena.step_tick();
+            }
+            return;
+        }
+
+        use rayon::prelude::*;
+
+        let grain = batch_grain(arenas.len());
+        arenas
+            .par_iter_mut()
+            .enumerate()
+            .with_min_len(grain)
+            .for_each(|(arena_idx, arena)| {
+                before_step(arena_idx, arena);
+                arena.step_tick();
+            });
+    }
 }

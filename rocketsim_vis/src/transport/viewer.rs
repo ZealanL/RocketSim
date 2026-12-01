@@ -384,13 +384,30 @@ impl ViewerListener {
     /// an out-of-range index or with no connected simulation are ignored.
     /// This does not confirm delivery.
     pub fn queue_custom_press(&self, index: usize) -> bool {
+        let generation = self
+            .session
+            .lock()
+            .map(|session| session.generation)
+            .unwrap_or(0);
+        self.queue_custom_press_for_generation(generation, index)
+    }
+
+    /// Queue one custom action press only for the specified generation.
+    ///
+    /// The generation check and the press merge use one session lock. Return
+    /// `false` for an out-of-range index, a stale generation, or no connected
+    /// simulation. Presses accumulate until the next control message is sent.
+    /// This does not confirm delivery.
+    pub fn queue_custom_press_for_generation(&self, generation: u64, index: usize) -> bool {
         if index >= MAX_CUSTOM_ACTIONS {
             return false;
         }
         self.session
             .lock()
             .map(|mut session| {
-                if !matches!(session.status, ConnStatus::Connected { .. }) {
+                if session.generation != generation
+                    || !matches!(session.status, ConnStatus::Connected { .. })
+                {
                     return false;
                 }
                 session.pending_custom_presses |= 1u64 << index;
@@ -789,6 +806,50 @@ mod tests {
                     ControlMsg::new(0, rocketsim::CarControls::default(), 7, 3),
                 ));
                 break;
+            }
+            assert!(Instant::now() < deadline, "disconnect was not observed");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn custom_action_press_generation_is_checked_atomically() {
+        let listener = ViewerListener::try_bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let generation = loop {
+            let snapshot = listener.snapshot();
+            if matches!(snapshot.status, ConnStatus::Connected { .. }) {
+                break snapshot.generation;
+            }
+            assert!(Instant::now() < deadline, "connection was not accepted");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+
+        assert!(listener.queue_custom_press_for_generation(generation, 2));
+        assert!(!listener.queue_custom_press_for_generation(generation.wrapping_add(1), 3));
+        assert!(listener.send_controls_for_generation(
+            generation,
+            ControlMsg::new(0, rocketsim::CarControls::default(), 0, 1),
+        ));
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut bytes = [0u8; 1024];
+        let count = stream.read(&mut bytes).unwrap();
+        let (message, _) = crate::proto::decode_control(&bytes[..count])
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.generation, generation);
+        assert_eq!(message.custom_presses, 1 << 2);
+
+        drop(stream);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let snapshot = listener.snapshot();
+            if snapshot.generation > generation {
+                assert!(!listener.queue_custom_press_for_generation(generation, 0));
+                return;
             }
             assert!(Instant::now() < deadline, "disconnect was not observed");
             std::thread::sleep(Duration::from_millis(2));

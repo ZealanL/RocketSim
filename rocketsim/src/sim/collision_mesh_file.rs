@@ -1,5 +1,6 @@
 use std::{
     io::{Cursor, Error as IoError, ErrorKind, Result as IoResult},
+    mem::size_of,
     num::Wrapping,
     sync::Arc,
 };
@@ -99,43 +100,81 @@ impl CollisionMeshFile {
     /// Parses the `.cmf` binary format (`u32 tri_count, u32 vert_count`,
     /// then packed triangles and `f32 xyz` vertices, little-endian).
     ///
+    /// This function validates the counts, triangle indices, and vertex values
+    /// before it calculates the mesh hash or reads the built-in local frames.
+    /// A malformed file returns an error and publishes no state.
+    ///
     /// # Errors
     ///
-    /// Returns an I/O error on truncated data.
-    /// Panics on empty or oversized (>1M) counts.
-    /// Panics on out-of-range indices.
+    /// Return [`ErrorKind::UnexpectedEof`] when the data is truncated. Return
+    /// [`ErrorKind::InvalidData`] when a count is zero or larger than 1,000,000,
+    /// an index is out of range, or a vertex is not finite.
     pub fn read_from_bytes(source: &[u8]) -> IoResult<Self> {
         const MAX_VERT_OR_TRI_COUNT: usize = 1_000_000;
 
         let mut bytes = Cursor::new(source);
         let num_tris = bytes.read_u32::<LittleEndian>()? as usize;
-        let num_indices = num_tris * 3;
         let num_vertices = bytes.read_u32::<LittleEndian>()? as usize;
 
-        assert!(
-            num_tris.min(num_vertices) != 0 && num_tris.max(num_vertices) <= MAX_VERT_OR_TRI_COUNT,
-            "Invalid collision mesh file (bad triangle/vertex count: [{num_tris}/{num_vertices}])"
-        );
+        if num_tris.min(num_vertices) == 0 {
+            return Err(IoError::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "invalid collision mesh file (zero triangle or vertex count: [{num_tris}/{num_vertices}])"
+                ),
+            ));
+        }
+        if num_tris.max(num_vertices) > MAX_VERT_OR_TRI_COUNT {
+            return Err(IoError::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "invalid collision mesh file (triangle or vertex count exceeds {MAX_VERT_OR_TRI_COUNT}: [{num_tris}/{num_vertices}])"
+                ),
+            ));
+        }
+
+        let num_indices = num_tris.checked_mul(3).ok_or_else(|| {
+            IoError::new(
+                ErrorKind::InvalidData,
+                "invalid collision mesh file (triangle count overflow)",
+            )
+        })?;
+
+        // Reject truncated data before the large index and vertex buffers are
+        // allocated. The counts above bound this arithmetic.
+        let expected_len =
+            8 + num_indices * size_of::<u32>() + num_vertices * size_of::<[f32; 3]>();
+        if source.len() < expected_len {
+            return Err(IoError::new(
+                ErrorKind::UnexpectedEof,
+                "collision mesh file is truncated",
+            ));
+        }
 
         let mut indices = Vec::with_capacity(num_indices);
         for _ in 0..num_indices {
-            indices.push(bytes.read_u32::<LittleEndian>()? as usize);
+            let index = bytes.read_u32::<LittleEndian>()? as usize;
+            if index >= num_vertices {
+                return Err(IoError::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "invalid collision mesh file (triangle vertex index {index} is not below {num_vertices})"
+                    ),
+                ));
+            }
+            indices.push(index);
         }
 
         let mut vertices = Vec::with_capacity(num_vertices);
         for _ in 0..num_vertices {
-            vertices.push(Vec3A::from_cursor(&mut bytes)?);
-        }
-
-        #[cfg(debug_assertions)]
-        {
-            // Verify that the triangle data is correct
-            for &vert_idx in &indices {
-                assert!(
-                    vert_idx < num_vertices,
-                    "Invalid collision mesh file (bad triangle vertex index)"
-                );
+            let vertex = Vec3A::from_cursor(&mut bytes)?;
+            if !vertex.is_finite() {
+                return Err(IoError::new(
+                    ErrorKind::InvalidData,
+                    "invalid collision mesh file (non-finite vertex)",
+                ));
             }
+            vertices.push(vertex);
         }
 
         let hash = Self::calculate_hash(&indices, &vertices);

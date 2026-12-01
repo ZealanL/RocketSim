@@ -46,10 +46,71 @@ pub(crate) static ARENA_COLLISION_MESH_FILES: RwLock<
 /// Returns `true` after a successful [`init`]/[`init_from_default`]/[`init_from_mem`]/
 /// [`init_from_mem_with_local_frames`] call.
 ///
+/// The flag is set only after the collision mesh stores are published. A `true`
+/// result therefore makes the published meshes visible to readers. Use this
+/// function as the readiness gate for mesh-backed operations.
+///
 /// Use this function to guard one-time setup in a binary that can start
 /// initialization from more than one entry point.
 pub fn is_initialized() -> bool {
     HAS_INITIALIZED_LOCK.get().is_some()
+}
+
+/// Returns the game modes whose collision meshes are available.
+///
+/// The result is in [`GameMode`] declaration order. [`GameMode::TheVoid`] is
+/// always included because it needs no arena meshes. The aliases
+/// [`GameMode::Heatseeker`] and [`GameMode::Snowday`] are included when the
+/// Soccar meshes are loaded.
+///
+/// This function reports mesh-backed modes only after initialization completes
+/// and [`is_initialized`] returns `true`. Meshes are not a ready result while
+/// another thread is still publishing them. Before initialization completes,
+/// the result is `[GameMode::TheVoid]`. This function never reports a mode
+/// whose meshes are not loaded.
+///
+/// # Example
+///
+/// ```no_run
+/// use rocketsim::{GameMode, loaded_mesh_modes};
+///
+/// let modes = loaded_mesh_modes();
+/// assert!(modes.contains(&GameMode::TheVoid));
+/// ```
+#[must_use]
+pub fn loaded_mesh_modes() -> Vec<GameMode> {
+    const ALL_MODES: [GameMode; 6] = [
+        GameMode::Soccar,
+        GameMode::Hoops,
+        GameMode::Heatseeker,
+        GameMode::Snowday,
+        GameMode::Dropshot,
+        GameMode::TheVoid,
+    ];
+
+    // Read the readiness gate first. The gate is set after both mesh maps are
+    // published, so a `true` result makes the map contents visible here. A
+    // concurrent initializer can publish the maps before it sets the gate, and
+    // this function then reports only `TheVoid` until initialization finishes.
+    if !is_initialized() {
+        return vec![GameMode::TheVoid];
+    }
+
+    // A panic in `init` can poison the lock. The published data is still valid
+    // because publication is one atomic write of both maps.
+    let collision_mesh_files = ARENA_COLLISION_MESH_FILES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(loaded) = collision_mesh_files.as_ref() else {
+        return vec![GameMode::TheVoid];
+    };
+
+    ALL_MODES
+        .into_iter()
+        .filter(|&game_mode| {
+            game_mode == GameMode::TheVoid || loaded.contains_key(&canonical_mesh_mode(game_mode))
+        })
+        .collect()
 }
 
 /// Returns a copy of the loaded `.cmf` files for a game mode.
@@ -59,17 +120,59 @@ pub fn is_initialized() -> bool {
 ///
 /// # Panics
 ///
-/// Panics if RocketSim was not initialized with [`init`] first.
+/// Panics if RocketSim was not initialized with [`init`] first, or if the
+/// mode's meshes are not loaded. Use
+/// [`try_get_arena_collision_mesh_files`] to report these cases as errors.
 pub fn get_arena_collision_mesh_files(game_mode: GameMode) -> Vec<CollisionMeshFile> {
-    let collision_mesh_files = ARENA_COLLISION_MESH_FILES.read().unwrap();
-    let meshes_mode = match game_mode {
-        GameMode::Hoops => game_mode,
-        GameMode::Dropshot => game_mode,
-        GameMode::TheVoid => return Vec::new(),
-        _ => GameMode::Soccar,
-    };
+    try_get_arena_collision_mesh_files(game_mode).unwrap_or_else(|error| panic!("{error}"))
+}
 
-    collision_mesh_files.as_ref().unwrap()[&meshes_mode].clone()
+/// Returns a copy of the loaded `.cmf` files for a game mode, if available.
+///
+/// `Heatseeker`, `Snowday`, and `Soccar` all share the Soccar meshes.
+/// `TheVoid` needs no meshes, so this returns an empty [`Vec`] without a
+/// successful initialization.
+///
+/// Mesh data is available only after initialization completes and
+/// [`is_initialized`] returns `true`. A thread that publishes meshes before it
+/// sets the readiness gate is not visible as ready.
+///
+/// # Errors
+///
+/// Return [`ErrorKind::NotFound`] when RocketSim is not initialized, when
+/// initialization is still in progress, or when the mode's mesh set is not
+/// loaded.
+pub fn try_get_arena_collision_mesh_files(game_mode: GameMode) -> IoResult<Vec<CollisionMeshFile>> {
+    if game_mode == GameMode::TheVoid {
+        return Ok(Vec::new());
+    }
+
+    // Read the readiness gate first. See `loaded_mesh_modes`.
+    if !is_initialized() {
+        return Err(IoError::new(
+            ErrorKind::NotFound,
+            "RocketSim collision meshes are not initialized - call init(..) first",
+        ));
+    }
+
+    let mesh_mode = canonical_mesh_mode(game_mode);
+    let collision_mesh_files = ARENA_COLLISION_MESH_FILES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(loaded) = collision_mesh_files.as_ref() else {
+        return Err(IoError::new(
+            ErrorKind::NotFound,
+            "RocketSim collision meshes are not initialized - call init(..) first",
+        ));
+    };
+    let meshes = loaded.get(&mesh_mode).ok_or_else(|| {
+        IoError::new(
+            ErrorKind::NotFound,
+            format!("no {} collision meshes are loaded", mesh_mode.name()),
+        )
+    })?;
+
+    Ok(meshes.clone())
 }
 
 /// Initializes RocketSim from the default `./collision_meshes/` folder.
@@ -187,7 +290,9 @@ fn init_from_path(collision_meshes_folder: &Path, silent: bool) -> IoResult<()> 
 /// `TheVoid` does not load meshes.
 ///
 /// Modes with no entry remain unloaded. Creating an [`crate::Arena`] for an
-/// unloaded mode will panic. Initialization publishes no meshes on failure,
+/// unloaded mode with [`crate::Arena::new`] will panic. Use
+/// [`crate::Arena::try_new_with_config`] or [`loaded_mesh_modes`] to handle
+/// this case without a panic. Initialization publishes no meshes on failure,
 /// so callers can correct the input and retry.
 ///
 /// # Errors
@@ -214,7 +319,7 @@ where
 ///
 /// `Heatseeker` and `Snowday` use the `Soccar` mesh set. Other modes keep
 /// their own set.
-fn canonical_mesh_mode(game_mode: GameMode) -> GameMode {
+pub(crate) fn canonical_mesh_mode(game_mode: GameMode) -> GameMode {
     match game_mode {
         GameMode::Heatseeker | GameMode::Snowday => GameMode::Soccar,
         mode => mode,

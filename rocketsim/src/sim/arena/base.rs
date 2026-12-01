@@ -1,4 +1,10 @@
-use std::{any::Any, f32::consts::PI, iter::repeat_n, mem::swap};
+use std::{
+    any::Any,
+    f32::consts::PI,
+    io::{Error as IoError, ErrorKind, Result as IoResult},
+    iter::repeat_n,
+    mem::swap,
+};
 
 use arrayvec::ArrayVec;
 use fastrand::Rng;
@@ -44,6 +50,12 @@ use crate::{
         UserInfoType, arena::ArenaEventList, car::CarTickConfig, quantize,
     },
 };
+
+/// Upper bound on the broadphase grid cell count at arena construction.
+///
+/// The default Soccar layouts use at most 6,138 cells. This limit rejects
+/// tiny cell sizes that would otherwise try to allocate billions of cells.
+const MAX_BROADPHASE_CELLS: usize = 1 << 20;
 
 // Synchronize in-place edits on both normal return and panic unwinding.
 struct StateEditGuard<'a, T, F: FnMut(&mut T)> {
@@ -96,6 +108,11 @@ pub trait Vis: Send + Sync + Any {
     /// Called after [`Arena::step_tick`] with the fresh state and `dt`
     /// ([`crate::consts::TICK_TIME`]).
     fn update(&mut self, arena_state: &ArenaState, dt: f32);
+
+    /// Return whether the hook needs snapshots. This check must not block.
+    fn is_active(&self) -> bool {
+        true
+    }
 }
 
 /// A full Rocket League game: ball, cars, boost pads/tiles, and physics.
@@ -165,7 +182,8 @@ impl Arena {
     /// # Panics
     ///
     /// Panics if collision meshes were not loaded via `crate::init*` (except
-    /// [`GameMode::TheVoid`], which needs no meshes).
+    /// [`GameMode::TheVoid`], which needs no meshes). Use
+    /// [`Arena::try_new_with_config`] to report this case as an error.
     #[must_use]
     pub fn new(game_mode: GameMode) -> Self {
         Self::new_with_config(ArenaConfig::new(game_mode))
@@ -175,8 +193,194 @@ impl Arena {
     ///
     /// # Panics
     ///
-    /// Same as [`Arena::new`]: panics without loaded meshes (except `TheVoid`).
+    /// Same as [`Arena::new`]: panics without loaded meshes (except `TheVoid`)
+    /// and panics when the configuration is invalid. Use
+    /// [`Arena::try_new_with_config`] to handle these cases as errors.
     pub fn new_with_config(config: ArenaConfig) -> Self {
+        Self::try_new_with_config(config)
+            .unwrap_or_else(|error| panic!("could not create arena: {error}"))
+    }
+
+    /// Creates an arena from a full [`ArenaConfig`] and reports setup errors.
+    ///
+    /// Validate the broadphase bounds and cell layout, the construction-time
+    /// mutator values, and the custom boost pads before any physics state is
+    /// built. Then check that the game mode's collision meshes are loaded.
+    /// A failed call changes no global state, so the caller can retry it.
+    ///
+    /// A mesh-backed mode is not available until initialization completes and
+    /// [`crate::is_initialized`] returns `true`. A concurrent initializer that
+    /// has published meshes but not the readiness gate still reports
+    /// [`ErrorKind::NotFound`].
+    ///
+    /// # Errors
+    ///
+    /// Return [`ErrorKind::InvalidInput`] when a position, cell size, mass,
+    /// radius, gravity value, or custom pad value is invalid. Return
+    /// [`ErrorKind::NotFound`] when the game mode's collision meshes are not
+    /// loaded or initialization is still in progress. [`GameMode::TheVoid`]
+    /// needs no collision meshes.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use std::io::ErrorKind;
+    ///
+    /// use rocketsim::{Arena, ArenaConfig, GameMode};
+    ///
+    /// let config = ArenaConfig::new(GameMode::Soccar);
+    /// match Arena::try_new_with_config(config) {
+    ///     Ok(_arena) => {}
+    ///     Err(error) if error.kind() == ErrorKind::NotFound => {}
+    ///     Err(error) => panic!("{error}"),
+    /// }
+    /// ```
+    pub fn try_new_with_config(config: ArenaConfig) -> IoResult<Self> {
+        Self::validate_config(&config)?;
+        Self::ensure_collision_meshes_available(config.game_mode)?;
+        Ok(Self::build(config))
+    }
+
+    /// Fail early when the requested mesh set is absent or not ready.
+    ///
+    /// Missing or still-publishing mesh data is reported as
+    /// [`ErrorKind::NotFound`]. The shape store is published together with the
+    /// mesh-file store, so a successful check keeps
+    /// [`Self::setup_arena_collision_shapes`] on its infallible path.
+    fn ensure_collision_meshes_available(game_mode: GameMode) -> IoResult<()> {
+        if game_mode == GameMode::TheVoid {
+            return Ok(());
+        }
+
+        // Read the readiness gate first. Meshes can be visible in the shape map
+        // before a concurrent initializer sets the gate. Such meshes are not a
+        // ready result.
+        if !crate::is_initialized() {
+            return Err(IoError::new(
+                ErrorKind::NotFound,
+                format!(
+                    "RocketSim collision meshes are not initialized - call init(..) first (requested {game_mode:?})"
+                ),
+            ));
+        }
+
+        let mesh_mode = crate::base::canonical_mesh_mode(game_mode);
+        let collision_shapes = ARENA_COLLISION_SHAPES
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(loaded) = collision_shapes.as_ref() else {
+            return Err(IoError::new(
+                ErrorKind::NotFound,
+                format!(
+                    "RocketSim collision meshes are not initialized - call init(..) first (requested {game_mode:?})"
+                ),
+            ));
+        };
+        match loaded.get(&mesh_mode) {
+            Some(meshes) if !meshes.is_empty() => Ok(()),
+            _ => Err(IoError::new(
+                ErrorKind::NotFound,
+                format!("no arena collision meshes are loaded for {mesh_mode:?}"),
+            )),
+        }
+    }
+
+    /// Reject configuration values that can overflow the broadphase grid or
+    /// break rigid-body construction.
+    ///
+    /// The checks only cover values used during construction. Valid default
+    /// configurations for all game modes pass unchanged.
+    fn validate_config(config: &ArenaConfig) -> IoResult<()> {
+        let invalid = |message: String| Err(IoError::new(ErrorKind::InvalidInput, message));
+
+        let min_pos = config.min_pos;
+        let max_pos = config.max_pos;
+        if !min_pos.is_finite() || !max_pos.is_finite() {
+            return invalid(format!(
+                "arena bounds must be finite (min {min_pos:?}, max {max_pos:?})"
+            ));
+        }
+        if !min_pos.cmplt(max_pos).all() {
+            return invalid(format!(
+                "arena min_pos {min_pos:?} must be below max_pos {max_pos:?} on every axis"
+            ));
+        }
+
+        let range = max_pos - min_pos;
+        let cell_size_uu = match config.mem_weight_mode {
+            ArenaMemWeightMode::Light => range.max_element(),
+            ArenaMemWeightMode::Balanced => config.max_aabb_len * 3.0,
+            ArenaMemWeightMode::Heavy => config.max_aabb_len,
+        };
+        if !cell_size_uu.is_finite() || cell_size_uu <= 0.0 {
+            return invalid(format!(
+                "arena broadphase cell size must be finite and positive (got {cell_size_uu})"
+            ));
+        }
+
+        // Mirror the cell count calculation in `GridBroadphase::new`. The unit
+        // scale cancels out, so the count is the same in uu and in BT.
+        let cells = (range / cell_size_uu).ceil();
+        if !cells.is_finite() {
+            return invalid("arena broadphase cell count is not finite".to_string());
+        }
+        let total_cells =
+            f64::from(cells.x.max(1.0)) * f64::from(cells.y.max(1.0)) * f64::from(cells.z.max(1.0));
+        if !total_cells.is_finite() || total_cells > MAX_BROADPHASE_CELLS as f64 {
+            return invalid(format!(
+                "arena broadphase would allocate {total_cells} cells; the limit is {MAX_BROADPHASE_CELLS}"
+            ));
+        }
+
+        let mutators = &config.mutators;
+        if !mutators.gravity.is_finite() {
+            return invalid(format!(
+                "arena gravity must be finite (got {:?})",
+                mutators.gravity
+            ));
+        }
+        if !(mutators.car_mass.is_finite() && mutators.car_mass > 0.0) {
+            return invalid(format!(
+                "car mass must be finite and positive (got {})",
+                mutators.car_mass
+            ));
+        }
+        if !(mutators.ball_mass.is_finite() && mutators.ball_mass > 0.0) {
+            return invalid(format!(
+                "ball mass must be finite and positive (got {})",
+                mutators.ball_mass
+            ));
+        }
+        if !(mutators.ball_radius.is_finite() && mutators.ball_radius > 0.0) {
+            return invalid(format!(
+                "ball radius must be finite and positive (got {})",
+                mutators.ball_radius
+            ));
+        }
+
+        // Custom pads are ignored for these modes, so do not reject a value
+        // that cannot affect the arena.
+        let uses_boost_pads = !matches!(config.game_mode, GameMode::TheVoid | GameMode::Dropshot);
+        if uses_boost_pads && let Some(custom_boost_pads) = &config.custom_boost_pads {
+            if custom_boost_pads.is_empty() {
+                return invalid("a custom boost pad layout must not be empty".to_string());
+            }
+            if let Some((index, pad)) = custom_boost_pads
+                .iter()
+                .enumerate()
+                .find(|(_, pad)| !pad.pos.is_finite())
+            {
+                return invalid(format!(
+                    "custom boost pad {index} has a non-finite position: {:?}",
+                    pad.pos
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
+    fn build(config: ArenaConfig) -> Self {
         let (cell_size, initial_handle_size) = match config.mem_weight_mode {
             ArenaMemWeightMode::Light => ((config.max_pos - config.min_pos).max_element(), 1),
             ArenaMemWeightMode::Balanced => (config.max_aabb_len * 3.0, 1),
@@ -286,10 +490,7 @@ impl Arena {
     fn setup_arena_collision_shapes(bullet_world: &mut DiscreteDynamicsWorld, game_mode: GameMode) {
         debug_assert!(game_mode != GameMode::TheVoid);
 
-        let mesh_game_mode = match game_mode {
-            GameMode::Heatseeker | GameMode::Snowday => GameMode::Soccar,
-            _ => game_mode,
-        };
+        let mesh_game_mode = crate::base::canonical_mesh_mode(game_mode);
         let collision_shapes = ARENA_COLLISION_SHAPES.read().unwrap();
         let collision_meshes = &collision_shapes
             .as_ref()
@@ -967,12 +1168,12 @@ impl Arena {
 
         self.tick_count += 1;
 
-        if self.vis.is_some() {
+        if self.is_vis_enabled() {
             let arena_state = self.get_arena_state();
             if let Some(vis) = self.vis.as_mut() {
                 vis.update(&arena_state, TICK_TIME);
             }
-        };
+        }
 
         self.get_last_step_events()
     }
@@ -1786,9 +1987,10 @@ impl Arena {
     ///
     /// Pass `Some(body_config)` to test a car hitbox, `None` to test the ball
     /// (built from the arena's game mode and mutators, so Snowday pucks
-    /// work). Set `include_dynamics` to also test against cars and the ball;
-    /// otherwise this method checks only static arena geometry (walls, floor,
-    /// ceiling).
+    /// work). Set `include_dynamics` to also test against cars and the ball.
+    /// A ball query ignores the current ball because placement replaces it.
+    /// Otherwise, when `include_dynamics` is `false`, only static arena
+    /// geometry (walls, floor, ceiling) is checked.
     /// Useful for spawn-point checks and teleport validation without stepping
     /// the sim.
     ///
@@ -1822,6 +2024,7 @@ impl Arena {
             translation: pos_bt,
         };
 
+        let query_is_ball = car_config.is_none();
         let (query_shape, query_aabb) = if let Some(config) = car_config {
             let hitbox = config.collision_shape();
             let aabb = hitbox.get_aabb(&world_trans);
@@ -1852,7 +2055,9 @@ impl Arena {
         let mut callback = NopContactAddedCallback;
 
         for body in self.bullet_world.bodies() {
-            if !include_dynamics && !body.is_static_obj() {
+            if (!include_dynamics && !body.is_static_obj())
+                || (query_is_ball && body.user_idx == UserInfoType::Ball)
+            {
                 continue;
             }
 
@@ -1871,9 +2076,9 @@ impl Arena {
         false
     }
 
-    /// Returns `true` when a [`Vis`] hook is registered.
+    /// Return whether a registered [`Vis`] hook needs snapshots.
     pub fn is_vis_enabled(&self) -> bool {
-        self.vis.is_some()
+        self.vis.as_ref().is_some_and(|vis| vis.is_active())
     }
 }
 

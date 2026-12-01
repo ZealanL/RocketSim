@@ -8,7 +8,7 @@ use std::{any::Any, io, net::SocketAddr};
 use rocketsim::Arena;
 
 use crate::{
-    NetVis,
+    FramePublisher, NetVis,
     proto::{CustomActionDef, SceneMetadata},
 };
 
@@ -158,11 +158,38 @@ fn net_vis(arena: &Arena) -> Option<&NetVis> {
         .and_then(|vis| (vis.as_ref() as &dyn Any).downcast_ref::<NetVis>())
 }
 
+fn frame_publisher(arena: &Arena) -> Option<&FramePublisher> {
+    arena
+        .vis
+        .as_ref()
+        .and_then(|vis| (vis.as_ref() as &dyn Any).downcast_ref::<FramePublisher>())
+}
+
+fn detach_vis(arena: &mut Arena) {
+    if let Some(publisher) = frame_publisher(arena) {
+        publisher.stop();
+    }
+    arena.vis = None;
+}
+
 fn attach(arena: &mut Arena, addr: SocketAddr, launch: bool) -> io::Result<()> {
     if net_vis(arena).is_some_and(|current| current.address().parse() == Ok(addr)) {
         return Ok(());
     }
-    let metadata = SceneMetadata::from_arena(arena);
+    if let Some(publisher) = frame_publisher(arena)
+        && publisher.is_active()
+    {
+        if publisher.address().parse() == Ok(addr) {
+            return Ok(());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!(
+                "another viewer attachment uses this arena; close it before attaching to {addr}"
+            ),
+        ));
+    }
+    let metadata = SceneMetadata::try_from_arena(arena)?;
     let lease = crate::launcher::attach(addr, launch)?;
     let mut vis = NetVis::connect(&addr.to_string());
     vis.set_scene_metadata(metadata);
@@ -174,10 +201,12 @@ fn attach(arena: &mut Arena, addr: SocketAddr, launch: bool) -> io::Result<()> {
 impl ArenaVisExt for Arena {
     fn try_set_vis_enabled(&mut self, enabled: bool) -> io::Result<()> {
         if !enabled {
-            self.vis = None;
+            detach_vis(self);
             return Ok(());
         }
-        if self.is_vis_enabled() {
+        if self.is_vis_enabled()
+            && !frame_publisher(self).is_some_and(|publisher| !publisher.is_active())
+        {
             return Ok(());
         }
         attach(
@@ -191,7 +220,7 @@ impl ArenaVisExt for Arena {
 
     fn try_set_net_vis(&mut self, addr: Option<&str>) -> io::Result<()> {
         let Some(addr) = addr else {
-            self.vis = None;
+            detach_vis(self);
             return Ok(());
         };
         let addr = addr.parse().map_err(|error| {
@@ -263,36 +292,60 @@ impl SceneMetadata {
     /// Convert collision vertices to Unreal units. This operation can allocate
     /// a large buffer. Arena attachment calls it once during setup.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panic if loaded collision meshes fail [`Self::validate`].
-    pub fn from_arena(arena: &Arena) -> Self {
+    /// Return [`io::ErrorKind::NotFound`] when the game mode's collision meshes
+    /// are not loaded. Return [`io::ErrorKind::InvalidData`] when the copied
+    /// metadata fails [`Self::validate`]. The arena is unchanged on error.
+    pub fn try_from_arena(arena: &Arena) -> io::Result<Self> {
         let game_mode = arena.get_arena_state().game_mode();
-        let meshes = rocketsim::get_arena_collision_mesh_files(game_mode)
-            .into_iter()
-            .map(|mesh| crate::proto::MeshData {
-                vertices: mesh
-                    .get_vertices()
-                    .iter()
-                    .map(|vertex| (vertex * rocketsim::consts::BT_TO_UU).to_array())
-                    .collect(),
-                indices: mesh
-                    .get_indices()
-                    .iter()
-                    .map(|&index| u32::try_from(index).unwrap_or(u32::MAX))
-                    .collect(),
-            })
-            .collect();
+        let mut meshes = Vec::new();
+        for mesh in rocketsim::try_get_arena_collision_mesh_files(game_mode)? {
+            let vertices = mesh
+                .get_vertices()
+                .iter()
+                .map(|vertex| (vertex * rocketsim::consts::BT_TO_UU).to_array())
+                .collect();
+            let indices = mesh
+                .get_indices()
+                .iter()
+                .map(|&index| {
+                    u32::try_from(index).map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "arena mesh index does not fit in u32",
+                        )
+                    })
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            meshes.push(crate::proto::MeshData { vertices, indices });
+        }
         let metadata = Self {
             game_mode,
             ball_radius: arena.mutator_config().ball_radius,
             meshes,
         };
-        assert!(
-            metadata.validate(),
-            "loaded arena meshes contain invalid data"
-        );
-        metadata
+        if metadata.validate() {
+            Ok(metadata)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "loaded arena meshes contain invalid data",
+            ))
+        }
+    }
+
+    /// Copy collision meshes and the configured ball radius from an arena.
+    ///
+    /// This is the infallible compatibility wrapper around
+    /// [`Self::try_from_arena`].
+    ///
+    /// # Panics
+    ///
+    /// Panic if the game mode's collision meshes are not loaded or the copied
+    /// metadata fails [`Self::validate`].
+    pub fn from_arena(arena: &Arena) -> Self {
+        Self::try_from_arena(arena).unwrap_or_else(|error| panic!("{error}"))
     }
 }
 
@@ -310,6 +363,38 @@ mod tests {
         debug::{DebugError, DebugScene, GroupOptions, TextureResource},
         transport::viewer::ViewerListener,
     };
+
+    #[test]
+    fn scene_metadata_fallible_path_matches_compatibility_wrapper() {
+        let arena = Arena::new(GameMode::TheVoid);
+        let fallible = SceneMetadata::try_from_arena(&arena).unwrap();
+        let infallible = SceneMetadata::from_arena(&arena);
+        assert_eq!(fallible.game_mode, infallible.game_mode);
+        assert_eq!(fallible.ball_radius, infallible.ball_radius);
+        assert_eq!(fallible.meshes.len(), infallible.meshes.len());
+        assert!(fallible.meshes.is_empty());
+    }
+
+    #[test]
+    fn active_publisher_keeps_one_attachment_and_detach_stops_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut arena = Arena::new(GameMode::TheVoid);
+        let publisher = crate::transport::simulation::FramePublisher::new(&addr.to_string());
+        arena.vis = Some(Box::new(publisher.clone()));
+
+        attach(&mut arena, addr, false).unwrap();
+        assert!(publisher.is_active());
+        let other: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+        assert_eq!(
+            attach(&mut arena, other, false).unwrap_err().kind(),
+            io::ErrorKind::AddrInUse
+        );
+
+        arena.set_net_vis(None);
+        assert!(!publisher.is_active());
+        assert!(!arena.is_vis_enabled());
+    }
 
     #[test]
     fn explicit_connections_retarget_without_launching_and_reject_duplicate_arenas() {

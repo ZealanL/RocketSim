@@ -160,6 +160,97 @@ impl SharedDiagnostics {
     }
 }
 
+/// Cloneable, nonblocking publisher for the newest physics frame.
+///
+/// Install a clone in an arena as `Box<dyn Vis>` and keep the owning
+/// [`NetVis`] separate. Publishing uses a `try_lock`. It never waits for the
+/// sender or joins a thread. After [`Self::stop`], [`Vis::update`] skips new
+/// snapshots.
+#[derive(Clone)]
+pub struct FramePublisher {
+    slot: Arc<Mutex<Option<VisFrame>>>,
+    debug_tick: Arc<AtomicU64>,
+    diagnostics: Arc<SharedDiagnostics>,
+    stop: Arc<AtomicBool>,
+    address: Arc<str>,
+}
+
+impl FramePublisher {
+    pub(crate) fn new(address: &str) -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(None)),
+            debug_tick: Arc::new(AtomicU64::new(0)),
+            diagnostics: Arc::new(SharedDiagnostics::default()),
+            stop: Arc::new(AtomicBool::new(false)),
+            address: Arc::from(address),
+        }
+    }
+
+    /// Publish the newest frame without waiting for the sender.
+    ///
+    /// The method drops or coalesces the frame according to the sender
+    /// counters. It does not check [`Self::is_active`]. Use [`Vis::update`] for
+    /// the active-checking arena hook.
+    pub fn publish(&self, arena_state: &ArenaState, dt: f32) {
+        // Tick first (atomic, never blocks): drives retained TTL expiry.
+        // Retained tables are never touched here, so persistent drawings are
+        // never cloned into ticks.
+        let debug_tick = self
+            .debug_tick
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        self.diagnostics.published.fetch_add(1, Ordering::Relaxed);
+        // Latest-only overwrite via try_lock: drop the tick rather than stall
+        // the simulation when the sender holds the slot.
+        if let Ok(mut slot) = self.slot.try_lock() {
+            // A stored frame was not sent yet. The new frame replaces it, so
+            // the reader gets newer state instead of the older frame.
+            if slot.is_some() {
+                self.diagnostics.coalesced.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut frame = VisFrame::new(arena_state.clone(), dt);
+            frame.debug_tick = debug_tick;
+            *slot = Some(frame);
+        } else {
+            self.diagnostics.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Return whether this attachment accepts new snapshots.
+    pub fn is_active(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+    }
+
+    /// Stop snapshots and the associated sender worker.
+    ///
+    /// This method returns immediately. It does not join a thread.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    /// Return the numeric viewer address for this attachment.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// Return whether two handles belong to the same attachment.
+    pub fn same_attachment(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.slot, &other.slot)
+    }
+}
+
+impl Vis for FramePublisher {
+    fn update(&mut self, arena_state: &ArenaState, dt: f32) {
+        if self.is_active() {
+            self.publish(arena_state, dt);
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        FramePublisher::is_active(self)
+    }
+}
+
 /// [`rocketsim::Vis`] implementation that streams `(ArenaState, dt)` to a
 /// viewer process listening on `addr` (e.g. `"127.0.0.1:39201"`).
 ///
@@ -169,7 +260,7 @@ impl SharedDiagnostics {
 /// receives the latest frame if the simulation has not stepped again.
 /// Dropping this value stops the sender thread.
 pub struct NetVis {
-    slot: Arc<Mutex<Option<VisFrame>>>,
+    publisher: FramePublisher,
     controls: Arc<Mutex<Option<(ControlMsg, std::time::Instant)>>>,
     actions: Arc<AtomicU8>,
     /// Simulation-defined custom actions, republished on every connection.
@@ -181,11 +272,7 @@ pub struct NetVis {
 
     scene: Arc<Mutex<Option<SceneMetadata>>>,
     retained: DebugRenderer,
-    debug_tick: Arc<std::sync::atomic::AtomicU64>,
-    address: String,
     connected: Arc<AtomicBool>,
-    diagnostics: Arc<SharedDiagnostics>,
-    stop: Arc<AtomicBool>,
     sender: Option<JoinHandle<()>>,
     pub(crate) lease: Option<crate::launcher::ViewerLease>,
 }
@@ -202,39 +289,34 @@ impl NetVis {
     ///
     /// Panic if the operating system cannot create the sender thread.
     pub fn connect(addr: &str) -> Self {
-        let slot = Arc::new(Mutex::new(None));
-        let stop = Arc::new(AtomicBool::new(false));
+        let publisher = FramePublisher::new(addr);
         let controls = Arc::new(Mutex::new(None));
         let actions = Arc::new(AtomicU8::new(0));
         let custom_actions = Arc::new(Mutex::new(CustomActionDecl::empty()));
         let custom_presses = Arc::new(AtomicU64::new(0));
         let car_names = Arc::new(Mutex::new(CarNameDecl::empty()));
         let connected = Arc::new(AtomicBool::new(false));
-        let diagnostics = Arc::new(SharedDiagnostics::default());
 
         let scene = Arc::new(Mutex::new(None));
-        let debug_tick = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let retained = DebugRenderer::new_shared(debug_tick.clone());
+        let retained = DebugRenderer::new_shared(publisher.debug_tick.clone());
         let address = addr.to_string();
         let sender = {
             let addr = address.clone();
             let shared = SenderState {
-                slot: slot.clone(),
-                stop: stop.clone(),
+                publisher: publisher.clone(),
                 controls: controls.clone(),
                 actions: actions.clone(),
                 custom_actions: custom_actions.clone(),
                 custom_presses: custom_presses.clone(),
                 car_names: car_names.clone(),
                 connected: connected.clone(),
-                diagnostics: diagnostics.clone(),
                 scene: scene.clone(),
                 retained: retained.clone(),
             };
             std::thread::spawn(move || sender_loop(&addr, shared))
         };
         Self {
-            slot,
+            publisher,
             controls,
             actions,
             custom_actions,
@@ -243,23 +325,63 @@ impl NetVis {
 
             scene,
             retained,
-            debug_tick,
-            address,
             connected,
-            diagnostics,
-            stop,
             sender: Some(sender),
             lease: None,
         }
     }
 
+    /// Start a background sender and reserve `addr` for one arena attachment.
+    ///
+    /// This method does not start a viewer. It returns [`std::io::ErrorKind::AddrInUse`]
+    /// when another arena in this process has already attached to `addr`.
+    /// Dropping the returned value releases the address.
+    ///
+    /// # Errors
+    ///
+    /// Return an error for a non-numeric address, an address already attached
+    /// to another arena, or an unavailable viewer registry.
+    ///
+    /// # Panics
+    ///
+    /// Panic if the operating system cannot create the sender thread.
+    pub fn connect_attached(addr: &str) -> std::io::Result<Self> {
+        let parsed: SocketAddr = addr.parse().map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid numeric viewer address: {error}"),
+            )
+        })?;
+        let lease = crate::launcher::attach(parsed, false)?;
+        let mut vis = Self::connect(addr);
+        vis.lease = Some(lease);
+        Ok(vis)
+    }
+
+    /// Return a cloneable frame publisher for this attachment.
+    ///
+    /// Install the clone in an arena as `Box<dyn Vis>`. The clone and this
+    /// [`NetVis`] share the frame slot, retained tick, diagnostics, and stop
+    /// flag. Dropping the clone does not stop the sender.
+    pub fn publisher(&self) -> FramePublisher {
+        self.publisher.clone()
+    }
+
     /// Returns the configured viewer socket address.
     pub fn address(&self) -> &str {
-        &self.address
+        self.publisher.address()
     }
     /// Returns whether the sender currently holds a viewer connection.
     pub fn connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
+    }
+
+    /// Return whether this attachment still accepts snapshots.
+    ///
+    /// This is false after [`FramePublisher::stop`] or after this `NetVis` is
+    /// dropped.
+    pub fn is_active(&self) -> bool {
+        self.publisher.is_active()
     }
 
     /// Return a copy of the latest sender diagnostics.
@@ -268,7 +390,8 @@ impl NetVis {
     /// This method does not change any value. It can wait briefly while the
     /// sender records an error. Publishing a physics tick does not use that lock.
     pub fn diagnostics(&self) -> SenderDiagnostics {
-        self.diagnostics
+        self.publisher
+            .diagnostics
             .snapshot(self.connected.load(Ordering::Acquire))
     }
 
@@ -277,7 +400,7 @@ impl NetVis {
     /// The other diagnostics stay unchanged. A later connection or encode
     /// error sets a new value. This method does not change the connection.
     pub fn clear_last_error(&self) {
-        self.diagnostics.clear_error();
+        self.publisher.diagnostics.clear_error();
     }
     /// Returns the latest received control message if it arrived within the
     /// last 250 milliseconds. This does not consume the message.
@@ -382,7 +505,7 @@ impl NetVis {
 
 impl Drop for NetVis {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.publisher.stop();
         if let Some(handle) = self.sender.take() {
             let _ = handle.join();
         }
@@ -391,42 +514,22 @@ impl Drop for NetVis {
 
 impl Vis for NetVis {
     fn update(&mut self, arena_state: &ArenaState, dt: f32) {
-        // Tick first (atomic, never blocks): drives retained TTL expiry.
-        // Retained tables are never touched here, so persistent drawings are
-        // never cloned into ticks.
-        let debug_tick = self
-            .debug_tick
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            .wrapping_add(1);
-        self.diagnostics.published.fetch_add(1, Ordering::Relaxed);
-        // Latest-only overwrite via try_lock: drop the tick rather than
-        // stall the simulation when the sender holds the slot.
-        if let Ok(mut slot) = self.slot.try_lock() {
-            // A stored frame was not sent yet. The new frame replaces it, so
-            // the reader gets newer state instead of the older frame.
-            if slot.is_some() {
-                self.diagnostics.coalesced.fetch_add(1, Ordering::Relaxed);
-            }
-            let mut frame = VisFrame::new(arena_state.clone(), dt);
-            frame.debug_tick = debug_tick;
+        self.publisher.publish(arena_state, dt);
+    }
 
-            *slot = Some(frame);
-        } else {
-            self.diagnostics.dropped.fetch_add(1, Ordering::Relaxed);
-        }
+    fn is_active(&self) -> bool {
+        NetVis::is_active(self)
     }
 }
 
 struct SenderState {
-    slot: Arc<Mutex<Option<VisFrame>>>,
-    stop: Arc<AtomicBool>,
+    publisher: FramePublisher,
     controls: Arc<Mutex<Option<(ControlMsg, std::time::Instant)>>>,
     actions: Arc<AtomicU8>,
     custom_actions: Arc<Mutex<CustomActionDecl>>,
     custom_presses: Arc<AtomicU64>,
     car_names: Arc<Mutex<CarNameDecl>>,
     connected: Arc<AtomicBool>,
-    diagnostics: Arc<SharedDiagnostics>,
     scene: Arc<Mutex<Option<SceneMetadata>>>,
     retained: DebugRenderer,
 }
@@ -436,7 +539,7 @@ fn sender_loop(addr: &str, shared: SenderState) {
     let max_backoff = Duration::from_secs(5);
     let mut latest_frame = None;
     loop {
-        if shared.stop.load(Ordering::Relaxed) {
+        if shared.publisher.stop.load(Ordering::Relaxed) {
             return;
         }
         match connect_bounded(addr) {
@@ -455,14 +558,15 @@ fn sender_loop(addr: &str, shared: SenderState) {
             }
             Err(error) => {
                 shared
+                    .publisher
                     .diagnostics
                     .connect_failures
                     .fetch_add(1, Ordering::Relaxed);
-                shared.diagnostics.record_error(
+                shared.publisher.diagnostics.record_error(
                     SenderErrorKind::Connection,
                     format!("connect {addr}: {error}"),
                 );
-                sleep_interruptible(&shared.stop, backoff);
+                sleep_interruptible(&shared.publisher.stop, backoff);
                 backoff = (backoff * 2).min(max_backoff);
                 continue;
             }
@@ -501,7 +605,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
         .map(|a| a.to_string())
         .unwrap_or_default();
     if let Err(error) = stream.set_nonblocking(true) {
-        shared.diagnostics.record_error(
+        shared.publisher.diagnostics.record_error(
             SenderErrorKind::Connection,
             format!("cannot make the viewer socket nonblocking for {peer}: {error}"),
         );
@@ -525,7 +629,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
     let mut last_was_debug = false;
     let mut queued_frame = false;
     loop {
-        if shared.stop.load(Ordering::Acquire) {
+        if shared.publisher.stop.load(Ordering::Acquire) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
             return;
         }
@@ -542,12 +646,16 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                     }
                     if queued_frame {
                         queued_frame = false;
-                        shared.diagnostics.sent.fetch_add(1, Ordering::Relaxed);
+                        shared
+                            .publisher
+                            .diagnostics
+                            .sent
+                            .fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 Ok(false) => {}
                 Err(error) => {
-                    shared.diagnostics.record_error(
+                    shared.publisher.diagnostics.record_error(
                         SenderErrorKind::Connection,
                         format!("write to {peer} failed: {error}"),
                     );
@@ -577,7 +685,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                             eprintln!(
                                 "rocketsim_vis: closing invalid control stream from {peer}: {error}"
                             );
-                            shared.diagnostics.record_error(
+                            shared.publisher.diagnostics.record_error(
                                 SenderErrorKind::Connection,
                                 format!("invalid control stream from {peer}: {error}"),
                             );
@@ -586,7 +694,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                     }
                 }
                 if input.len() > crate::proto::MAX_CONTROL_BYTES + 4 {
-                    shared.diagnostics.record_error(
+                    shared.publisher.diagnostics.record_error(
                         SenderErrorKind::Connection,
                         format!(
                             "control stream from {peer} exceeded {} bytes",
@@ -600,7 +708,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => {
-                shared.diagnostics.record_error(
+                shared.publisher.diagnostics.record_error(
                     SenderErrorKind::Connection,
                     format!("read from {peer} failed: {error}"),
                 );
@@ -626,7 +734,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                 .unwrap_or_default();
             let bytes = encode_sim(&SimMsg::CustomActions(declared));
             if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
-                shared.diagnostics.record_error(
+                shared.publisher.diagnostics.record_error(
                     SenderErrorKind::Encode,
                     "custom action declaration exceeds the simulation message cap",
                 );
@@ -646,7 +754,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                 .unwrap_or_default();
             let bytes = encode_sim(&SimMsg::CarNames(names));
             if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
-                shared.diagnostics.record_error(
+                shared.publisher.diagnostics.record_error(
                     SenderErrorKind::Encode,
                     "car name declaration exceeds the simulation message cap",
                 );
@@ -678,7 +786,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                                 eprintln!(
                                     "rocketsim_vis: full debug scene could not be encoded; reconnecting without acknowledging it: {error}"
                                 );
-                                shared.diagnostics.record_error(
+                                shared.publisher.diagnostics.record_error(
                                     SenderErrorKind::Encode,
                                     format!(
                                         "debug delta and full scene encoding failed: {delta_error}; {error}"
@@ -692,7 +800,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                         eprintln!(
                             "rocketsim_vis: debug scene could not be encoded; reconnecting without acknowledging it: {error}"
                         );
-                        shared.diagnostics.record_error(
+                        shared.publisher.diagnostics.record_error(
                             SenderErrorKind::Encode,
                             format!("debug scene encoding failed: {error}"),
                         );
@@ -706,6 +814,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                         "rocketsim_vis: encoded debug scene produced no chunks; reconnecting without acknowledging it"
                     );
                     shared
+                        .publisher
                         .diagnostics
                         .record_error(SenderErrorKind::Encode, "debug transfer produced no chunks");
                     return;
@@ -717,13 +826,18 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
             }
         }
         let frame_pending = (!queued_first_frame && latest_frame.is_some())
-            || shared.slot.lock().map(|s| s.is_some()).unwrap_or(false);
+            || shared
+                .publisher
+                .slot
+                .lock()
+                .map(|s| s.is_some())
+                .unwrap_or(false);
         // Alternate only when both kinds wait. After debug, send physics; after
         // physics, send debug. This keeps both streams moving under steady load.
         let send_debug_next = !debug_queue.is_empty() && (!frame_pending || !last_was_debug);
         if send_debug_next && let Some(bytes) = debug_queue.pop_front() {
             if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
-                shared.diagnostics.record_error(
+                shared.publisher.diagnostics.record_error(
                     SenderErrorKind::Encode,
                     "debug chunk exceeds the simulation message cap",
                 );
@@ -733,7 +847,12 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
             last_was_debug = true;
             continue;
         }
-        let stored = shared.slot.lock().ok().and_then(|mut slot| slot.take());
+        let stored = shared
+            .publisher
+            .slot
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
         let frame_from_slot = stored.is_some();
         let frame = stored.or_else(|| (!queued_first_frame).then(|| latest_frame.take()).flatten());
         match frame {
@@ -752,9 +871,13 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                 if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
                     // The frame left the slot but no message was queued or retained.
                     if frame_from_slot {
-                        shared.diagnostics.dropped.fetch_add(1, Ordering::Relaxed);
+                        shared
+                            .publisher
+                            .diagnostics
+                            .dropped
+                            .fetch_add(1, Ordering::Relaxed);
                     }
-                    shared.diagnostics.record_error(
+                    shared.publisher.diagnostics.record_error(
                         SenderErrorKind::Encode,
                         format!("frame {tick} exceeds the simulation message cap"),
                     );
@@ -773,7 +896,7 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
             None => {
                 if let Some(bytes) = debug_queue.pop_front() {
                     if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
-                        shared.diagnostics.record_error(
+                        shared.publisher.diagnostics.record_error(
                             SenderErrorKind::Encode,
                             "debug chunk exceeds the simulation message cap",
                         );
@@ -919,6 +1042,36 @@ mod tests {
     }
 
     #[test]
+    fn attached_connection_reserves_one_address_until_drop() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let first = NetVis::connect_attached(&addr).unwrap();
+        assert_eq!(first.address(), addr);
+        assert_eq!(
+            NetVis::connect_attached(&addr).err().unwrap().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        drop(first);
+        let second = NetVis::connect_attached(&addr).unwrap();
+        assert_eq!(second.address(), addr);
+    }
+
+    #[test]
+    fn publisher_skips_snapshots_after_stop_without_joining() {
+        let mut publisher = FramePublisher::new("127.0.0.1:0");
+        let state = rocketsim::Arena::new(rocketsim::GameMode::TheVoid).get_arena_state();
+        let clone = publisher.clone();
+        assert!(publisher.same_attachment(&clone));
+        assert!(publisher.is_active());
+        publisher.update(&state, 1.0 / 120.0);
+        assert!(publisher.slot.lock().unwrap().take().is_some());
+        publisher.stop();
+        assert!(!publisher.is_active());
+        publisher.update(&state, 1.0 / 120.0);
+        assert!(publisher.slot.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn viewer_reconnects_while_physics_is_paused() {
         use rocketsim::{Arena, GameMode};
 
@@ -931,7 +1084,8 @@ mod tests {
         let mut arena = Arena::new(GameMode::TheVoid);
         arena.step_tick();
         // Seed the slot without racing the physics hook's intentional try_lock drop.
-        *vis.slot.lock().unwrap() = Some(VisFrame::new(arena.get_arena_state(), 1.0 / 120.0));
+        *vis.publisher.slot.lock().unwrap() =
+            Some(VisFrame::new(arena.get_arena_state(), 1.0 / 120.0));
 
         let renderer = vis.debug_renderer();
         let mut draw = DrawList::new();
@@ -1334,11 +1488,11 @@ mod tests {
 
         // Stop the sender, so only this test thread touches the pending slot.
         let mut vis = NetVis::connect("127.0.0.1:0");
-        vis.stop.store(true, Ordering::Relaxed);
+        vis.publisher.stop.store(true, Ordering::Relaxed);
         vis.sender.take().unwrap().join().unwrap();
         let state = Arena::new(GameMode::TheVoid).get_arena_state();
 
-        let slot = vis.slot.clone();
+        let slot = vis.publisher.slot.clone();
         {
             let _held = slot.lock().unwrap();
             vis.update(&state, 1.0 / 120.0);
@@ -1354,7 +1508,7 @@ mod tests {
         assert_eq!(diagnostics.frames_dropped, 1);
         assert_eq!(diagnostics.frames_coalesced, 2);
         assert_eq!(diagnostics.frames_sent, 0);
-        assert!(vis.slot.lock().unwrap().is_some());
+        assert!(vis.publisher.slot.lock().unwrap().is_some());
     }
 
     #[test]
