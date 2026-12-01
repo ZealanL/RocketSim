@@ -18,9 +18,14 @@ fn ensure_init() {
 }
 
 fn place(arena: &mut Arena, idx: usize, pos: Vec3A, boost: f32) {
+    place_moving(arena, idx, pos, Vec3A::ZERO, boost);
+}
+
+fn place_moving(arena: &mut Arena, idx: usize, pos: Vec3A, vel: Vec3A, boost: f32) {
     let mut state = CarState::DEFAULT;
     state.phys.pos = pos;
     state.phys.rot_mat = Mat3A::IDENTITY;
+    state.phys.vel = vel;
     state.boost = boost;
     arena.seed_car_state(idx, state);
 }
@@ -132,11 +137,20 @@ fn soccar_pad_membership_and_winner_follow_remapped_indices() {
         .unwrap();
     let pad = arena.get_boost_pad_config(pad_idx).pos;
     // The owner collects first. The waiting car stays eligible during cooldown.
-    place(&mut arena, owner, pad + Vec3A::new(150.0, 0.0, 17.01), 0.0);
-    place(
+    // The pad sampler tests for horizontal motion. A small sideways drift
+    // keeps a placement eligible on the first step.
+    place_moving(
+        &mut arena,
+        owner,
+        pad + Vec3A::new(150.0, 0.0, 17.01),
+        Vec3A::new(0.0, 24.0, 0.0),
+        0.0,
+    );
+    place_moving(
         &mut arena,
         waiting,
         pad + Vec3A::new(-150.0, 0.0, 17.01),
+        Vec3A::new(0.0, 24.0, 0.0),
         0.0,
     );
     place(
@@ -546,7 +560,13 @@ fn bulk_removal_clears_pad_membership_and_queries_only_remaining_world() {
         .unwrap();
     let car = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
     let pad_pos = arena.get_boost_pad_config(pad_idx).pos;
-    place(&mut arena, car, pad_pos + Vec3A::new(0.0, 0.0, 17.01), 0.0);
+    place_moving(
+        &mut arena,
+        car,
+        pad_pos + Vec3A::new(0.0, 0.0, 17.01),
+        Vec3A::new(0.0, 24.0, 0.0),
+        0.0,
+    );
     arena.edit_boost_pad_state(pad_idx, |state| state.cooldown = 1.25);
     arena.step_tick();
     assert_eq!(
@@ -581,10 +601,11 @@ fn bulk_removal_clears_pad_membership_and_queries_only_remaining_world() {
     arena.edit_boost_pad_state(pad_idx, |state| state.cooldown = 0.0);
     let replacement = arena.add_car(Team::Orange, CarBodyConfig::OCTANE);
     assert_eq!(replacement, 0);
-    place(
+    place_moving(
         &mut arena,
         replacement,
         pad_pos + Vec3A::new(0.0, 0.0, 17.01),
+        Vec3A::new(0.0, 24.0, 0.0),
         0.0,
     );
     let events = arena.step_tick();

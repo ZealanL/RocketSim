@@ -809,7 +809,7 @@ pub mod dropshot {
 
 /// Boost-pad hitbox sizes, cooldowns/amounts, and per-mode layouts (uu).
 pub mod boost_pads {
-    use super::{GameMode, Vec3A};
+    use super::{GameMode, UU_TO_BT, Vec3A};
 
     // TODO: Do something about repetitive small/big pairs
     /// Pad trigger cylinder height (uu).
@@ -819,6 +819,22 @@ pub mod boost_pads {
     pub const BOX_HEIGHT: f32 = 64.0;
     pub const BOX_RAD_BIG: f32 = 160.0;
     pub const BOX_RAD_SMALL: f32 = 96.0;
+
+    /// Half-height of the pickup sweep cylinder (uu).
+    pub(crate) const SWEEP_HALF_HEIGHT: f32 = 96.0;
+    /// Half-height of the pickup sweep cylinder (Bullet units).
+    pub(crate) const SWEEP_HALF_HEIGHT_BT: f32 = SWEEP_HALF_HEIGHT * UU_TO_BT;
+    /// Distance from a big pad position down to the sweep center (uu).
+    pub(crate) const SWEEP_CENTER_OFFSET_BIG: f32 = 1.0;
+    /// Distance from a small pad position down to the sweep center (uu).
+    pub(crate) const SWEEP_CENTER_OFFSET_SMALL: f32 = 5.92;
+    /// Maximum travel between samples before the sweep discards history (uu).
+    pub(crate) const MAX_SWEEP_TRAVEL: f32 = 240.0;
+    /// Maximum travel between samples (Bullet units).
+    pub(crate) const MAX_SWEEP_TRAVEL_BT: f32 = MAX_SWEEP_TRAVEL * UU_TO_BT;
+    /// Squared maximum travel between samples (squared Bullet units).
+    pub(crate) const MAX_SWEEP_TRAVEL_SQ_BT: f32 = MAX_SWEEP_TRAVEL_BT * MAX_SWEEP_TRAVEL_BT;
+
     pub const COOLDOWN_BIG: f32 = 10.0;
     pub const COOLDOWN_SMALL: f32 = 4.0;
     pub const BOOST_AMOUNT_BIG: f32 = 100.0;

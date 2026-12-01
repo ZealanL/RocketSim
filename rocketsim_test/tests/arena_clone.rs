@@ -286,7 +286,9 @@ fn arena_clone_preserves_rng_and_pads() {
     let pad_pos = arena2.get_boost_pad_config(pad_idx).pos;
     let mut st = *arena2.get_car_state(car);
     st.pos = pad_pos;
-    st.vel = Vec3A::ZERO;
+    // The pad sampler tests for horizontal motion. A small sideways drift
+    // keeps a placement eligible on the first step.
+    st.vel = Vec3A::new(24.0, 0.0, 0.0);
     st.ang_vel = Vec3A::ZERO;
     st.boost = 0.0;
     arena2.seed_car_state(car, st);

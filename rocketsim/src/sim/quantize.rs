@@ -1,6 +1,11 @@
 use std::f32::consts::SQRT_2;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+use std::{
+    arch::x86_64::{__m128, _mm_cvtepi32_ps, _mm_cvttps_epi32},
+    mem::transmute,
+};
 
-use glam::{Mat3A, Quat, Vec3A};
+use glam::{Mat3A, Quat, Vec3A, Vec4, Vec4Swizzles};
 
 use crate::{
     bullet::{
@@ -14,16 +19,8 @@ use crate::{
         car::{MAX_ANG_SPEED, MAX_SPEED},
         quantize,
     },
-    shared::round_ties_even_vec3a,
     sim::ue3::auto_flip_up,
 };
-
-/// An extension of `Vec3A::signum` that keeps zero-components as zero (regardless of sign bit).
-#[must_use]
-fn vec3a_sign_3(v: Vec3A) -> Vec3A {
-    let signum = v.signum();
-    Vec3A::select(v.cmpeq(Vec3A::ZERO), Vec3A::ZERO, signum)
-}
 
 #[derive(Clone, Copy)]
 enum VecQuantizeMode {
@@ -44,8 +41,8 @@ fn quantize_vec_ue3(vec: Vec3A, scale: f32, quantize_mode: VecQuantizeMode) -> V
 
             const OFFSET_CORRECT_FRAC: f32 = 0.1;
             let offset_mag = OFFSET_CORRECT_FRAC * inv_scale;
-
-            rounded + (vec3a_sign_3(rounded) * offset_mag)
+            let offset = Vec3A::splat(offset_mag).copysign(rounded);
+            rounded + Vec3A::select(rounded.cmpeq(Vec3A::ZERO), Vec3A::ZERO, offset)
         }
     }
 }
@@ -63,7 +60,22 @@ fn truncate_scaled_velocity(scaled: Vec3A, inv_scale: f32) -> Vec3A {
     const INT_LIMIT: Vec3A = Vec3A::splat(2_147_483_648.0);
 
     if scaled.abs().cmplt(INT_LIMIT).all() {
-        scaled.trunc() * inv_scale
+        // The range check already handles the exceptional cases that glam
+        // checks in its general truncation path.
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        let rounded = {
+            // SAFETY: Both representations hold four f32 lanes. Using an
+            // array also works when glam uses scalar storage.
+            let [x, y, z, _] = unsafe {
+                let v = transmute::<[f32; 4], __m128>(scaled.extend(0.0).to_array());
+                transmute::<__m128, [f32; 4]>(_mm_cvtepi32_ps(_mm_cvttps_epi32(v)))
+            };
+            Vec3A::new(x, y, z)
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+        let rounded = scaled.trunc();
+
+        rounded * inv_scale
     } else {
         let values = scaled.to_array();
 
@@ -79,87 +91,69 @@ const QUAT_COMPONENT_MAX: f32 = ((1 << 18) - 1) as f32;
 
 fn quantize_quat_components(components: Vec3A) -> Vec3A {
     let v = ((components * SQRT_2) * 0.5 + 0.5) * QUAT_COMPONENT_MAX;
-    let rounded = round_ties_even_vec3a((v + v) + 0.5);
-
-    // For an integer, floor after halving gives the arithmetic right shift.
-    // Use positive zero for negative values and NaNs, as the cast and clamp do.
-    let halved = (rounded * 0.5).floor();
-    let k = Vec3A::select(halved.cmpgt(Vec3A::ZERO), halved, Vec3A::ZERO)
-        .min(Vec3A::splat(QUAT_COMPONENT_MAX));
+    let k = pack_quat_components((v + v) + 0.5);
 
     let r = k / QUAT_COMPONENT_MAX - 0.5;
     (r + r) * 0.707_106_77
 }
 
+fn pack_quat_components(doubled: Vec3A) -> Vec3A {
+    // Clamp before rounding. Both endpoints are even integers. NaN and
+    // negative values map to zero, as in the integer cast and clamp.
+    let bounded = Vec3A::select(doubled.cmpgt(Vec3A::ZERO), doubled, Vec3A::ZERO)
+        .min(Vec3A::splat(QUAT_COMPONENT_MAX * 2.0));
+
+    // Adding 2^23 rounds a nonnegative value to the nearest even integer.
+    const INTEGER_BIAS: f32 = 8_388_608.0;
+    let rounded = (bounded + INTEGER_BIAS) - INTEGER_BIAS;
+
+    // After halving, each lane is either an integer or a half-integer.
+    // Subtract a quarter so rounding gives the integer part in both cases.
+    let halved = rounded * 0.5 - 0.25;
+    (halved + INTEGER_BIAS) - INTEGER_BIAS
+}
+
 fn quantize_quat(q_in: Quat) -> Quat {
     let q = normalize_quat(q_in, 1e-8);
 
-    let c0 = q.x;
-    let c1 = q.y;
-    let c2 = q.z;
-    let c3 = q.w;
-    let a0 = c0.abs();
-    let a1 = c1.abs();
-    let a2 = c2.abs();
-    let a3 = c3.abs();
+    let q = Vec4::from(q);
+    let abs = q.abs();
 
-    // Keep the original comparison order and tie rules. A tie between the
-    // first pair picks the first lane. A tie between the two pairs picks the
-    // first pair.
-    let i01 = if a0 < a1 { 1 } else { 0 };
-    let i23 = if a2 < a3 { 3 } else { 2 };
-    let best01 = if i01 == 1 { a1 } else { a0 };
-    let best23 = if i23 == 3 { a3 } else { a2 };
-    let pick01 = best01 >= best23;
-    let big = if pick01 { i01 } else { i23 };
-    let big_c = if pick01 {
-        if i01 == 0 { c0 } else { c1 }
-    } else if i23 == 2 {
-        c2
+    // A tie selects the earlier component. Select a winner within each
+    // pair, then compare the two winners.
+    let y_wins = abs.x < abs.y;
+    let w_wins = abs.z < abs.w;
+    let xy = if y_wins { abs.y } else { abs.x };
+    let zw = if w_wins { abs.w } else { abs.z };
+    let (packed, dropped_idx) = if xy >= zw {
+        if y_wins { (q.xzwy(), 1) } else { (q.yzwx(), 0) }
+    } else if w_wins {
+        (q, 3)
     } else {
-        c3
+        (q.xywz(), 2)
     };
-    let sign = if big_c < 0.0 { -1.0 } else { 1.0 };
 
-    // Pack the three lanes that are not the largest one. The order is the
-    // ascending source order that the removed-index loop produced. Keep the
-    // same value times sign multiply.
-    let d0 = if big == 0 { c1 } else { c0 };
-    let d1 = if big <= 1 { c2 } else { c1 };
-    let d2 = if big < 3 { c3 } else { c2 };
-
-    let d = quantize_quat_components(Vec3A::new(d0 * sign, d1 * sign, d2 * sign)).to_array();
+    // Keep the other components in source order with the dropped one last.
+    let sign = if packed.w < 0.0 { -1.0 } else { 1.0 };
+    let d = quantize_quat_components(Vec3A::from_vec4(packed) * sign);
 
     // Keep the left-to-right subtraction order for the rest term.
-    let rest = ((1.0 - d[0] * d[0]) - d[1] * d[1]) - d[2] * d[2];
+    let sq = d * d;
+    let rest = ((1.0 - sq.x) - sq.y) - sq.z;
 
     debug_assert!(
         rest >= 0.0,
         "largest-component decode must have non-negative rest, got {rest}"
     );
 
-    let dropped = rest.sqrt();
-
-    // Scatter the packed lanes back around the dropped lane. Each source
-    // index keeps the same lane value that the scatter loop gave it.
-    let o0 = if big == 0 { dropped } else { d[0] };
-    let o1 = if big == 1 {
-        dropped
-    } else if big == 0 {
-        d[0]
-    } else {
-        d[1]
+    let decoded = d.extend(rest.sqrt());
+    let rotation = match dropped_idx {
+        0 => decoded.wxyz(),
+        1 => decoded.xwyz(),
+        2 => decoded.xywz(),
+        _ => decoded,
     };
-    let o2 = if big == 2 {
-        dropped
-    } else if big == 3 {
-        d[2]
-    } else {
-        d[1]
-    };
-    let o3 = if big == 3 { dropped } else { d[2] };
-
-    normalize_quat(Quat::from_xyzw(o0, o1, o2, o3), 1e-8)
+    normalize_quat(Quat::from_vec4(rotation), 1e-8)
 }
 
 /// Snap a position in Unreal units to the tick-start grid.
@@ -175,9 +169,11 @@ pub(super) fn velocity_uu(vel: Vec3A) -> Vec3A {
 }
 
 /// Quantize position, orientation, linear velocity, and angular velocity.
-/// Leave orientation unchanged when angular motion is disabled.
-pub(super) fn quantize(body: &mut RigidBody) {
-    quantize_from_vel_uu(body, body.lin_vel * BT_TO_UU);
+/// Leave orientation unchanged when angular motion is disabled. Return the
+/// quantized linear velocity in Unreal units, before the unit conversion.
+pub(super) fn quantize(body: &mut RigidBody) -> Vec3A {
+    let snapped_pos = position_uu(body.get_world_pos() * BT_TO_UU);
+    quantize_motion(body, snapped_pos, body.lin_vel * BT_TO_UU)
 }
 
 /// Exported rotation matrix for a car that becomes demolished in this tick.
@@ -206,11 +202,14 @@ fn tick_start_quat(tick_start_basis: Mat3A) -> Quat {
 
 /// Cap the car's speed in Unreal units before snapping to the grid.
 /// A unit round trip between the cap and the snap can cross a grid boundary.
-pub(super) fn limit_and_quantize_car(body: &mut RigidBody) {
+///
+/// `snapped_pos` is the position already snapped in Unreal units.
+/// Return the quantized velocity in Unreal units for contact callbacks.
+pub(super) fn limit_and_quantize_car(body: &mut RigidBody, snapped_pos: Vec3A) -> Vec3A {
     let vel_uu = limit_length(body.lin_vel * BT_TO_UU, MAX_SPEED);
     body.set_ang_vel(limit_length(body.ang_vel, MAX_ANG_SPEED));
 
-    quantize_from_vel_uu(body, vel_uu);
+    quantize_motion(body, snapped_pos, vel_uu)
 }
 
 /// Correct speed overshoot from the quantization offset before cars interact.
@@ -229,9 +228,9 @@ pub(super) fn limit_length(vel: Vec3A, max: f32) -> Vec3A {
     }
 }
 
-fn quantize_from_vel_uu(body: &mut RigidBody, vel_uu: Vec3A) {
-    let new_pos = position_uu(body.get_world_pos() * BT_TO_UU) * UU_TO_BT;
-    let new_vel = velocity_uu(vel_uu) * UU_TO_BT;
+fn quantize_motion(body: &mut RigidBody, snapped_pos: Vec3A, vel_uu: Vec3A) -> Vec3A {
+    let new_pos = snapped_pos * UU_TO_BT;
+    let new_vel = velocity_uu(vel_uu);
     let new_ang_vel = quantize_vec_ue3(
         body.ang_vel,
         quantize::ANG_VEL_SCALE,
@@ -239,11 +238,11 @@ fn quantize_from_vel_uu(body: &mut RigidBody, vel_uu: Vec3A) {
     );
 
     body.set_world_pos(new_pos);
-    body.set_lin_vel(new_vel);
+    body.set_lin_vel(new_vel * UU_TO_BT);
     body.set_ang_vel(new_ang_vel);
 
     if body.collision_flags & CollisionFlags::NoAngularMotion != 0 {
-        return;
+        return new_vel;
     }
 
     let mut trans = *body.get_world_trans();
@@ -256,4 +255,5 @@ fn quantize_from_vel_uu(body: &mut RigidBody, vel_uu: Vec3A) {
 
     trans.matrix3 = basis_columns_from_quat(rot);
     body.set_world_trans_and_rot(trans, rot);
+    new_vel
 }

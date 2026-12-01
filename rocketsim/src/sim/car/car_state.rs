@@ -276,6 +276,19 @@ pub(crate) struct CarCache {
     /// product does not match `boost`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub(crate) boost_amount: f32,
+    /// Position at the start of the current tick, in Unreal units.
+    ///
+    /// The boost-pad sampler uses it to build a sweep. Tick preparation sets
+    /// it again after a restore.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) tick_start_pos: Vec3A,
+    /// Linear velocity at the start of the current tick, in Unreal units.
+    ///
+    /// This value is the exact quantized velocity before the Bullet-unit round
+    /// trip. Bump and demolition checks use it because the exported velocity
+    /// can lose one low bit in that round trip.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) tick_start_vel: Vec3A,
     /// Seconds since the last jump started, while the jump still counts.
     ///
     /// This timer advances while the car jumps or keeps its jump flag. It
@@ -315,6 +328,8 @@ impl Default for CarCache {
             demo_tick: u64::MAX,
             demoer_idx: None,
             boost_amount: CarCore::DEFAULT.boost / 100.0,
+            tick_start_pos: Vec3A::ZERO,
+            tick_start_vel: Vec3A::ZERO,
             jump_elapsed: 0.0,
             jump_inactive: 0.0,
             jump_blocked: false,
@@ -467,6 +482,8 @@ impl CarState {
             demo_tick: u64::MAX,
             demoer_idx: None,
             boost_amount: CarCore::DEFAULT.boost / 100.0,
+            tick_start_pos: Vec3A::ZERO,
+            tick_start_vel: Vec3A::ZERO,
             jump_elapsed: 0.0,
             jump_inactive: 0.0,
             jump_blocked: false,
@@ -734,6 +751,8 @@ impl From<CarCore> for CarState {
                 demoer_idx: None,
                 // The import path starts the amount from the public boost.
                 boost_amount: core.boost / 100.0,
+                tick_start_pos: core.phys.pos,
+                tick_start_vel: core.phys.vel,
                 // An imported jump keeps its elapsed time from the jump tick
                 // count. Other imports start from zero.
                 jump_elapsed: if core.is_jumping || core.has_jumped {

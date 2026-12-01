@@ -767,8 +767,11 @@ impl Arena {
 
             if !self.ball_only {
                 // Prepare every car before wheel impulses can reach other bodies.
-                for car in &mut self.cars {
-                    car.prepare_tick_start(&mut self.bullet_world);
+                let pad_grid = self.boost_pad_grid.as_ref();
+                for (car_idx, car) in self.cars.iter_mut().enumerate() {
+                    car.prepare_tick_start(&mut self.bullet_world, |pos| {
+                        pad_grid.and_then(|grid| grid.snapped_end_position(car_idx, pos))
+                    });
                 }
             }
 
@@ -880,7 +883,6 @@ impl Arena {
 
         if !self.ball_only {
             for car in &mut self.cars {
-                car.post_tick_update(&mut self.bullet_world);
                 let rb = &mut self.bullet_world.bodies_mut()[car.rigid_body_idx];
                 car.finish_physics_tick(rb);
             }

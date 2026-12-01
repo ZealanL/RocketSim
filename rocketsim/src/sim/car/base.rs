@@ -44,6 +44,21 @@ pub struct Car {
     pub(crate) state: CarState,
     pub(crate) sticky_gate_prev: bool,
     pub(super) refresh_sticky_on_step: bool,
+    quantized_controls: QuantizedControls,
+}
+
+/// Quantized driver axes and the raw axes that produced them.
+///
+/// A NaN key forces a new calculation. Both signs of zero quantize to
+/// positive zero, so they can share a stored result.
+#[derive(Clone, Copy, Default)]
+struct QuantizedControls {
+    throttle_key: f32,
+    steer_key: f32,
+    pyr_key: Vec3A,
+    throttle: f32,
+    steer: f32,
+    pyr: Vec3A,
 }
 
 impl Deref for Car {
@@ -119,6 +134,7 @@ impl Car {
             vel_impulse_cache: Vec3A::ZERO,
             sticky_gate_prev: false,
             refresh_sticky_on_step: false,
+            quantized_controls: QuantizedControls::default(),
             state: {
                 let mut state = CarState::from(CarCore::grounded(
                     CarCore::DEFAULT.phys,
@@ -217,6 +233,40 @@ impl Car {
     /// Queues inputs for the next tick (same as `Arena::set_car_controls`).
     pub const fn set_controls(&mut self, new_controls: CarControls) {
         self.state.controls = new_controls;
+    }
+
+    /// Quantized throttle and steer for the current controls.
+    ///
+    /// The quantizers are pure functions of the raw axes. Reuse the stored
+    /// bytes while an axis keeps its value.
+    pub(super) fn quantized_axes(&mut self) -> (f32, f32) {
+        let (throttle, steer) = (self.state.controls.throttle, self.state.controls.steer);
+        let cache = &mut self.quantized_controls;
+
+        if cache.throttle_key != throttle {
+            cache.throttle_key = throttle;
+            cache.throttle = quantize_axis_input(throttle);
+        }
+
+        if cache.steer_key != steer {
+            cache.steer_key = steer;
+            cache.steer = quantize_axis_input(steer);
+        }
+
+        (cache.throttle, cache.steer)
+    }
+
+    /// Quantized pitch, yaw, and roll for the current controls.
+    pub(super) fn quantized_pyr(&mut self) -> Vec3A {
+        let pyr = self.state.controls.pyr();
+        let cache = &mut self.quantized_controls;
+
+        if cache.pyr_key != pyr {
+            cache.pyr_key = pyr;
+            cache.pyr = quantize_axis_inputs(pyr);
+        }
+
+        cache.pyr
     }
 
     pub(crate) fn set_state(&mut self, rb: &mut RigidBody, state: &CarState) {
@@ -330,7 +380,7 @@ impl Car {
             };
 
         if allow_air && !air_blocked {
-            let inputs = quantize_axis_inputs(self.state.controls.pyr());
+            let inputs = self.quantized_pyr();
 
             let pitch_locked = phase.prev_is_flipping
                 || self.state.is_flipping

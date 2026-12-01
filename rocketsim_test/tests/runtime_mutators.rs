@@ -225,6 +225,9 @@ fn boost_pad_checks_can_be_disabled_and_reenabled_without_resetting_pads() {
 
     let mut car = CarState::DEFAULT;
     car.phys.pos = pad_pos;
+    // The pad sampler tests for horizontal motion. A small sideways drift
+    // keeps a placement eligible on the first step.
+    car.phys.vel = Vec3A::new(0.0, 24.0, 0.0);
     car.boost = 0.0;
     arena.seed_car_state(car_idx, car);
 

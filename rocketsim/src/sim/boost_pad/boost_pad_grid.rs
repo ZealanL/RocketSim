@@ -1,12 +1,13 @@
-use std::sync::Arc;
+use std::{cmp::Ordering, mem::take, sync::Arc};
 
 use glam::Vec3A;
 
 use super::{BoostPad, BoostPadGeometry};
 use crate::{
     BoostPadConfig, BoostPadState, Car, CarState, GameMode, MutatorConfig,
-    consts::{TICK_RATE, TICK_TIME, boost_pads},
+    consts::{BT_TO_UU, TICK_RATE, TICK_TIME, UU_TO_BT, boost_pads},
     shared::{Aabb, bvh},
+    sim::quantize::position_uu,
 };
 
 /// Stored pickup tick for a pad that never gave boost.
@@ -19,7 +20,8 @@ struct MembershipProcessor<'a> {
     touching_car_idxs: &'a mut [Vec<usize>],
     touching_pad_by_car: &'a mut [Option<usize>],
     car_idx: usize,
-    car_pos: Vec3A,
+    from_bt: Vec3A,
+    to_bt: Vec3A,
 }
 
 impl bvh::ProcessNode for MembershipProcessor<'_> {
@@ -28,8 +30,7 @@ impl bvh::ProcessNode for MembershipProcessor<'_> {
             return;
         }
 
-        let pad = &self.pads[pad_idx];
-        if overlaps_values(pad.config().pos, pad.cyl_radius(), self.car_pos) {
+        if sweep_hits_cylinder(&self.pads[pad_idx], self.from_bt, self.to_bt) {
             let members = &mut self.touching_car_idxs[pad_idx];
             if !members.contains(&self.car_idx) {
                 members.push(self.car_idx);
@@ -39,27 +40,71 @@ impl bvh::ProcessNode for MembershipProcessor<'_> {
     }
 }
 
-fn overlaps_values(pad_pos: Vec3A, radius: f32, pos: Vec3A) -> bool {
+/// Test the swept car path against a pad pickup cylinder in Bullet units.
+///
+/// A pad uses a render-frame sample. A car with no horizontal path cannot
+/// enter a cylinder by sweeping, so a still car does not acquire a pad.
+fn sweep_hits_cylinder(pad: &BoostPad, from_bt: Vec3A, to_bt: Vec3A) -> bool {
+    let center = pad.sweep_center_bt();
+    let radius_bt = pad.cyl_radius_bt();
+    let half_z_bt = boost_pads::SWEEP_HALF_HEIGHT_BT;
+
+    let mut s0 = 0.0f32;
+    let mut s1 = 1.0f32;
+    let z0 = from_bt.z - center.z;
+    let dz = to_bt.z - from_bt.z;
+    if dz.abs() < 1e-7 {
+        if z0.abs() >= half_z_bt {
+            return false;
+        }
+    } else {
+        let ta = (-half_z_bt - z0) / dz;
+        let tb = (half_z_bt - z0) / dz;
+        s0 = s0.max(ta.min(tb));
+        s1 = s1.min(ta.max(tb));
+    }
+
+    let ax = from_bt.x - center.x;
+    let ay = from_bt.y - center.y;
+    let dx = to_bt.x - from_bt.x;
+    let dy = to_bt.y - from_bt.y;
+    let a = dx * dx + dy * dy;
+    let b = ax * dx + ay * dy;
+    let c = ax * ax + ay * ay - radius_bt * radius_bt;
+    if a < 1e-12 {
+        return false;
+    }
+    let disc = b * b - a * c;
+    if disc <= 0.0 {
+        return false;
+    }
+    let root = disc.sqrt();
+    let enter = s0.max((-b - root) / a);
+    enter < s1.min((-b + root) / a)
+}
+
+fn overlaps_values(pad: &BoostPad, pos: Vec3A) -> bool {
+    let pad_pos = pad.config().pos;
     let dist_sq_2d = pad_pos.truncate().distance_squared(pos.truncate());
-    dist_sq_2d < radius.powi(2) && (pos.z - pad_pos.z).abs() <= boost_pads::CYL_HEIGHT
+    dist_sq_2d < pad.cyl_radius_sq() && (pos.z - pad_pos.z).abs() <= boost_pads::CYL_HEIGHT
 }
 
 fn can_receive_boost(car: &Car, max_boost: f32) -> bool {
     !car.state.is_demoed
         && matches!(
             car.state.boost.partial_cmp(&max_boost),
-            Some(std::cmp::Ordering::Less) | None
+            Some(Ordering::Less) | None
         )
 }
 
-fn hitbox_overlaps_pad_box(pad_pos: Vec3A, box_radius: f32, car_center: Vec3A, car: &Car) -> bool {
+fn hitbox_overlaps_pad_box(pad: &BoostPad, car_center: Vec3A, car: &Car) -> bool {
     let rot = car.state.phys.rot_mat;
     let config = car.info.config;
     let center = car_center + rot * config.hitbox_pos_offset();
     let car_axes = [rot.x_axis, rot.y_axis, rot.z_axis];
     let car_half = config.hitbox_size() * 0.5;
-    let pad_half = Vec3A::new(box_radius, box_radius, boost_pads::BOX_HEIGHT);
-    let delta = center - pad_pos;
+    let pad_half = pad.pad_half();
+    let delta = center - pad.config().pos;
     let world_axes = [Vec3A::X, Vec3A::Y, Vec3A::Z];
 
     for axis in world_axes
@@ -93,6 +138,40 @@ fn hitbox_overlaps_pad_box(pad_pos: Vec3A, box_radius: f32, car_center: Vec3A, c
     true
 }
 
+/// Retained pad sampling state for one car.
+#[derive(Debug, Clone, Copy)]
+struct CarPadSample {
+    /// Previous frame sample position, in Bullet units.
+    frame_bt: Vec3A,
+    /// True when `frame_bt` holds a sample.
+    frame_valid: bool,
+    /// Last processed end position, in Unreal units.
+    last_end_uu: Vec3A,
+    /// True when `last_end_uu` holds an end position.
+    last_end_valid: bool,
+    /// Quantized end position. Reused as the next tick start.
+    last_end_quantized: Vec3A,
+}
+
+impl CarPadSample {
+    const UNSET: Self = Self {
+        frame_bt: Vec3A::ZERO,
+        frame_valid: false,
+        last_end_uu: Vec3A::ZERO,
+        last_end_valid: false,
+        last_end_quantized: Vec3A::ZERO,
+    };
+}
+
+/// Frame sample and sweep start for one car in one membership update.
+#[derive(Debug, Clone, Copy)]
+struct CarSweep {
+    /// Frame sample position, in Unreal units.
+    frame_uu: Vec3A,
+    /// Sweep start position, in Bullet units.
+    from_bt: Vec3A,
+}
+
 /// Per-arena boost-pad state.
 ///
 /// The immutable layout and BVH are shared through [`BoostPadGeometry`].
@@ -105,6 +184,10 @@ pub(crate) struct BoostPadGrid {
     touching_car_idxs: Box<[Vec<usize>]>,
     winners: Box<[usize]>,
     touching_pad_by_car: Vec<Option<usize>>,
+    /// Retained sampling state for each car.
+    car_samples: Vec<CarPadSample>,
+    /// Frame samples for the current update. Reused every tick.
+    sweep_scratch: Vec<CarSweep>,
     /// `[small, big]` cooldown in seconds.
     max_cooldown: [f32; 2],
     /// `[small, big]` boost amount.
@@ -138,6 +221,8 @@ impl BoostPadGrid {
             touching_car_idxs: (0..pad_count).map(|_| Vec::new()).collect(),
             winners: vec![NO_WINNER; pad_count].into_boxed_slice(),
             touching_pad_by_car: Vec::new(),
+            car_samples: Vec::new(),
+            sweep_scratch: Vec::new(),
             max_cooldown: [
                 mutator_config.boost_pad_cooldown_small,
                 mutator_config.boost_pad_cooldown_big,
@@ -190,6 +275,7 @@ impl BoostPadGrid {
         }
         self.winners.fill(NO_WINNER);
         self.touching_pad_by_car.fill(None);
+        self.car_samples.clear();
     }
 
     pub(crate) fn remove_car(&mut self, car_idx: usize, cars: &[Car], max_boost: f32) {
@@ -208,6 +294,9 @@ impl BoostPadGrid {
         if car_idx < self.touching_pad_by_car.len() {
             self.touching_pad_by_car.remove(car_idx);
         }
+        if car_idx < self.car_samples.len() {
+            self.car_samples.remove(car_idx);
+        }
         self.refresh_winners(cars, max_boost);
     }
 
@@ -217,6 +306,13 @@ impl BoostPadGrid {
         }
         self.winners.fill(NO_WINNER);
         self.touching_pad_by_car.clear();
+        self.car_samples.clear();
+    }
+
+    /// Reuse the pad sample's position snap when the raw position matches.
+    pub(crate) fn snapped_end_position(&self, car_idx: usize, pos: Vec3A) -> Option<Vec3A> {
+        let sample = self.car_samples.get(car_idx)?;
+        (sample.last_end_valid && sample.last_end_uu == pos).then_some(sample.last_end_quantized)
     }
 
     /// Update pad membership for the current cars.
@@ -227,15 +323,52 @@ impl BoostPadGrid {
     pub fn update_membership(&mut self, cars: &[Car], max_boost: f32) -> bool {
         self.touching_pad_by_car.resize(cars.len(), None);
         self.touching_pad_by_car.fill(None);
+        self.car_samples.resize(cars.len(), CarPadSample::UNSET);
 
-        // Tests the car's position halfway through the tick,
-        // so a pickup can land on this tick or the next.
-        // Keep the native pad volumes, but probe at the same phase.
-        let probe = |car: &Car| car.state.pos - car.state.vel * (0.5 * TICK_TIME);
+        // Sample each car once per tick at the frame midpoint between the
+        // quantized tick-start and current positions. Sweep from the previous
+        // sample, or from the tick start when no sample is retained.
+        let mut sweeps = take(&mut self.sweep_scratch);
+        sweeps.clear();
+        for (car_idx, car) in cars.iter().enumerate() {
+            let sample = &mut self.car_samples[car_idx];
+            let tick_start = car.state.cache.tick_start_pos;
+            let continued = sample.last_end_valid && sample.last_end_uu == tick_start;
+            let start = if continued {
+                sample.last_end_quantized
+            } else {
+                position_uu(tick_start)
+            };
+            let end = position_uu(car.state.pos);
+            sample.last_end_uu = car.state.pos;
+            sample.last_end_valid = true;
+            sample.last_end_quantized = end;
+
+            let delta = end - start;
+            let frame_uu = start + delta * 0.5;
+            let frame_bt = frame_uu * UU_TO_BT;
+            let from_bt = if sample.frame_valid && continued {
+                let previous = sample.frame_bt;
+                let moved = frame_bt - previous;
+
+                if moved.length_squared() <= boost_pads::MAX_SWEEP_TRAVEL_SQ_BT {
+                    previous
+                } else {
+                    frame_bt - delta * UU_TO_BT
+                }
+            } else {
+                frame_bt - delta * UU_TO_BT
+            };
+            sample.frame_bt = frame_bt;
+            sample.frame_valid = !car.state.is_demoed;
+            sweeps.push(CarSweep { frame_uu, from_bt });
+        }
 
         let pads = self.geometry.pads();
+        let car_samples = &self.car_samples;
         let touching_car_idxs = &mut self.touching_car_idxs;
         let touching_pad_by_car = &mut self.touching_pad_by_car;
+        let mut any_touching = false;
 
         // Pad order resolves duplicate restored membership deterministically.
         for (pad_idx, members) in touching_car_idxs.iter_mut().enumerate() {
@@ -245,20 +378,16 @@ impl BoostPadGrid {
             }
 
             let pad = &pads[pad_idx];
-            let pad_pos = pad.config().pos;
-            let radius = pad.cyl_radius();
-            let box_radius = pad.box_radius();
             members.retain(|&idx| {
                 cars.get(idx).is_some_and(|car| {
                     if car.state.is_demoed || touching_pad_by_car[idx].is_some() {
                         return false;
                     }
 
-                    let car_pos = probe(car);
-                    if overlaps_values(pad_pos, radius, car_pos)
-                        || hitbox_overlaps_pad_box(pad_pos, box_radius, car_pos, car)
-                    {
+                    let car_pos = sweeps[idx].frame_uu;
+                    if overlaps_values(pad, car_pos) || hitbox_overlaps_pad_box(pad, car_pos, car) {
                         touching_pad_by_car[idx] = Some(pad_idx);
+                        any_touching = true;
                         true
                     } else {
                         false
@@ -278,45 +407,58 @@ impl BoostPadGrid {
                 continue;
             }
 
-            let car_pos = probe(car);
-            let car_aabb = Aabb::new(car_pos, car_pos);
+            let sweep = sweeps[car_idx];
+            let from_uu = sweep.from_bt * BT_TO_UU;
+            let car_aabb = Aabb::new(from_uu.min(sweep.frame_uu), from_uu.max(sweep.frame_uu));
             let mut processor = MembershipProcessor {
                 pads,
                 touching_car_idxs: &mut *touching_car_idxs,
                 touching_pad_by_car: &mut *touching_pad_by_car,
                 car_idx,
-                car_pos,
+                from_bt: sweep.from_bt,
+                to_bt: car_samples[car_idx].frame_bt,
             };
 
             self.geometry
                 .bvh_tree()
                 .report_aabb_overlapping_node(&mut processor, &car_aabb);
-        }
-        self.refresh_winners(cars, max_boost);
 
-        self.touching_pad_by_car
-            .iter()
-            .any(|pad_idx| pad_idx.is_some())
+            if touching_pad_by_car[car_idx].is_some() {
+                any_touching = true;
+            }
+        }
+
+        self.sweep_scratch = sweeps;
+
+        if any_touching {
+            self.refresh_winners(cars, max_boost);
+        } else {
+            self.winners.fill(NO_WINNER);
+        }
+
+        any_touching
     }
 
     pub fn refresh_winners(&mut self, cars: &[Car], max_boost: f32) {
         for pad_idx in 0..self.touching_car_idxs.len() {
             let members = &self.touching_car_idxs[pad_idx];
-            let winner = if members.is_empty() {
-                // An empty pad has no winner. Clear the cached entry so a
-                // stale winner cannot award boost.
-                NO_WINNER
-            } else {
-                members
-                    .iter()
-                    .copied()
-                    .find(|&idx| {
-                        cars.get(idx)
-                            .is_some_and(|car| can_receive_boost(car, max_boost))
-                    })
-                    .unwrap_or(NO_WINNER)
-            };
-            self.winners[pad_idx] = winner;
+            if members.is_empty() {
+                // An empty pad has no winner. Clear a stale cached entry so
+                // it cannot award boost.
+                if self.winners[pad_idx] != NO_WINNER {
+                    self.winners[pad_idx] = NO_WINNER;
+                }
+                continue;
+            }
+
+            self.winners[pad_idx] = members
+                .iter()
+                .copied()
+                .find(|&idx| {
+                    cars.get(idx)
+                        .is_some_and(|car| can_receive_boost(car, max_boost))
+                })
+                .unwrap_or(NO_WINNER);
         }
     }
 
@@ -384,11 +526,14 @@ impl BoostPadGrid {
 
         let class = self.geometry.pads()[pad_idx].class_index();
         let last_give_tick_count = self.gave_boost_tick_counts[pad_idx];
-        if last_give_tick_count != NO_PICKUP_TICK
-            && ((tick_count as i64 - last_give_tick_count) as f32 * TICK_TIME)
-                < self.max_cooldown[class]
-        {
-            return None;
+        if last_give_tick_count != NO_PICKUP_TICK {
+            // The pad sampler reads one phase point per tick. A pad that
+            // reaches its cooldown at that point stays retired until the next
+            // tick, so require one extra half tick.
+            let elapsed = (tick_count as i64 - last_give_tick_count) as f32 * TICK_TIME;
+            if elapsed <= self.max_cooldown[class] + 0.5 * TICK_TIME {
+                return None;
+            }
         }
 
         // Pad boost uses a `0..1` amount and the tank clamps in the same

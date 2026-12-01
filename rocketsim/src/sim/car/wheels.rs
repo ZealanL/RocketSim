@@ -2,10 +2,7 @@
 
 use glam::Vec3A;
 
-use super::{
-    base::Car,
-    car_controls::{quantize_axis_input, quantize_axis_inputs},
-};
+use super::{base::Car, car_controls::quantize_axis_inputs};
 use crate::{
     MutatorConfig,
     consts::{
@@ -65,13 +62,18 @@ impl Car {
     /// inputs. NaN handling can differ between the forms and targets. Keep
     /// the original vector result for a NaN axis.
     #[inline]
-    fn quantize_wheel_inputs(raw_throttle: f32, raw_steer: f32, quant_throttle: f32) -> (f32, f32) {
+    fn quantize_wheel_inputs(
+        raw_throttle: f32,
+        raw_steer: f32,
+        quant_throttle: f32,
+        quant_steer: f32,
+    ) -> (f32, f32) {
         if raw_throttle.is_nan() || raw_steer.is_nan() {
             let [throttle, steer, _] =
                 quantize_axis_inputs(Vec3A::new(raw_throttle, raw_steer, 0.0)).to_array();
             (throttle, steer)
         } else {
-            (quant_throttle, quantize_axis_input(raw_steer))
+            (quant_throttle, quant_steer)
         }
     }
 
@@ -108,7 +110,12 @@ impl Car {
         }
     }
 
-    pub(super) fn update_wheel_controls(&mut self, forward_speed_uu: f32, quant_throttle: f32) {
+    pub(super) fn update_wheel_controls(
+        &mut self,
+        forward_speed_uu: f32,
+        quant_throttle: f32,
+        quant_steer: f32,
+    ) {
         let handbrake_delta = if self.state.controls.handbrake {
             drive_consts::POWERSLIDE_RISE_RATE
         } else {
@@ -118,8 +125,12 @@ impl Car {
 
         let mut real_brake = 0.0;
         let raw_throttle = self.state.controls.throttle;
-        let (proc_throttle, proc_steer) =
-            Self::quantize_wheel_inputs(raw_throttle, self.state.controls.steer, quant_throttle);
+        let (proc_throttle, proc_steer) = Self::quantize_wheel_inputs(
+            raw_throttle,
+            self.state.controls.steer,
+            quant_throttle,
+            quant_steer,
+        );
 
         let real_throttle = proc_throttle;
 

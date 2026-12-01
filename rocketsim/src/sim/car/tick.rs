@@ -1,9 +1,11 @@
 //! Order the car phases before and after the physics solve.
 
+use std::mem::take;
+
 use fastrand::Rng;
 use glam::{Quat, Vec3A};
 
-use super::{air_control::BodyAxes, base::Car, car_controls::quantize_axis_input};
+use super::{air_control::BodyAxes, base::Car};
 use crate::{
     GameMode, MutatorConfig, UserInfoType,
     bullet::dynamics::{
@@ -13,7 +15,8 @@ use crate::{
     consts::{BT_TO_UU, TICK_TIME, UU_TO_BT, car as car_consts},
     sim::{
         quantize::{
-            limit_and_quantize_car, limit_length, quantize, reproject_car_velocities, velocity_uu,
+            limit_and_quantize_car, limit_length, position_uu, quantize, reproject_car_velocities,
+            velocity_uu,
         },
         ue3::{quat_axes, quat_rotate},
     },
@@ -73,14 +76,22 @@ pub(super) struct FlipPhase {
 impl Car {
     /// Prepare an active car before any wheel can apply an impulse to it.
     /// Keep a demolished car's exported state frozen.
-    pub(crate) fn prepare_tick_start(&mut self, world: &mut DiscreteDynamicsWorld) {
+    pub(crate) fn prepare_tick_start(
+        &mut self,
+        world: &mut DiscreteDynamicsWorld,
+        cached_position: impl FnOnce(Vec3A) -> Option<Vec3A>,
+    ) {
         if self.state.is_demoed {
             return;
         }
 
         let rb = &mut world.bodies_mut()[self.rigid_body_idx];
+        self.state.cache.tick_start_pos = self.state.phys.pos;
         self.state.cache.tick_start_basis = rb.get_world_trans().matrix3;
-        limit_and_quantize_car(rb);
+
+        let body_pos = rb.get_world_pos() * BT_TO_UU;
+        let snapped_pos = cached_position(body_pos).unwrap_or_else(|| position_uu(body_pos));
+        self.state.cache.tick_start_vel = limit_and_quantize_car(rb, snapped_pos);
         rb.cache_wheel_ray_bounds();
 
         // Keep the quantized motion for force calculations before correcting
@@ -94,8 +105,9 @@ impl Car {
 
     fn prepare_respawned_tick_start(&mut self, rb: &mut RigidBody) {
         // The arena prepared the active cars before this body respawned.
+        self.state.cache.tick_start_pos = rb.get_world_trans().translation * BT_TO_UU;
         self.state.cache.tick_start_basis = rb.get_world_trans().matrix3;
-        quantize(rb);
+        self.state.cache.tick_start_vel = quantize(rb);
         rb.cache_wheel_ray_bounds();
         self.copy_tick_start_motion(rb);
     }
@@ -125,15 +137,26 @@ impl Car {
 
         let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
         if rb.lin_vel.z < 0.0 || self.state.flip_time < car_consts::flip::Z_DAMP_END {
-            // Use the quantized start velocity, not the Bullet round trip of it.
-            // The difference is one bit and it reaches the damped result.
-            let vel_uu = velocity_uu(rb.lin_vel * BT_TO_UU);
+            let vel_uu = self.quantized_drive_velocity(rb.lin_vel);
             let dv_uu = (-vel_uu.z) * car_consts::flip::Z_DAMP_120;
             if dv_uu.abs() >= car_consts::flip::Z_DAMP_MIN_SPEED {
                 let inv_mass = 1.0 / car_mass;
                 let impulse = (dv_uu * UU_TO_BT) * (1.0 / inv_mass);
                 rb.lin_vel.z += impulse * inv_mass;
             }
+        }
+    }
+
+    /// Reuse the first velocity snap while the body still has that velocity.
+    /// At car speeds, the grid offset survives the unit round trip. A speed
+    /// cap, flip, or another car's wheel can change the live body velocity.
+    #[inline]
+    fn quantized_drive_velocity(&self, vel_bt: Vec3A) -> Vec3A {
+        let snapped = self.state.cache.tick_start_vel;
+        if vel_bt == snapped * UU_TO_BT {
+            snapped
+        } else {
+            velocity_uu(vel_bt * BT_TO_UU)
         }
     }
 
@@ -154,10 +177,7 @@ impl Car {
             return;
         }
 
-        // Controls do not change until the next tick. The drive, sticky,
-        // auto-roll, and wheel-friction consumers use the same quantized
-        // throttle, so quantize it once.
-        let quant_throttle = quantize_axis_input(self.state.controls.throttle);
+        let (quant_throttle, quant_steer) = self.quantized_axes();
 
         // A landing edge releases the jump block at once. Use the previous
         // tick's contacts and the previous tick-start ground state.
@@ -178,7 +198,7 @@ impl Car {
 
         let mut rotation = TickRotation::new(rb.get_world_rot());
         let lin_vel_before_jump = rb.lin_vel;
-        let vel_uu = velocity_uu(lin_vel_before_jump * BT_TO_UU);
+        let vel_uu = self.quantized_drive_velocity(lin_vel_before_jump);
         let forward_speed_uu = rotation.forward.dot(vel_uu);
 
         let jump_pressed = self.state.controls.jump && !self.state.cache.prev_controls.jump;
@@ -200,9 +220,9 @@ impl Car {
             rotation.forward.dot(velocity_uu(rb.lin_vel * BT_TO_UU))
         };
 
-        self.update_wheel_controls(wheel_forward_speed_uu, quant_throttle);
+        self.update_wheel_controls(wheel_forward_speed_uu, quant_throttle, quant_steer);
 
-        let refresh_sticky = std::mem::take(&mut self.refresh_sticky_on_step);
+        let refresh_sticky = take(&mut self.refresh_sticky_on_step);
         // On a continuous tick, sticky force and auto-roll use the same
         // previous wheel contacts. Reuse their direction.
         let prior_up = if refresh_sticky {
@@ -441,20 +461,13 @@ impl Car {
         linear_force
     }
 
-    pub(crate) fn post_tick_update(&mut self, collision_world: &mut DiscreteDynamicsWorld) {
+    fn post_tick_update(&mut self, body: &RigidBody, speed_squared: f32) {
         const START_SPEED_SQ: f32 =
             car_consts::supersonic::START_SPEED * car_consts::supersonic::START_SPEED;
         const MAINTAIN_MIN_SPEED_SQ: f32 =
             car_consts::supersonic::MAINTAIN_MIN_SPEED * car_consts::supersonic::MAINTAIN_MIN_SPEED;
 
-        let rb = &collision_world.bodies()[self.rigid_body_idx];
-        if self.state.is_demoed {
-            return;
-        }
-
-        self.state.phys.rot_mat = rb.get_world_trans().matrix3;
-
-        let speed_squared = (rb.lin_vel * BT_TO_UU).length_squared();
+        self.state.phys.rot_mat = body.get_world_trans().matrix3;
         if self.state.is_supersonic {
             if speed_squared >= START_SPEED_SQ {
                 // Back above start speed: reset the maintain timer.
@@ -521,13 +534,19 @@ impl Car {
             return;
         }
 
+        let mut vel_uu = rb.lin_vel * BT_TO_UU;
+        if !self.state.is_demoed {
+            self.post_tick_update(rb, vel_uu.length_squared());
+        }
+
         if self.vel_impulse_cache != Vec3A::ZERO {
             rb.lin_vel += self.vel_impulse_cache;
             self.vel_impulse_cache = Vec3A::ZERO;
+            vel_uu = rb.lin_vel * BT_TO_UU;
         }
 
         self.state.phys.pos = rb.get_world_trans().translation * BT_TO_UU;
-        self.state.phys.vel = rb.lin_vel * BT_TO_UU;
+        self.state.phys.vel = vel_uu;
         self.state.phys.ang_vel = rb.ang_vel;
     }
 }

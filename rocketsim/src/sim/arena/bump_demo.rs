@@ -66,7 +66,7 @@ fn should_demolish(
         return false;
     }
 
-    let start_vel = attacker.phys.vel;
+    let start_vel = attacker.cache.tick_start_vel;
     let forward_speed = start_vel.dot(cone::forward_axis(attacker));
     if forward_speed.abs() < supersonic::MAINTAIN_MIN_SPEED {
         return false;
@@ -80,7 +80,7 @@ fn should_demolish(
         start_vel,
         &mut victim_pose,
         victim_config,
-        victim.phys.vel,
+        victim.cache.tick_start_vel,
         tick_time,
     );
 
@@ -122,6 +122,12 @@ impl Arena {
             let attacker_state = &attacker.state;
             let victim_state = &victim.state;
 
+            // Bump and demo checks use the exact tick-start velocity. The
+            // exported velocity is rounded through Bullet units and can differ
+            // by one low bit.
+            let attacker_start_vel = attacker_state.cache.tick_start_vel;
+            let victim_start_vel = victim_state.cache.tick_start_vel;
+
             // A car demolished by the other car earlier in this tick can still demolish it,
             // but not bump it.
             let gate = demo_gate(
@@ -135,16 +141,16 @@ impl Arena {
             }
 
             let delta_pos = victim_state.phys.pos - attacker_state.phys.pos;
-            if attacker_state.phys.vel.dot(delta_pos) < 0.0 {
+            if attacker_start_vel.dot(delta_pos) < 0.0 {
                 // Moving away from the other car
                 continue;
             }
 
-            let vel_dir = attacker_state.phys.vel.normalize_or_zero();
+            let vel_dir = attacker_start_vel.normalize_or_zero();
             let dir_to_victim = delta_pos.normalize_or_zero();
 
-            let speed_towards_other_car = attacker_state.phys.vel.dot(dir_to_victim);
-            let other_car_away_speed = victim_state.phys.vel.dot(vel_dir);
+            let speed_towards_other_car = attacker_start_vel.dot(dir_to_victim);
+            let other_car_away_speed = victim_start_vel.dot(vel_dir);
             if speed_towards_other_car <= other_car_away_speed {
                 // Going towards other car slower than they're going away
                 continue;
@@ -218,7 +224,7 @@ impl Arena {
 
             if bumper {
                 let ground_hit = victim_state.cache.is_on_ground;
-                let attacker_speed = attacker_state.phys.vel.length().min(2200.0);
+                let attacker_speed = attacker_start_vel.length().min(2200.0);
                 let bump_impulse = if ground_hit {
                     // Grounded victim: Ground and Z curves on total attacker speed.
                     let base_scale = BUMP_IMPULSE_GROUND.get_output(attacker_speed);

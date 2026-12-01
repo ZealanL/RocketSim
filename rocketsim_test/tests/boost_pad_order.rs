@@ -22,6 +22,9 @@ fn place_rotated(arena: &mut Arena, car_idx: usize, pos: Vec3A, rot: Mat3A, boos
     let mut state = CarState::DEFAULT;
     state.phys.pos = pos;
     state.phys.rot_mat = rot;
+    // The pad sampler tests for horizontal motion. A small sideways drift
+    // keeps a placement eligible on the first step.
+    state.phys.vel = Vec3A::new(0.0, 24.0, 0.0);
     state.boost = boost;
     arena.seed_car_state(car_idx, state);
 }
@@ -151,6 +154,14 @@ fn cached_winner_moves_to_next_member_after_owner_leaves() {
     assert_eq!(
         arena.get_boost_pad_state(pad_idx).touching_car_idxs,
         vec![next]
+    );
+
+    // The pad waits one extra half tick after the cooldown ends.
+    assert!(
+        arena
+            .step_tick()
+            .iter()
+            .all(|event| !matches!(event, rocketsim::ArenaEvent::CarPickupBoost(_)))
     );
 
     let at_expiry = arena.step_tick();
@@ -653,6 +664,13 @@ fn natural_big_pad_cooldown_expiry_preserves_the_first_entrant() {
         Vec3A::new(pos.x + 150.0, pos.y, 17.01),
         0.0,
     );
+    // The pad waits one extra half tick after the cooldown ends.
+    assert!(
+        arena
+            .step_tick()
+            .iter()
+            .all(|event| !matches!(event, rocketsim::ArenaEvent::CarPickupBoost(_)))
+    );
     let at_expiry = arena.step_tick();
     let pickups: Vec<_> = at_expiry
         .iter()
@@ -752,6 +770,13 @@ fn default_pad_owner_stays_locked_by_rotated_hitbox_until_cooldown_expiry() {
         );
 
         place_rotated(&mut arena, car, retained_pos, rot, 0.0);
+        // The pad waits one extra half tick after the cooldown ends.
+        assert!(
+            arena
+                .step_tick()
+                .iter()
+                .all(|event| !matches!(event, rocketsim::ArenaEvent::CarPickupBoost(_)))
+        );
         let at_expiry = arena.step_tick();
         assert!(at_expiry.iter().any(|event| matches!(event,
             rocketsim::ArenaEvent::CarPickupBoost(pickup) if pickup.car_idx == car
@@ -875,6 +900,13 @@ fn retained_locked_owner_above_pad_grid_z_limit_can_collect() {
         vec![car]
     );
 
+    // The pad waits one extra half tick after the cooldown ends.
+    assert!(
+        arena
+            .step_tick()
+            .iter()
+            .all(|event| !matches!(event, rocketsim::ArenaEvent::CarPickupBoost(_)))
+    );
     let at_expiry = arena.step_tick();
     assert!(at_expiry.iter().any(|event| matches!(event,
         rocketsim::ArenaEvent::CarPickupBoost(pickup) if pickup.car_idx == car
