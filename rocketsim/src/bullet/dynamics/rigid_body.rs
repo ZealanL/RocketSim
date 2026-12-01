@@ -2,6 +2,7 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, N
 
 use glam::{Affine3A, Mat3A, Quat, Vec3A};
 
+use super::vehicle::padded_car_ray_bounds;
 use crate::{
     bullet::{
         collision::{
@@ -13,7 +14,7 @@ use crate::{
             integrate_trans_no_rot, quat_from_basis_columns, world_inverse_inertia,
         },
     },
-    shared::math::powf,
+    shared::{Aabb, math::powf},
     sim::UserInfoType,
 };
 
@@ -193,6 +194,13 @@ pub struct RigidBody {
     /// Quantizing the transform does not refresh the inertia tensor, so this
     /// keeps the pre-quantize tick-start basis for row-form reuse.
     inertia_basis: Mat3A,
+    /// Padded car hitbox bounds for wheel-ray rejection.
+    ///
+    /// [`cache_wheel_ray_bounds`](Self::cache_wheel_ray_bounds) fills this
+    /// after tick-start quantization. Every transform or shape change clears
+    /// it. An invalid value makes the wheel cast compute the bounds.
+    wheel_ray_bounds: Aabb,
+    wheel_ray_bounds_valid: bool,
     pub lin_vel: Vec3A,
     pub ang_vel: Vec3A,
     pub mass: f32,
@@ -273,6 +281,8 @@ impl RigidBody {
             user_idx: UserInfoType::default(),
             inv_inertia_tensor_world,
             inertia_basis: info.start_world_trans.matrix3,
+            wheel_ray_bounds: Aabb::ZERO,
+            wheel_ray_bounds_valid: false,
             lin_vel: Vec3A::ZERO,
             ang_vel: Vec3A::ZERO,
             mass: info.mass,
@@ -337,6 +347,7 @@ impl RigidBody {
         self.world_trans = world_trans;
         self.rotation_source_valid = false;
         self.update_transform_flags();
+        self.clear_wheel_ray_bounds();
     }
 
     #[inline]
@@ -382,10 +393,42 @@ impl RigidBody {
         self.world_quat = quat;
         self.rotation_source_valid = false;
         self.update_transform_flags();
+        self.clear_wheel_ray_bounds();
     }
 
     pub const fn get_collision_shape(&self) -> &CollisionShapes {
         &self.shape
+    }
+
+    /// Cache the padded car hitbox bounds for wheel-ray rejection.
+    ///
+    /// Bounds are in physics units. Call this after tick-start quantization.
+    /// A transform or shape change clears the cache. Leave it invalid for
+    /// other shapes.
+    pub(crate) fn cache_wheel_ray_bounds(&mut self) {
+        let CollisionShapes::Compound(compound) = &self.shape else {
+            self.clear_wheel_ray_bounds();
+            return;
+        };
+
+        self.wheel_ray_bounds = padded_car_ray_bounds(compound, &self.world_trans);
+        self.wheel_ray_bounds_valid = true;
+    }
+
+    /// Padded car hitbox bounds from the last cache call, in physics units.
+    ///
+    /// Returns `None` when no valid cache exists. A transform or shape change
+    /// clears the cache.
+    #[inline]
+    #[must_use]
+    pub(crate) fn get_wheel_ray_bounds(&self) -> Option<&Aabb> {
+        self.wheel_ray_bounds_valid
+            .then_some(&self.wheel_ray_bounds)
+    }
+
+    #[inline]
+    fn clear_wheel_ray_bounds(&mut self) {
+        self.wheel_ray_bounds_valid = false;
     }
 
     pub fn is_static_obj(&self) -> bool {
@@ -433,6 +476,7 @@ impl RigidBody {
         self.cached_damping_time_step = 0.0;
         self.cached_linear_damping_value = self.linear_damping;
         self.clear_accum_vels();
+        self.clear_wheel_ray_bounds();
         self.force_activate();
     }
 
@@ -706,6 +750,7 @@ impl RigidBody {
         self.assert_static_transform_unchanged(&world_trans);
         self.world_trans.translation = pos;
         self.update_transform_flags();
+        self.clear_wheel_ray_bounds();
     }
 
     pub fn limit_vels(&mut self, max_lin_speed: f32, max_ang_speed: f32) {

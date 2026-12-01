@@ -6,6 +6,7 @@ use super::Aabb;
 ///
 /// You normally don't build this directly — use [`crate::Arena::cast_rays`]
 /// with `[`crate::RaycastQuery`; N]` arrays.
+#[derive(Clone, Copy)]
 pub struct QuadRayInfo<'a> {
     pub ray_sources: &'a [Vec3A; 4],
     pub ray_targets: &'a [Vec3A; 4],

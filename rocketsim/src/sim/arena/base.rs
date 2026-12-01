@@ -35,7 +35,7 @@ use crate::{
         car::BASE_COEFS as CAR_BASE_COEFS, snowday::PUCK_COEFS,
     },
     make_tile_shapes,
-    shared::Aabb,
+    shared::{Aabb, QuadRayInfo},
     sim::{
         ArenaEvent, Ball, BallState, BoostPad, CarHitBallEvent, CarHitWorldEvent, CarLandedEvent,
         UserInfoType, arena::ArenaEventList, car::CarTickConfig, quantize,
@@ -1671,6 +1671,7 @@ impl Arena {
                 callback.base.collision_filter_mask = CollisionFilterGroups::Static as u8;
             }
 
+            let rays = QuadRayInfo::new(&froms, &tos);
             let is_long =
                 (0..query_batch.len()).any(|i| froms[i].distance_squared(tos[i]) >= cell_size_sq);
             if is_long {
@@ -1679,16 +1680,10 @@ impl Arena {
                     if static_only && !body.is_static_obj() {
                         continue;
                     }
-                    CollisionWorld::quad_ray_test(
-                        &froms,
-                        &tos,
-                        body,
-                        body.world_array_idx,
-                        &mut callback,
-                    );
+                    CollisionWorld::quad_ray_test(&rays, body, body.world_array_idx, &mut callback);
                 }
             } else {
-                self.bullet_world.ray_test(&froms, &tos, &mut callback);
+                self.bullet_world.ray_test(&rays, &mut callback);
             }
 
             for i in 0..query_batch.len() {

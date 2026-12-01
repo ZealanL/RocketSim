@@ -20,6 +20,7 @@ use crate::{
         dynamics::rigid_body::Impulse,
         linear_math::integrate_trans_no_rot,
     },
+    shared::QuadRayInfo,
     sim::UserInfoType,
 };
 
@@ -169,6 +170,13 @@ impl DiscreteDynamicsWorld {
         &self.collision_world.collision_objs
     }
 
+    /// Dynamic bodies in world array order.
+    pub(crate) fn dynamic_bodies(&self) -> impl Iterator<Item = (usize, &RigidBody)> {
+        self.dynamic_body_idcs
+            .iter()
+            .map(|&idx| (idx, &self.bodies()[idx]))
+    }
+
     /// Retained contact manifolds in dispatcher order.
     #[inline]
     pub(crate) fn persistent_manifolds(&self) -> &[PersistentManifold] {
@@ -212,22 +220,14 @@ impl DiscreteDynamicsWorld {
 
     pub fn ray_test<T: QuadRayResultCallback>(
         &self,
-        ray_from_world: &[Vec3A; 4],
-        ray_to_world: &[Vec3A; 4],
+        rays: &QuadRayInfo<'_>,
         result_callback: &mut T,
     ) {
-        let mut ray_cb = QuadRayCallback::new(
-            ray_from_world,
-            ray_to_world,
-            &self.collision_world,
-            result_callback,
-        );
-
-        self.collision_world.broadphase_pair_cache.ray_test(
-            ray_from_world,
-            ray_to_world,
-            &mut ray_cb,
-        );
+        let skip_wheel_shapes = result_callback.get_base().skip_wheel_shapes;
+        let mut ray_cb = QuadRayCallback::new(rays, &self.collision_world, result_callback);
+        self.collision_world
+            .broadphase_pair_cache
+            .ray_test(rays, &mut ray_cb, skip_wheel_shapes);
     }
 
     #[inline]

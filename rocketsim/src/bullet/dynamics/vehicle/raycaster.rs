@@ -1,11 +1,31 @@
 use glam::Vec3A;
 
-use crate::bullet::{
-    collision::dispatch::quad_ray_callbacks::{
-        ClosestQuadRayResultCallback, QuadRayResultCallback,
+use super::{ball_ray::cast_quad_ray_against_ball, car_ray::cast_quad_ray_against_car};
+use crate::{
+    bullet::{
+        collision::dispatch::quad_ray_callbacks::ClosestQuadRayResultCallback,
+        dynamics::{discrete_dynamics_world::DiscreteDynamicsWorld, rigid_body::RigidBody},
     },
-    dynamics::{discrete_dynamics_world::DiscreteDynamicsWorld, rigid_body::RigidBody},
+    shared::{Aabb, QuadRayInfo},
+    sim::UserInfoType,
 };
+
+/// World-space distance below which a wheel cast stops, in Bullet units.
+pub(super) const HIT_RADIUS: f32 = 0.001;
+pub(super) const MAX_ITERATIONS: u32 = 64;
+
+/// Leave room for the cast's stop distance at the surface.
+#[inline]
+pub(super) fn padded_ray_bounds(center: Vec3A, half: Vec3A) -> Aabb {
+    let padding = Vec3A::splat(HIT_RADIUS);
+    Aabb::new(center - half - padding, center + half + padding)
+}
+
+/// Reject a body before projecting individual rays into its frame.
+#[inline]
+pub(super) fn misses_body_bounds(rays: &QuadRayInfo<'_>, bounds: &Aabb) -> bool {
+    (rays.aabb.max.cmplt(bounds.min) | rays.aabb.min.cmpgt(bounds.max)).any()
+}
 
 #[derive(Clone, Copy)]
 pub struct VehicleRaycasterResult<'a> {
@@ -36,17 +56,33 @@ impl VehicleRaycaster {
         to: &[Vec3A; 4],
         ignore_obj: &RigidBody,
     ) -> [Option<VehicleRaycasterResult<'a>>; 4] {
+        let rays = QuadRayInfo::new(from, to);
         let mut ray_callback = ClosestQuadRayResultCallback::new(from, to, Some(ignore_obj));
         ray_callback.base.collision_filter_group |= self.added_filter_mask;
         ray_callback.base.min_hit_dist_sq = self.min_hit_dist_sq;
-        collision_world.ray_test(from, to, &mut ray_callback);
+        ray_callback.base.skip_wheel_shapes = true;
+        collision_world.ray_test(&rays, &mut ray_callback);
+
+        // Test every car and the ball directly. A wheel ray can cross a
+        // broadphase cell boundary, so the cell candidate set can miss the
+        // other car. The broadphase pass skips these shapes above.
+        let ignore_idx = ray_callback.base.ignore_obj_world_idx;
+        for (idx, rb) in collision_world.dynamic_bodies() {
+            if ignore_idx == Some(idx) || !rb.has_contact_response() {
+                continue;
+            }
+
+            match rb.user_idx {
+                UserInfoType::Car => cast_quad_ray_against_car(&rays, rb, idx, &mut ray_callback),
+                UserInfoType::Ball => cast_quad_ray_against_ball(&rays, rb, idx, &mut ray_callback),
+                _ => {}
+            }
+        }
 
         let mut results = [None; 4];
 
         for (i, result) in results.iter_mut().enumerate() {
-            if ray_callback.has_hit(i)
-                && let Some(co_idx) = ray_callback.base.collision_obj_idx[i]
-            {
+            if let Some(co_idx) = ray_callback.base.collision_obj_idx[i] {
                 let rb = &collision_world.bodies()[co_idx];
                 if rb.has_contact_response() {
                     // The ray already provides a unit normal. Normalizing it

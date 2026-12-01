@@ -81,6 +81,7 @@ impl Car {
         let rb = &mut world.bodies_mut()[self.rigid_body_idx];
         self.state.cache.tick_start_basis = rb.get_world_trans().matrix3;
         limit_and_quantize_car(rb);
+        rb.cache_wheel_ray_bounds();
 
         // Keep the quantized motion for force calculations before correcting
         // speed overshoot in the physics body.
@@ -95,6 +96,7 @@ impl Car {
         // The arena prepared the active cars before this body respawned.
         self.state.cache.tick_start_basis = rb.get_world_trans().matrix3;
         quantize(rb);
+        rb.cache_wheel_ray_bounds();
         self.copy_tick_start_motion(rb);
     }
 
