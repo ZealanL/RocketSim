@@ -1017,6 +1017,48 @@ mod tests {
     }
 
     #[test]
+    fn partycannon_replays_plane_order_and_retained_mesh_points() {
+        let cases = [
+            (25942, 120), // A new empty floor manifold changes island order.
+            (30819, 120), // A wall manifold holds its seed slot.
+            (35527, 22),  // Retained goal points supply the auto-roll normal.
+        ];
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        let mut recording = Recording::from_v12_file(&path).unwrap();
+        let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+        let last_row = cases
+            .iter()
+            .map(|(seed, steps)| seed + steps)
+            .max()
+            .unwrap();
+        recording.ticks.truncate(last_row + 1);
+        let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+
+        v3::init();
+        let mut history = ReplayHistory::new(&plan.ticks);
+        for (seed, steps) in cases {
+            let window = plan
+                .windows
+                .iter()
+                .find(|window| plan.source_rows[window.seed] == seed)
+                .unwrap();
+            assert_eq!(window.end - window.seed, steps, "seed {seed}");
+            let windows = from_ref(window);
+            confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
+            confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
+            let result =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(
+                result.steps.frames.exact, steps,
+                "seed {seed}: {:?}",
+                result.steps
+            );
+        }
+    }
+
+    #[test]
     #[ignore]
     fn trace_party_windows() {
         let path =

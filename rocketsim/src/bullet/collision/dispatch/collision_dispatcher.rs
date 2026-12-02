@@ -751,11 +751,6 @@ impl CollisionDispatcher {
             }
         });
 
-        if compound_gate == Some(false) {
-            self.release_manifold(rb0_idx, rb1_idx);
-            return;
-        }
-
         if let Some(mesh_collision) = Self::mesh_collision(rb0, rb1) {
             let (convex_obj, concave_obj) = mesh_collision.bodies();
             let persistent_idx = if let Some(cached_idx) = cached_idx {
@@ -789,6 +784,17 @@ impl CollisionDispatcher {
             rb1.get_collision_shape(),
             compound_pair,
         ) {
+            (_, _, Some((_, _, other_obj))) if compound_gate == Some(false) => {
+                if !matches!(
+                    other_obj.get_collision_shape(),
+                    CollisionShapes::StaticPlane(_)
+                ) {
+                    self.release_manifold(rb0_idx, rb1_idx);
+                    return;
+                }
+                // A quantized plane pair can outlast the child AABB overlap.
+                // Keep its manifold in the island sort until the pair ends.
+            }
             (CollisionShapes::Compound(a), CollisionShapes::Compound(b), _) => {
                 let a_bounds = self.compound_child_bounds::<USE_CACHED_BOUNDS>(rb0_idx, rb0, a);
                 let b_bounds = self.compound_child_bounds::<USE_CACHED_BOUNDS>(rb1_idx, rb1, b);
@@ -912,9 +918,8 @@ impl CollisionDispatcher {
                 fresh.take().expect("fresh hit"),
             ),
             (None, None) => {
-                // The child algorithm exists because the gate above passed.
-                // Its convex-concave constructor creates the manifold before
-                // the first point, so keep an empty retained row.
+                // The pair owns a manifold before it has any contact points.
+                // Keep the empty slot for the island sort.
                 let (body0, body1) = Self::empty_manifold_bodies(rb0, rb1);
                 self.insert_persistent_manifold(
                     pair_key(rb0_idx, rb1_idx),

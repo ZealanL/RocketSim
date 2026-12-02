@@ -10,7 +10,8 @@
 //! activation state, deactivation timer, and sleeping thresholds restore the
 //! recorded native sleep state. Complete captured-build sleep parity is not
 //! proven. Do not add the upstream active-island wake rule without native
-//! evidence. World contact history and warmstart impulses are not restored.
+//! evidence. Exact replay seeds restore supported world contact manifolds.
+//! They do not restore solver warm-start impulses.
 //! Step applies each recorded car's controls for one tick.
 
 use glam::{Mat3A, Vec3A};

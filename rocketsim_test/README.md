@@ -187,11 +187,13 @@ RocketSim v3 restores supported dynamic contact geometry and ball interpolation
 state. It uses verified seed handles to order the two bodies of a dynamic
 pair. This does not change car indices or car update order.
 
-A verified seed can also reserve empty slots for the ball's main-floor
-manifold and for Soccar mesh manifolds with unique matching bounds. Keep the
-slots in the captured dispatcher order. The next collision dispatch can fill
-them. RocketSim v3 does not import recorded static contact points. RocketGPU
-does not restore these contact or interpolation fields.
+A verified Soccar seed can also restore manifold slots for the main floor,
+ceiling, side walls, and uniquely matched meshes. RocketSim v3 keeps those
+slots in the captured dispatcher order. It does not import plane points.
+For a car and mesh, it restores the points only if the mesh local anchors
+rebuild the captured world points. The next dispatch checks the points
+against the current body poses. RocketGPU does not restore these contact or
+interpolation fields.
 
 An extra hit can be hard to identify when the ball touches the world or more
 than one car. For a seed with a recent touch and an unknown hit gate,
