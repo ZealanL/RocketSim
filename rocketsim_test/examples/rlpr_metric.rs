@@ -828,15 +828,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn partycannon_replays_the_kickoff_hits_and_edge_contact() {
+    fn partycannon_replays_kickoff_contacts_and_air_torques() {
         const ROW_AFTER_HITS: usize = 595;
         const EDGE_CONTACT_ROW: usize = 776;
+        const AIR_AND_AUTO_ROLL_ROW: usize = 871;
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
         let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
         let mut recording = Recording::from_v12_file(&path).unwrap();
         let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
-        recording.ticks.truncate(EDGE_CONTACT_ROW + 1);
+        recording.ticks.truncate(AIR_AND_AUTO_ROLL_ROW + 1);
         let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
         v3::init();
         let mut history = ReplayHistory::new(&plan.ticks);
@@ -858,8 +859,13 @@ mod tests {
         );
 
         // A fresh seed after the ball wakes must not repeat the two hits.
-        // The edge contact must also match from a fresh seed.
-        for (row, hits) in [(ROW_AFTER_HITS, 2), (EDGE_CONTACT_ROW, 0)] {
+        // Check the edge contact and the sum of air control and auto-roll torque
+        // from fresh seeds as well.
+        for (row, hits) in [
+            (ROW_AFTER_HITS, 2),
+            (EDGE_CONTACT_ROW, 0),
+            (AIR_AND_AUTO_ROLL_ROW, 0),
+        ] {
             let probe = plan.select_step_window(row).unwrap();
             let windows = from_ref(&probe);
             assert_eq!(
@@ -870,6 +876,36 @@ mod tests {
             let reseeded =
                 run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
             assert_eq!(reseeded.steps.frames.exact, 1, "{:?}", reseeded.steps);
+        }
+    }
+
+    #[test]
+    fn replays_seeded_collision_order() {
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        v3::init();
+        for (filename, row) in [
+            ("partycannon_3v3_300s.rlpr.zst", 1942), // Two end-wall manifolds.
+            ("wisp_3v3_300s.rlpr.zst", 4345),        // One car-to-car edge contact.
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("recordings")
+                .join(filename);
+            let mut recording = Recording::from_v12_file(&path).unwrap();
+            let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+            recording.ticks.truncate(row + 1);
+            let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+            let probe = plan.select_step_window(row).unwrap();
+            assert_eq!(plan.source_rows[probe.seed], row - 1, "{filename}");
+            let windows = from_ref(&probe);
+            let mut history = ReplayHistory::new(&plan.ticks);
+            confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
+            let result =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(
+                result.steps.frames.exact, 1,
+                "{filename} row {row}: {:?}",
+                result.steps
+            );
         }
     }
 

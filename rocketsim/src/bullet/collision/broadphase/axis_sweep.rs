@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use glam::Vec3A;
 
 use super::{BroadphasePair, BroadphaseProxy, overlapping_pair_cache::OverlappingPairCache};
@@ -128,6 +130,48 @@ impl AxisSweep3 {
         self.pair_cache.retained_pairs()
     }
 
+    /// Restore relative pair order for the live dynamic proxies.
+    ///
+    /// `order` must list every live dynamic handle index exactly once. The
+    /// call assigns the existing live dynamic `unique_id` values as
+    /// `pair_order` keys in that order. It does not change `unique_id`.
+    /// Static proxies keep their original `unique_id` comparison.
+    ///
+    /// A rejected call changes nothing.
+    pub(super) fn restore_dynamic_proxy_order(&mut self, order: &[usize]) -> bool {
+        if order.is_empty() {
+            return false;
+        }
+
+        // Live IDs equal their handle indices. Collect them in ascending order.
+        let keys: Vec<u32> = self
+            .handles
+            .iter()
+            .filter(|handle| handle.unique_id != 0 && !handle.is_static())
+            .map(|handle| handle.unique_id)
+            .collect();
+        if keys.len() != order.len() {
+            return false;
+        }
+
+        let mut seen = HashSet::with_capacity(order.len());
+        for &index in order {
+            let Some(handle) = self.handles.get(index) else {
+                return false;
+            };
+            if handle.unique_id == 0 || handle.is_static() || !seen.insert(index) {
+                return false;
+            }
+        }
+
+        for (&index, order_key) in order.iter().zip(keys) {
+            self.handles[index].pair_order = order_key;
+        }
+
+        self.pair_cache.reorder_pairs(&self.handles);
+        true
+    }
+
     /// Add a handle and return its 1-based handle index.
     ///
     /// 1. Quantize
@@ -150,6 +194,7 @@ impl AxisSweep3 {
         }
 
         proxy.unique_id = handle as u32;
+        proxy.pair_order = handle as u32;
         let aabb = proxy.aabb;
         self.handles[handle_index] = proxy;
         self.handle_edges[handle_index] = HandleEdges::default();

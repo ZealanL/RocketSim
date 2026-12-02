@@ -1086,3 +1086,32 @@ fn daizen_teams_follow_sparse_frozen_slots() {
         .collect();
     assert_eq!(teams, vec![Team::Blue, Team::Orange, Team::Blue]);
 }
+
+#[test]
+fn dynamic_proxy_order_rejects_bad_input_and_late_use() {
+    let mut arena = Arena::new(GameMode::TheVoid);
+    let first = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
+    let second = arena.add_car(Team::Orange, CarBodyConfig::OCTANE);
+    let cars = [first, second];
+    let key = |arena: &Arena, car| {
+        arena
+            .body_info(arena.car_body_id(car).unwrap())
+            .unwrap()
+            .collision_order
+    };
+    let before = cars.map(|car| key(&arena, car));
+    for (order, ball_position) in [
+        (cars.as_slice(), 3),
+        (&cars[..1], 0),
+        (&[second, second], 1),
+        (&[second, usize::MAX], 1),
+    ] {
+        assert!(!arena.restore_dynamic_proxy_order(order, ball_position));
+        assert_eq!(cars.map(|car| key(&arena, car)), before);
+    }
+
+    assert!(arena.restore_dynamic_proxy_order(&[second, first], 0));
+    assert!(key(&arena, second) < key(&arena, first));
+    arena.step_tick();
+    assert!(!arena.restore_dynamic_proxy_order(&cars, 0));
+}

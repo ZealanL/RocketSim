@@ -77,9 +77,27 @@ pub struct BroadphaseProxy {
     pub collision_filter_group: u8,
     pub collision_filter_mask: u8,
     pub unique_id: u32,
+    /// Relative pair-order key for dynamic proxies. Defaults to `unique_id`.
+    /// It never indexes the pair table. Static proxies ignore it.
+    pub pair_order: u32,
     pub aabb: Aabb,
     pub cell_idx: u32,
     pub indices: [u32; 3],
+}
+
+impl BroadphaseProxy {
+    /// True when this proxy is a static body.
+    #[inline]
+    pub(super) fn is_static(&self) -> bool {
+        (self.collision_filter_group & CollisionFilterGroups::Static as u8) != 0
+    }
+
+    /// The axis sweep assigns both values from 16-bit handles. Keep the
+    /// handle as a tie-breaker if the arena reuses one after a seed restore.
+    #[inline]
+    pub(super) fn dynamic_pair_order(&self) -> u32 {
+        (self.pair_order << u16::BITS) | self.unique_id
+    }
 }
 
 #[derive(Clone, Copy)]

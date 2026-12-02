@@ -68,6 +68,23 @@ pub struct DiscreteDynamicsWorld {
 }
 
 impl DiscreteDynamicsWorld {
+    /// Restore relative pair order for the live dynamic proxies.
+    ///
+    /// The call changes pair orientation only. It does not change proxy IDs.
+    pub(crate) fn restore_dynamic_proxy_order(&mut self, order: &[usize]) -> bool {
+        self.persistent_manifolds().is_empty()
+            && self
+                .collision_world
+                .broadphase_pair_cache
+                .restore_dynamic_proxy_order(order)
+    }
+
+    pub(crate) fn proxy_pair_order(&self, handle: usize) -> u32 {
+        self.collision_world
+            .broadphase_pair_cache
+            .proxy_pair_order(handle)
+    }
+
     pub fn new(pair_cache: GridBroadphase, gravity: Vec3A) -> Self {
         Self {
             collision_world: CollisionWorld::new(pair_cache),

@@ -176,15 +176,21 @@ suspension and friction.
 The adapters use captured inertia and ball sleep where supported. They infer
 pad cooldowns and car timers. If the first usable pad counter is odd, the
 seed uses an upper bound on the remaining cooldown. This prevents an early
-pickup but can delay a respawn. An observed flip in the prefix can identify
-a completed flip. An unknown prefix cannot always distinguish it from a
-double jump.
+pickup but can delay a respawn. RLPR does not record the pad sample phase.
+The simulators use the tick midpoint. A pickup near the pad boundary can
+occur a tick earlier or later than in the capture.
+
+An observed flip in the prefix can identify a completed flip. An unknown
+prefix cannot always distinguish it from a double jump.
 
 RocketSim v3 restores supported dynamic contact geometry and ball interpolation
-state. A verified snapshot can also locate the ball's main-floor manifold in
-the dispatcher order. The seed keeps that slot empty, for awake and sleeping
-balls. The next collision dispatch can fill it without changing the solve
-order. RocketSim v3 does not import recorded static contact points. RocketGPU
+state. It uses verified seed handles to order the two bodies of a dynamic
+pair. This does not change car indices or car update order.
+
+A verified seed can also reserve empty slots for the ball's main-floor
+manifold and for Soccar mesh manifolds with unique matching bounds. Keep the
+slots in the captured dispatcher order. The next collision dispatch can fill
+them. RocketSim v3 does not import recorded static contact points. RocketGPU
 does not restore these contact or interpolation fields.
 
 An extra hit can be hard to identify when the ball touches the world or more

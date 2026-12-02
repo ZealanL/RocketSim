@@ -2,7 +2,13 @@
 
 use glam::{Mat3A, Vec3A};
 
-use crate::bullet::linear_math::{cross_unfused, world_inverse_inertia};
+use crate::{
+    bullet::{
+        dynamics::rigid_body::{Impulse, RigidBody},
+        linear_math::{cross_unfused, world_inverse_inertia},
+    },
+    consts::TICK_TIME,
+};
 
 /// Apply the local-inertia round trip to a world torque.
 pub(super) fn torque_delta(basis: Mat3A, inv_inertia_local: Vec3A, torque: Vec3A) -> Vec3A {
@@ -12,18 +18,20 @@ pub(super) fn torque_delta(basis: Mat3A, inv_inertia_local: Vec3A, torque: Vec3A
     rows.transpose_mul_vec3a(impulse)
 }
 
-/// Apply the same round trip with the transposed final product for auto-roll.
-///
-/// The world tensor is not exactly symmetric in `f32`.
-pub(super) fn torque_delta_transposed(
-    basis: Mat3A,
-    inv_inertia_local: Vec3A,
-    torque: Vec3A,
-) -> Vec3A {
-    let rows = world_inverse_inertia(basis, inv_inertia_local);
-    let impulse = world_inertia_columns(rows) * torque;
-
-    rows * impulse
+/// Convert each world torque before adding it to the force accumulator.
+/// Apply the inverse tensor and tick duration once to the sum.
+#[inline]
+pub(super) fn apply_world_torques(body: &mut RigidBody, torques: &[Vec3A]) {
+    let mut torques = torques
+        .iter()
+        .copied()
+        .filter(|&torque| torque != Vec3A::ZERO);
+    let Some(first) = torques.next() else { return };
+    let inverse_inertia = body.inv_inertia_tensor_world;
+    let inertia = world_inertia_columns(inverse_inertia);
+    let sum = torques.fold(inertia * first, |sum, torque| sum + inertia * torque);
+    let angular_delta = (inverse_inertia * sum) * TICK_TIME;
+    body.add_impulse(Impulse::Angular(angular_delta), false, true);
 }
 
 /// Invert a world inverse-inertia tensor whose rows are stored as columns.

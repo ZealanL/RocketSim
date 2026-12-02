@@ -176,11 +176,6 @@ impl CellGrid {
     }
 }
 
-#[inline]
-fn is_static_proxy(proxy: &BroadphaseProxy) -> bool {
-    (proxy.collision_filter_group & CollisionFilterGroups::Static as u8) != 0
-}
-
 /// Grid broadphase for ray queries plus the axis-sweep pair cache.
 ///
 /// The grid keeps the cell data used by `ray_test`.
@@ -195,6 +190,8 @@ pub struct GridBroadphase {
     wheel_rays_need_dynamics: bool,
     /// Frozen packed static bounds for the single-cell `Light` layout.
     packed_static: Option<Arc<PackedStatic>>,
+    /// Collision updates started. Reject later dynamic pair-order restores.
+    order_restore_closed: bool,
 }
 
 impl GridBroadphase {
@@ -229,6 +226,7 @@ impl GridBroadphase {
             island_dynamic_pairs: Vec::with_capacity(16),
             wheel_rays_need_dynamics: false,
             packed_static: None,
+            order_restore_closed: false,
         }
     }
 
@@ -261,6 +259,7 @@ impl GridBroadphase {
         aabb: Aabb,
         dispatcher: &mut CollisionDispatcher,
     ) {
+        self.order_restore_closed = true;
         let Self {
             cell_grid,
             axis_sweep,
@@ -322,6 +321,7 @@ impl GridBroadphase {
             collision_filter_group,
             collision_filter_mask,
             unique_id: 0,
+            pair_order: 0,
             aabb,
             cell_idx: u32::try_from(cell_idx).unwrap(),
             indices: indices.as_uvec3().to_array(),
@@ -363,8 +363,32 @@ impl GridBroadphase {
         );
     }
 
+    /// Restore relative pair order for the live dynamic proxies.
+    ///
+    /// `order` holds every live dynamic handle index in the wanted order.
+    /// The call permutes the existing dynamic ID set as relative keys. It does
+    /// not change `unique_id`, so the pair table and handle reuse stay valid.
+    ///
+    /// Call this once after the arena is built and before the first dispatch.
+    /// A rejected call changes nothing.
+    pub(crate) fn restore_dynamic_proxy_order(&mut self, order: &[usize]) -> bool {
+        if self.order_restore_closed {
+            return false;
+        }
+        self.axis_sweep.restore_dynamic_proxy_order(order)
+    }
+
+    pub(crate) fn proxy_pair_order(&self, handle: usize) -> u32 {
+        let proxy = self.axis_sweep.proxy(handle);
+        if proxy.is_static() {
+            proxy.unique_id
+        } else {
+            proxy.dynamic_pair_order()
+        }
+    }
+
     pub(crate) fn remove_proxy(&mut self, proxy_idx: usize) {
-        if is_static_proxy(self.axis_sweep.proxy(proxy_idx)) {
+        if self.axis_sweep.proxy(proxy_idx).is_static() {
             // A removed static proxy makes the packed table stale.
             self.packed_static = None;
         }
@@ -379,10 +403,11 @@ impl GridBroadphase {
     pub(crate) fn remove_proxies(&mut self, bodies: &[RigidBody]) {
         // Only a static removal makes the packed table stale. Dynamic removals
         // keep the table valid.
-        if bodies
-            .iter()
-            .any(|body| is_static_proxy(self.axis_sweep.proxy(body.get_broadphase_handle())))
-        {
+        if bodies.iter().any(|body| {
+            self.axis_sweep
+                .proxy(body.get_broadphase_handle())
+                .is_static()
+        }) {
             self.packed_static = None;
         }
 
@@ -428,6 +453,7 @@ impl GridBroadphase {
         ball_only_ball_idx: Option<usize>,
         contact_added_callback: &mut T,
     ) {
+        self.order_restore_closed = true;
         self.axis_sweep.process_all_overlapping_pairs(
             collision_objs,
             dispatcher,
@@ -471,6 +497,7 @@ impl GridBroadphase {
         dynamics: impl Iterator<Item = usize>,
         dispatcher: &mut CollisionDispatcher,
     ) {
+        self.order_restore_closed = true;
         self.axis_sweep.reconcile_plane_pairs(dynamics, dispatcher);
     }
 

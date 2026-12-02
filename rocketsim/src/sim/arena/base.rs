@@ -1673,6 +1673,43 @@ impl Arena {
         self.cars[car_idx].state.controls = controls;
     }
 
+    /// Restore relative pair order for the live dynamic proxies.
+    ///
+    /// `car_order` lists arena car indices in the wanted order. `ball_position`
+    /// is the number of cars before the ball. The call permutes the existing
+    /// live dynamic proxy IDs as relative order keys. It does not change proxy
+    /// IDs, body state, body indices, or car iteration order. Static pair
+    /// placement does not change.
+    ///
+    /// Call this after adding all cars and before restoring contact manifolds
+    /// or updating collision bounds. Returns `false` without changes if the
+    /// list does not name each live car once, the ball position is out of
+    /// range, or collision state is already present.
+    pub fn restore_dynamic_proxy_order(
+        &mut self,
+        car_order: &[usize],
+        ball_position: usize,
+    ) -> bool {
+        if car_order.len() != self.cars.len() || ball_position > car_order.len() {
+            return false;
+        }
+
+        let bodies = self.bullet_world.bodies();
+        let mut order = Vec::with_capacity(car_order.len() + 1);
+        for &car_idx in car_order {
+            let Some(car) = self.cars.get(car_idx) else {
+                return false;
+            };
+            order.push(bodies[car.rigid_body_idx].get_broadphase_handle());
+        }
+        order.insert(
+            ball_position,
+            bodies[self.ball.rigid_body_idx].get_broadphase_handle(),
+        );
+
+        self.bullet_world.restore_dynamic_proxy_order(&order)
+    }
+
     /// Sets a car's dodge deadzone (`|yaw| + |pitch| + |roll|` must reach this to flip instead of double-jumping).
     ///
     /// Defaults to `0.5` (see [`CarBodyConfig::dodge_deadzone`]). `0.0` always flips on second jump,

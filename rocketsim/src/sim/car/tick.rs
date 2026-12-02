@@ -5,7 +5,7 @@ use std::mem::take;
 use fastrand::Rng;
 use glam::{Quat, Vec3A};
 
-use super::{air_control::BodyAxes, base::Car};
+use super::{air_control::BodyAxes, base::Car, inertia::apply_world_torques};
 use crate::{
     GameMode, MutatorConfig, UserInfoType,
     bullet::dynamics::{
@@ -435,29 +435,10 @@ impl Car {
         flip: FlipPhase,
         prior_sticky: Option<(Vec3A, Vec3A)>,
     ) -> Vec3A {
-        let mut cached_upwards_dir = None;
-        let mut linear_force = Vec3A::ZERO;
-        if let Some((dir, force)) = prior_sticky {
-            cached_upwards_dir = Some(dir);
-            linear_force += force;
-        }
-
-        if !self.state.cache.is_on_ground {
-            self.update_air_torque(
-                rb,
-                config.mutators,
-                rotation,
-                quant_throttle,
-                &flip,
-                &mut linear_force,
-            );
-        }
-
         // Skip auto-roll for the full tick in which a flip starts or ends.
         // Count only the wheels that touched the world last tick.
         let world_wheels = usize::from(self.state.cache.world_wheels_prev);
-
-        if quant_throttle != 0.0
+        let (mut linear_force, auto_roll_torque) = if quant_throttle != 0.0
             && !self.config.three_wheels()
             && !self.state.is_flipping
             && !flip.is_flipping_at_start
@@ -465,12 +446,29 @@ impl Car {
             && world_wheels < 4
             && (world_wheels > 0 || self.state.cache.world_contact_normal.is_some())
         {
-            linear_force += self.update_auto_roll(
+            self.auto_roll_force_and_torque(
                 rb,
                 world_wheels,
-                &mut cached_upwards_dir,
+                prior_sticky.map(|(dir, _)| dir),
                 config.mutators.car_mass,
-            );
+            )
+        } else {
+            (Vec3A::ZERO, Vec3A::ZERO)
+        };
+
+        // Auto-roll comes first in the force and torque sums.
+        if let Some((_, force)) = prior_sticky {
+            linear_force += force;
+        }
+        if !self.state.cache.is_on_ground {
+            let (air_force, [lead, control, damping, flip]) =
+                self.air_force_and_torques(rb, config.mutators, rotation, quant_throttle, &flip);
+            if air_force != Vec3A::ZERO {
+                linear_force += air_force;
+            }
+            apply_world_torques(rb, &[auto_roll_torque, lead, control, damping, flip]);
+        } else {
+            apply_world_torques(rb, &[auto_roll_torque]);
         }
 
         self.state.cache.world_contact_normal = None;

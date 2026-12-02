@@ -83,11 +83,11 @@ pub struct BodyInfo {
     pub contact_breaking_threshold: f32,
     /// Contact processing threshold of the body.
     pub contact_processing_threshold: f32,
-    /// Broadphase ordering key of this body.
+    /// Order key for a broadphase pair of two dynamic bodies.
     ///
-    /// The key stays constant while the body exists. A lower key sorts first
-    /// in a fresh broadphase pair. The arena can reuse this key after body
-    /// removal. It is not a stable body identity.
+    /// A lower key goes first. Restoring proxy order can change the key before
+    /// the first physics step. The arena can reuse the key after body removal.
+    /// Do not use the key as a body identity.
     pub collision_order: usize,
     /// Collision flags that select the transform fast path.
     flags: u8,
@@ -378,7 +378,10 @@ impl Arena {
                 .get_aabb(rigid_body.get_world_trans()),
             contact_breaking_threshold: rigid_body.get_contact_breaking_threshold(),
             contact_processing_threshold: rigid_body.contact_processing_threshold,
-            collision_order: rigid_body.get_broadphase_handle(),
+            collision_order: self
+                .bullet_world
+                .proxy_pair_order(rigid_body.get_broadphase_handle())
+                as usize,
             flags: rigid_body.collision_flags,
         })
     }

@@ -28,6 +28,18 @@ impl Default for OverlappingPairCache {
     }
 }
 
+/// True when `proxy0` should keep the first pair slot.
+///
+/// Dynamic-dynamic pairs use the relative order key. Any pair with a static
+/// proxy keeps the original `unique_id` placement, so static order does not
+/// change. `unique_id` breaks ties.
+fn pair_first(proxy0: &BroadphaseProxy, proxy1: &BroadphaseProxy) -> bool {
+    if proxy0.is_static() || proxy1.is_static() {
+        return proxy0.unique_id <= proxy1.unique_id;
+    }
+    proxy0.dynamic_pair_order() <= proxy1.dynamic_pair_order()
+}
+
 impl OverlappingPairCache {
     /// Filter, deduplicate, append at the end.
     ///
@@ -43,8 +55,7 @@ impl OverlappingPairCache {
             return false;
         }
 
-        let (proxy0_id, proxy0_idx, proxy1_id, proxy1_idx) = if proxy0.unique_id <= proxy1.unique_id
-        {
+        let (proxy0_id, proxy0_idx, proxy1_id, proxy1_idx) = if pair_first(proxy0, proxy1) {
             (proxy0.unique_id, proxy0_idx, proxy1.unique_id, proxy1_idx)
         } else {
             (proxy1.unique_id, proxy1_idx, proxy0.unique_id, proxy0_idx)
@@ -195,6 +206,19 @@ impl OverlappingPairCache {
                 handles[pair.proxy1].unique_id,
             );
             self.pair_indices[key] = u32::try_from(index + 1).expect("pair index overflow");
+        }
+    }
+
+    /// Orient retained pairs to match the restored dynamic order.
+    ///
+    /// `unique_id` does not change, so the dense pair keys stay valid. Call
+    /// this only before the first dispatch, when no manifold orientation is
+    /// retained yet.
+    pub(super) fn reorder_pairs(&mut self, handles: &[BroadphaseProxy]) {
+        for pair in &mut self.overlapping_pair_array {
+            if !pair_first(&handles[pair.proxy0], &handles[pair.proxy1]) {
+                std::mem::swap(&mut pair.proxy0, &mut pair.proxy1);
+            }
         }
     }
 

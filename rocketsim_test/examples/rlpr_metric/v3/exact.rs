@@ -54,7 +54,7 @@ use super::{
     V3Backend, apply_v12_car_state,
     replay_car_history::{CarHistoryTable, apply_car_replay_history},
     replay_car_state::apply_car_replay_state,
-    replay_collision_state::extract_for_row_with_availability,
+    replay_collision_state::{extract_for_row_with_availability, native_proxy_order},
     replay_pad_state::{PadAvailability, PadReplay},
     v12_activation_state,
 };
@@ -455,6 +455,25 @@ impl V3Backend {
         self.restore_counts = super::RestoreCounts::default();
         self.install_replay_arena(&mask);
 
+        // Restore only the relative dynamic pair order from the seed handles.
+        // The call changes pair orientation, not proxy IDs or motion.
+        if let Some(order) = native_proxy_order(seed.row, &mask) {
+            let cars: Vec<usize> = order
+                .car_slots
+                .into_iter()
+                .map(|slot| self.car_id(slot, "proxy order"))
+                .collect();
+            if !self
+                .arena
+                .restore_dynamic_proxy_order(&cars, order.ball_position)
+            {
+                return Err(format!(
+                    "seed row {}: verified handles do not match the replay arena",
+                    seed.row.level_tick
+                ));
+            }
+        }
+
         for (slot, &available) in mask.iter().enumerate() {
             if !available {
                 continue;
@@ -585,7 +604,7 @@ impl V3Backend {
             &mut self.arena,
             &self.car_ids,
             &extract.state,
-            extract.ball_floor_slot,
+            &extract.world_slots,
         );
     }
 

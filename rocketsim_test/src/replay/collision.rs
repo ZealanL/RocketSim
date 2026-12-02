@@ -29,8 +29,9 @@
 //!
 //! - broadphase handles, edge arrays, and the pair array. The RocketSim
 //!   broadphase has its own handle allocator and its own pair order.
-//! - points on static world bodies. A replay does not identify their shapes
-//!   or triangles. [`apply_seed`] can reserve an empty ball-floor slot.
+//! - points on static world bodies. [`apply_seed`] can reserve empty slots
+//!   for the main floor and for Soccar meshes with matching bounds. It does
+//!   not restore static contact geometry.
 //! - the solver warm-start impulse of each point. A replay does not store it.
 //!   A restored point starts at zero, the value that RocketSim also gives to
 //!   a new point.
@@ -55,13 +56,15 @@
 //! owned pair absent from the replay keeps its slot with an empty point cache.
 //! A new pair is appended. An empty replay clears all owned contact points.
 //!
-//! World contacts are not owned. Their values and indices do not change.
-//! The solver uses the indices to order contacts in the same island.
+//! World contacts are not owned. Their contact values do not change. A seed
+//! can reserve an empty world slot so the first dispatch keeps the native
+//! order. The slot has no imported point. The solver uses the indices to order
+//! contacts in the same island.
 //!
 //! A fresh dispatch fixes the order of the two bodies. A ball and car
 //! manifold is `(car, ball)`. A car and car manifold follows the broadphase
-//! pair, which puts the smaller proxy unique id first. The restore applies the
-//! same order. A reversed replay swaps the two local anchors and the two world
+//! pair, which puts the lower dynamic proxy order key first. The restore
+//! applies the same order. A reversed replay swaps the two local anchors and the two world
 //! witnesses, negates the normal on body B, and keeps the signed distance and
 //! the contact coefficients.
 //!
@@ -93,6 +96,9 @@
 //! fresh arena has no such manifold. [`apply_seed`] can insert an empty slot
 //! in dispatcher order. Collision detection can fill it in place without
 //! changing the solve order. The slot has no recorded contact points.
+//!
+//! The same rule applies to a Soccar mesh body with one unique AABB. Skip an
+//! empty slot if it does not match exactly one arena body.
 //!
 //! Use [`CollisionReplayReport`] to read the cleared and written counts.
 
@@ -214,6 +220,35 @@ impl CollisionReplayState {
             .map(|manifold| manifold.points.len())
             .sum()
     }
+}
+
+/// An empty world manifold slot in a verified Soccar seed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeedWorldSlot {
+    /// Number of covered dynamic manifolds that precede this slot.
+    pub before: usize,
+    /// The qualifying world pair. The slot does not restore contact points.
+    pub pair: SeedWorldPair,
+}
+
+/// A world pair that can reserve a manifold slot without importing points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SeedWorldPair {
+    /// Empty slot for a Soccar static mesh body.
+    ///
+    /// `dynamic` is the ball or the car on the other side. The static body is
+    /// found by its captured AABB. The call skips the slot when the match is
+    /// not unique.
+    Mesh {
+        /// The ball or the car body of the pair.
+        dynamic: ReplayBodyRef,
+        /// Captured world AABB minimum, in Bullet units.
+        aabb_min: Vec3A,
+        /// Captured world AABB maximum, in Bullet units.
+        aabb_max: Vec3A,
+    },
+    /// Empty slot for the Soccar main floor under the ball.
+    MainFloor,
 }
 
 /// The body pairs that one restore owns.
@@ -398,7 +433,7 @@ pub enum CollisionReplayError {
         /// Index of the manifold in the state.
         manifold: usize,
     },
-    /// The ball-floor slot is outside the covered manifold count.
+    /// The world slot is outside the covered manifold count.
     SeedSlotOutOfRange {
         /// Requested insertion index.
         slot: usize,
@@ -470,7 +505,7 @@ impl std::fmt::Display for CollisionReplayError {
             ),
             Self::SeedSlotOutOfRange { slot, manifolds } => write!(
                 formatter,
-                "ball-floor slot {slot} is outside the {manifolds} covered manifolds"
+                "world slot {slot} is outside the {manifolds} covered manifolds"
             ),
             Self::Physics(error) => {
                 write!(
@@ -559,8 +594,8 @@ fn local_point_overshoot(info: &BodyInfo, local: Vec3A, margin: f32) -> f32 {
 /// True when the two bodies must swap to match a fresh dispatch order.
 ///
 /// A fresh ball and car manifold is `(car, ball)`, because the car body is the
-/// compound body. For a car and car pair, the broadphase pair keeps the
-/// smaller proxy unique id first. The unique id is the body collision order.
+/// compound body. For a car and car pair, the broadphase puts the lower
+/// dynamic proxy order key first.
 ///
 /// A swapped manifold must swap the two local anchors and the two world
 /// witnesses, and negate the normal on body B. The signed distance and the
@@ -573,7 +608,6 @@ fn needs_dispatch_swap(body0: &BodyInfo, body1: &BodyInfo) -> bool {
     let compound0 = body0.kind == UserInfoType::Car;
     let compound1 = body1.kind == UserInfoType::Car;
     match (compound0, compound1) {
-        // Broadphase pair order: ascending unique id.
         (true, true) => body0.collision_order > body1.collision_order,
         // The compound body is body 0.
         (false, true) => true,
@@ -629,22 +663,74 @@ fn unique_main_floor(arena: &Arena) -> Result<Option<BodyId>, CollisionReplayErr
     Ok(found)
 }
 
-// Fresh dispatch puts the ball first for this pair.
-fn empty_floor_manifold(
+// Fresh dispatch puts the ball or car first for these pairs.
+fn empty_world_manifold(
     arena: &Arena,
-    ball: BodyId,
-    floor: BodyId,
+    dynamic: BodyId,
+    world: BodyId,
 ) -> Result<ContactManifold, CollisionReplayError> {
-    let ball_info = body_info(arena, ball)?;
-    let floor_info = body_info(arena, floor)?;
-    let (breaking, processing) = fresh_thresholds(&ball_info, &floor_info);
+    let (breaking, processing) =
+        fresh_thresholds(&body_info(arena, dynamic)?, &body_info(arena, world)?);
     Ok(ContactManifold {
-        body0: ball,
-        body1: floor,
+        body0: dynamic,
+        body1: world,
         contact_breaking_threshold: breaking,
         contact_processing_threshold: processing,
         points: Vec::new(),
     })
+}
+
+/// Largest absolute coordinate accepted for a Soccar static mesh AABB.
+///
+/// The Soccar arena planes have half-space bounds of about 1e18. The mesh
+/// panels stay inside the arena. This bound separates the two groups without
+/// shape identity.
+const SOCCAR_WORLD_MESH_MAX_ABS_BT: f32 = 1_000.0;
+
+/// Largest accepted AABB difference for a static mesh match, in Bullet units.
+const SOCCAR_WORLD_MESH_AABB_TOL_BT: f32 = 1.0e-3;
+
+/// True when an AABB can belong to a finite Soccar static mesh panel.
+#[must_use]
+pub fn is_soccar_world_mesh_aabb(min: Vec3A, max: Vec3A) -> bool {
+    min.is_finite()
+        && max.is_finite()
+        && min.cmple(max).all()
+        && min.abs().max_element() <= SOCCAR_WORLD_MESH_MAX_ABS_BT
+        && max.abs().max_element() <= SOCCAR_WORLD_MESH_MAX_ABS_BT
+}
+
+/// Find the unique arena static mesh body with the captured AABB.
+///
+/// Returns `None` when no body matches or when more than one body matches.
+fn unique_world_mesh(
+    arena: &Arena,
+    aabb_min: Vec3A,
+    aabb_max: Vec3A,
+) -> Result<Option<BodyId>, CollisionReplayError> {
+    if !is_soccar_world_mesh_aabb(aabb_min, aabb_max) {
+        return Ok(None);
+    }
+
+    let mut found = None;
+    for body in arena.physics_body_ids() {
+        let info = body_info(arena, body)?;
+        if info.kind != UserInfoType::None
+            || !is_soccar_world_mesh_aabb(info.aabb.min, info.aabb.max)
+        {
+            continue;
+        }
+        if (info.aabb.min - aabb_min).abs().max_element() > SOCCAR_WORLD_MESH_AABB_TOL_BT
+            || (info.aabb.max - aabb_max).abs().max_element() > SOCCAR_WORLD_MESH_AABB_TOL_BT
+        {
+            continue;
+        }
+        if found.is_some() {
+            return Ok(None);
+        }
+        found = Some(body);
+    }
+    Ok(found)
 }
 
 /// Order a body pair for lookup and comparison.
@@ -873,37 +959,36 @@ pub fn apply(
     car_slots: &[Option<usize>],
     state: &CollisionReplayState,
 ) -> Result<CollisionReplayReport, CollisionReplayError> {
-    apply_seed(arena, car_slots, state, None)
+    apply_seed(arena, car_slots, state, &[])
 }
 
-/// Apply a replay seed with an optional empty ball-floor manifold.
+/// Apply a replay seed with empty world slots in dispatcher order.
 ///
-/// Pass `ball_floor_slot` only if a verified capture identifies the pair.
-/// The index gives the number of covered manifolds that precede the slot.
-/// The arena must be Soccar, have one main floor, and have no retained
-/// manifolds. Otherwise this call behaves like [`apply`]. The report counts
+/// Pass slots from a verified capture only. The arena must be Soccar and have
+/// no retained manifolds to use the slots. Skip a slot without a unique match.
+/// Keep input order for slots with the same insertion index. The report counts
 /// only the covered dynamic manifolds and their points.
 ///
 /// # Errors
 ///
-/// Returns [`CollisionReplayError::SeedSlotOutOfRange`] if the index is
-/// larger than the covered manifold count. Returns the same errors as
+/// Returns [`CollisionReplayError::SeedSlotOutOfRange`] when an insertion
+/// index exceeds the number of covered manifolds. Returns the same errors as
 /// [`apply`] for invalid contact data. An error leaves the arena unchanged.
 pub fn apply_seed(
     arena: &mut Arena,
     car_slots: &[Option<usize>],
     state: &CollisionReplayState,
-    ball_floor_slot: Option<usize>,
+    world_slots: &[SeedWorldSlot],
 ) -> Result<CollisionReplayReport, CollisionReplayError> {
-    if let Some(slot) = ball_floor_slot
-        && slot > state.manifolds.len()
+    if let Some(slot) = world_slots
+        .iter()
+        .find(|slot| slot.before > state.manifolds.len())
     {
         return Err(CollisionReplayError::SeedSlotOutOfRange {
-            slot,
+            slot: slot.before,
             manifolds: state.manifolds.len(),
         });
     }
-
     // Every check runs before the first write, so a failure leaves the arena
     // unchanged. This includes an empty captured state, which still clears the
     // owned manifolds.
@@ -918,32 +1003,46 @@ pub fn apply_seed(
     }
 
     let mut captured_pairs = HashSet::with_capacity(built.len());
-    let mut submitted = Vec::with_capacity(built.len() + existing.len());
-
+    let mut submitted = Vec::with_capacity(built.len() + world_slots.len() + existing.len());
     for mut manifold in built {
         let pair = ordered_pair(manifold.body0, manifold.body1);
         captured_pairs.insert(pair);
-
-        if let Some(existing_manifold) = existing_by_pair.get(&pair) {
-            // A fresh dispatch order is derived from body kind and collision
-            // order. Keep the stored thresholds of the existing manifold. The
-            // arena keeps its stored body order.
-            manifold.contact_breaking_threshold = existing_manifold.contact_breaking_threshold;
-            manifold.contact_processing_threshold = existing_manifold.contact_processing_threshold;
+        if let Some(stored) = existing_by_pair.get(&pair) {
+            manifold.contact_breaking_threshold = stored.contact_breaking_threshold;
+            manifold.contact_processing_threshold = stored.contact_processing_threshold;
             report.manifolds_replaced += 1;
         } else {
             report.manifolds_appended += 1;
         }
-
         submitted.push(manifold);
     }
 
-    if let Some(slot) = ball_floor_slot
-        && existing.is_empty()
+    if existing.is_empty()
         && arena.game_mode() == rocketsim::GameMode::Soccar
-        && let Some(floor) = unique_main_floor(arena)?
+        && !world_slots.is_empty()
     {
-        submitted.insert(slot, empty_floor_manifold(arena, universe.ball, floor)?);
+        let mut slots = world_slots.to_vec();
+        slots.sort_by_key(|slot| slot.before);
+        for slot in slots {
+            let (dynamic, world) = match slot.pair {
+                SeedWorldPair::MainFloor => (Some(universe.ball), unique_main_floor(arena)?),
+                SeedWorldPair::Mesh {
+                    dynamic,
+                    aabb_min,
+                    aabb_max,
+                } => (
+                    universe.body_id(dynamic),
+                    unique_world_mesh(arena, aabb_min, aabb_max)?,
+                ),
+            };
+            if let (Some(dynamic), Some(world)) = (dynamic, world) {
+                let inserted = submitted.len() - report.manifolds_installed;
+                submitted.insert(
+                    slot.before + inserted,
+                    empty_world_manifold(arena, dynamic, world)?,
+                );
+            }
+        }
     }
 
     // A pair the capture does not list had no retained manifold in native.
@@ -1203,6 +1302,20 @@ mod tests {
                 vec![captured],
             )],
         };
+
+        // The same capture needs no swap once the dynamic proxy order is restored.
+        let mut seeded = arena.clone();
+        assert!(
+            seeded.restore_dynamic_proxy_order(&[usize::from(high_slot), usize::from(low_slot)], 2)
+        );
+        let report = apply(&mut seeded, &[Some(0), Some(1)], &state).expect("apply seed");
+        assert_eq!(report.manifolds_reoriented, 0);
+        let stored = seeded.contact_manifolds().next().unwrap();
+        assert_eq!((stored.body0, stored.body1), (high_body, low_body));
+        assert_eq!(
+            stored.points[0].normal_world_on_b,
+            captured.normal_world_on_b
+        );
 
         let report = apply(&mut arena, &[Some(0), Some(1)], &state).expect("apply");
         assert_eq!(report.manifolds_reoriented, 1);
@@ -1803,7 +1916,15 @@ mod tests {
             )],
         };
         assert_eq!(
-            apply_seed(&mut arena, &[Some(0)], &state, Some(2)),
+            apply_seed(
+                &mut arena,
+                &[Some(0)],
+                &state,
+                &[SeedWorldSlot {
+                    before: 2,
+                    pair: SeedWorldPair::MainFloor
+                }]
+            ),
             Err(CollisionReplayError::SeedSlotOutOfRange {
                 slot: 2,
                 manifolds: 1,
@@ -1811,7 +1932,16 @@ mod tests {
         );
         assert_eq!(arena.contact_manifolds().count(), 0);
 
-        apply_seed(&mut arena, &[Some(0)], &state, Some(0)).unwrap();
+        apply_seed(
+            &mut arena,
+            &[Some(0)],
+            &state,
+            &[SeedWorldSlot {
+                before: 0,
+                pair: SeedWorldPair::MainFloor,
+            }],
+        )
+        .unwrap();
         let stored: Vec<_> = arena.contact_manifolds().collect();
         assert_eq!(stored.len(), 1);
         assert_eq!((stored[0].body0, stored[0].body1), (car, ball));

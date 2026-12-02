@@ -9,7 +9,7 @@
 //!
 //! A capture does not identify most static shapes or their triangles. The
 //! extractor skips their contact points. A verified snapshot can identify the
-//! main Soccar floor by its bounds. [`CollisionReplayExtract::ball_floor_slot`]
+//! main Soccar floor by its bounds. [`CollisionReplayExtract::world_slots`]
 //! records its order relative to the dynamic manifolds. The seed can keep
 //! that slot without importing any static contact points.
 //!
@@ -19,8 +19,13 @@
 //!   not contain them.
 //! - Contact friction and restitution. RocketSim rebuilds them from its own
 //!   car contact constants.
-//! - Broadphase handles, edges, and pairs. The RocketSim broadphase keeps its
-//!   own allocation order.
+//! - Broadphase edges and pairs. The RocketSim broadphase keeps its own edge
+//!   order and pair array.
+//!
+//! A verified handles section can restore relative dynamic proxy order. The
+//! restore uses the recorded IDs as sort keys only. It does not write them into
+//! the broadphase table or change body state. Use [`native_proxy_order`] for
+//! that restore.
 //!
 //! A returned state is a partial restore. Do not report it as a complete
 //! native collision checkpoint.
@@ -58,17 +63,19 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use glam::Vec3A;
 use rocketsim_test::{
     replay::collision::{
         CollisionReplayManifold, CollisionReplayPoint, CollisionReplayState, ReplayBodyRef,
+        SeedWorldPair, SeedWorldSlot, is_soccar_world_mesh_aabb,
     },
     rlpr::{
         CollisionBody, CollisionBodyRole, CollisionLayoutId, CollisionManifold,
-        CollisionManifoldOrder, CollisionSectionStatus, CollisionSnapshot,
+        CollisionManifoldOrder, CollisionSectionReport, CollisionSectionStatus, CollisionSnapshot,
         collision_snapshot::{
             POINT_FIELD_CORE_MASK, POINT_FIELD_DISTANCE, POINT_FIELD_LOCAL_A, POINT_FIELD_LOCAL_B,
             POINT_FIELD_NORMAL_B, POINT_FIELD_WORLD_A, POINT_FIELD_WORLD_B, SCHEMA_VERSION,
-            SECTION_BODIES, SECTION_MANIFOLDS,
+            SECTION_BODIES, SECTION_HANDLES, SECTION_MANIFOLDS,
         },
         tick_record::TickRecord,
     },
@@ -151,10 +158,82 @@ pub struct CollisionReplayExtract {
     /// Coverage of the capture.
     pub summary: CollisionReplaySummary,
     /// Index of the empty ball-floor slot in [`CollisionReplayState::manifolds`].
-    ///
-    /// `None` unless the capture identifies one main floor and one manifold
-    /// between that floor and the ball. The ball can be awake or asleep.
-    pub ball_floor_slot: Option<usize>,
+    /// Empty slots for verified world pairs. Keep their dispatcher order.
+    pub world_slots: Vec<SeedWorldSlot>,
+}
+
+/// Native broadphase proxy order for one seed row.
+pub struct NativeProxyOrder {
+    /// Available car slots in ascending native proxy ID order.
+    pub car_slots: Vec<usize>,
+    /// Number of cars that precede the ball.
+    pub ball_position: usize,
+}
+
+/// Read the native broadphase proxy order from one seed row.
+///
+/// Returns `None` unless the row has a verified handles section and a complete
+/// body catalog. Returns `None` if an available car or the ball has no unique
+/// ID, or if two records use the same ID. The caller must not guess a missing
+/// ID. The returned order does not include the numeric IDs.
+///
+/// The call reads the seed row only. It does not read a scored target row.
+#[must_use]
+pub fn native_proxy_order(tick: &TickRecord, car_available: &[bool]) -> Option<NativeProxyOrder> {
+    let snapshot = tick.replay_state.as_ref()?.collision_snapshot.as_ref()?;
+    if snapshot.schema_version != SCHEMA_VERSION
+        || !snapshot.build_identified
+        || snapshot.layout_id != CollisionLayoutId::Current20261102
+        || snapshot.limits_clamped
+        || snapshot.verified_sections & (SECTION_BODIES | SECTION_HANDLES)
+            != (SECTION_BODIES | SECTION_HANDLES)
+    {
+        return None;
+    }
+
+    let bodies = snapshot.bodies.as_ref()?;
+    let handles = snapshot.handles.as_ref()?;
+    if !section_ok(&bodies.report) || !section_ok(&handles.report) {
+        return None;
+    }
+
+    let entries = catalog(&bodies.records).ok()?;
+    let count = car_available.iter().filter(|&&available| available).count();
+    let mut ordered = Vec::with_capacity(count + 1);
+    for handle in &handles.records {
+        let catalog_body = lookup(&entries, handle.client_catalog_index).ok()?;
+        let MapResult::Mapped(body) = map_body(catalog_body, car_available) else {
+            continue;
+        };
+        let id = handle.unique_id;
+        if id == 0
+            || ordered
+                .iter()
+                .any(|&(other_id, other_body)| id == other_id || body == other_body)
+        {
+            return None;
+        }
+        ordered.push((id, body));
+    }
+    if ordered.len() != count + 1 {
+        return None;
+    }
+
+    ordered.sort_unstable_by_key(|&(id, _)| id);
+    let ball_position = ordered
+        .iter()
+        .position(|&(_, body)| body == ReplayBodyRef::Ball)?;
+    let car_slots = ordered
+        .into_iter()
+        .filter_map(|(_, body)| match body {
+            ReplayBodyRef::Car { slot } => Some(usize::from(slot)),
+            ReplayBodyRef::Ball => None,
+        })
+        .collect();
+    Some(NativeProxyOrder {
+        car_slots,
+        ball_position,
+    })
 }
 
 /// Why a capture was not restored.
@@ -426,6 +505,44 @@ fn is_main_soccar_floor(record: &CollisionBody) -> bool {
         && record.stored_aabb_max[1] > 0.0
 }
 
+/// Identify a world mesh pair by snapshot index and unique bounds.
+fn world_mesh_pair(
+    record: &CollisionManifold,
+    bodies: &[CollisionBody],
+    mapped: (MapResult, MapResult),
+) -> Option<SeedWorldPair> {
+    let a = bodies.get(usize::try_from(record.body0_snapshot_index).ok()?)?;
+    let b = bodies.get(usize::try_from(record.body1_snapshot_index).ok()?)?;
+    if a.catalog_index != record.body0_catalog_index
+        || b.catalog_index != record.body1_catalog_index
+    {
+        return None;
+    }
+    let (dynamic, world) = match mapped {
+        (MapResult::Mapped(dynamic), MapResult::Unmappable) => (dynamic, b),
+        (MapResult::Unmappable, MapResult::Mapped(dynamic)) => (dynamic, a),
+        _ => return None,
+    };
+    let aabb_min = Vec3A::from_array(world.stored_aabb_min);
+    let aabb_max = Vec3A::from_array(world.stored_aabb_max);
+    if world.role != CollisionBodyRole::WorldStatic
+        || !is_soccar_world_mesh_aabb(aabb_min, aabb_max)
+    {
+        return None;
+    }
+    let duplicates = bodies.iter().any(|other| {
+        !std::ptr::eq(other, world)
+            && other.role == CollisionBodyRole::WorldStatic
+            && other.stored_aabb_min == world.stored_aabb_min
+            && other.stored_aabb_max == world.stored_aabb_max
+    });
+    (!duplicates).then_some(SeedWorldPair::Mesh {
+        dynamic,
+        aabb_min,
+        aabb_max,
+    })
+}
+
 /// Identify the ball and the unique main floor by snapshot index.
 fn ball_floor_pair(bodies: &[CollisionBody]) -> Option<(usize, usize)> {
     let ball = bodies
@@ -536,23 +653,13 @@ pub fn extract(
     let bodies = snapshot
         .bodies
         .as_ref()
-        .filter(|section| {
-            section.report.status == CollisionSectionStatus::Ok
-                && !section.report.truncated
-                && section.report.dropped_count == 0
-                && section.report.skipped_count == 0
-        })
+        .filter(|section| section_ok(&section.report))
         .ok_or(CollisionReplaySkip::BodiesIncomplete)?;
 
     let manifolds = snapshot
         .manifolds
         .as_ref()
-        .filter(|section| {
-            section.report.status == CollisionSectionStatus::Ok
-                && !section.report.truncated
-                && section.report.dropped_count == 0
-                && section.report.skipped_count == 0
-        })
+        .filter(|section| section_ok(&section.report))
         .ok_or(CollisionReplaySkip::ManifoldsIncomplete)?;
 
     if manifolds.order != CollisionManifoldOrder::DispatcherStored {
@@ -563,13 +670,14 @@ pub fn extract(
 
     let entries = catalog(&bodies.records)?;
     let mut floor_pair = ball_floor_pair(&bodies.records);
-    let mut ball_floor_slot = None;
+    let mut floor_slot = None;
     let mut summary = CollisionReplaySummary {
         native_manifolds: manifolds.records.len(),
         ..CollisionReplaySummary::default()
     };
     let mut state = CollisionReplayState::default();
     let mut pairs: Vec<(u8, u8)> = Vec::with_capacity(manifolds.records.len());
+    let mut world_slots = Vec::new();
 
     for (manifold_index, record) in manifolds.records.iter().enumerate() {
         let mask = record.point_field_mask;
@@ -579,24 +687,34 @@ pub fn extract(
             });
         }
 
-        if floor_pair.is_some_and(|pair| is_ball_floor_manifold(record, &bodies.records, pair)) {
-            if ball_floor_slot.is_some() {
-                // There is no unique slot if the dispatcher lists the pair twice.
-                ball_floor_slot = None;
-                floor_pair = None;
-            } else {
-                ball_floor_slot = Some(state.manifolds.len());
-            }
-        }
-
         summary.point_field_mask |= mask;
         summary.native_points += record.points.len();
 
         let mapped0 = map_body(lookup(&entries, record.body0_catalog_index)?, car_available);
         let mapped1 = map_body(lookup(&entries, record.body1_catalog_index)?, car_available);
         let (MapResult::Mapped(body0), MapResult::Mapped(body1)) = (mapped0, mapped1) else {
-            // A static, unknown, or unavailable body cannot map to an arena
-            // body. Do not rebuild this manifold.
+            let pair = if floor_pair
+                .is_some_and(|pair| is_ball_floor_manifold(record, &bodies.records, pair))
+            {
+                if let Some(index) = floor_slot.take() {
+                    // The dispatcher lists the floor pair twice. Skip both slots.
+                    world_slots.remove(index);
+                    floor_pair = None;
+                    None
+                } else {
+                    floor_slot = Some(world_slots.len());
+                    Some(SeedWorldPair::MainFloor)
+                }
+            } else {
+                world_mesh_pair(record, &bodies.records, (mapped0, mapped1))
+            };
+            if let Some(pair) = pair {
+                world_slots.push(SeedWorldSlot {
+                    before: state.manifolds.len(),
+                    pair,
+                });
+            }
+
             summary.skipped_manifolds += 1;
             if mapped0 == MapResult::Unavailable || mapped1 == MapResult::Unavailable {
                 summary.skipped_unavailable_manifolds += 1;
@@ -644,7 +762,7 @@ pub fn extract(
     Ok(CollisionReplayExtract {
         state,
         summary,
-        ball_floor_slot,
+        world_slots,
     })
 }
 
@@ -655,6 +773,14 @@ fn car_available(tick: &TickRecord) -> Vec<bool> {
         .take(MAX_CAR_SLOTS)
         .map(|car| car.is_available())
         .collect()
+}
+
+/// True when a collision section is complete and readable.
+fn section_ok(report: &CollisionSectionReport) -> bool {
+    report.status == CollisionSectionStatus::Ok
+        && !report.truncated
+        && report.dropped_count == 0
+        && report.skipped_count == 0
 }
 
 /// Select the covered manifolds of one row.
@@ -1140,7 +1266,74 @@ mod tests {
         );
         let extract = extract(Some(&capture)).unwrap();
         assert_eq!(extract.state.manifolds.len(), 2);
-        assert_eq!(extract.ball_floor_slot, Some(1));
+        assert_eq!(
+            extract.world_slots,
+            [SeedWorldSlot {
+                before: 1,
+                pair: SeedWorldPair::MainFloor
+            }]
+        );
+    }
+
+    #[test]
+    fn seed_slots_keep_world_mesh_order() {
+        const MESH_A_MIN: [f32; 3] = [48.0, 66.0, -0.2];
+        const MESH_A_MAX: [f32; 3] = [82.0, 102.0, 41.0];
+        const MESH_B_MIN: [f32; 3] = [-0.001, 86.0, -0.1];
+        const MESH_B_MAX: [f32; 3] = [53.0, 120.0, 41.0];
+        let capture = snapshot(
+            vec![
+                body(0, CollisionBodyRole::Car, 0),
+                body(1, CollisionBodyRole::Ball, 0xFF),
+                static_body(MESH_A_MIN, MESH_A_MAX),
+                static_body(MESH_B_MIN, MESH_B_MAX),
+            ],
+            vec![
+                manifold_at(0, -1, 0, 2, vec![]),
+                manifold_at(1, -1, 1, 3, vec![]),
+            ],
+            CollisionManifoldOrder::DispatcherStored,
+        );
+        let extract = extract(Some(&capture)).unwrap();
+        assert!(extract.state.manifolds.is_empty());
+        assert_eq!(
+            extract.world_slots,
+            [
+                SeedWorldSlot {
+                    before: 0,
+                    pair: SeedWorldPair::Mesh {
+                        dynamic: ReplayBodyRef::Car { slot: 0 },
+                        aabb_min: Vec3A::from(MESH_A_MIN),
+                        aabb_max: Vec3A::from(MESH_A_MAX),
+                    },
+                },
+                SeedWorldSlot {
+                    before: 0,
+                    pair: SeedWorldPair::Mesh {
+                        dynamic: ReplayBodyRef::Ball,
+                        aabb_min: Vec3A::from(MESH_B_MIN),
+                        aabb_max: Vec3A::from(MESH_B_MAX),
+                    },
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn seed_slots_skip_duplicate_world_mesh_aabbs() {
+        const MESH_MIN: [f32; 3] = [48.0, 66.0, -0.2];
+        const MESH_MAX: [f32; 3] = [82.0, 102.0, 41.0];
+        let capture = snapshot(
+            vec![
+                body(0, CollisionBodyRole::Car, 0),
+                static_body(MESH_MIN, MESH_MAX),
+                static_body(MESH_MIN, MESH_MAX),
+            ],
+            vec![manifold_at(0, -1, 0, 1, vec![])],
+            CollisionManifoldOrder::DispatcherStored,
+        );
+        let extract = extract(Some(&capture)).unwrap();
+        assert!(extract.world_slots.is_empty());
     }
 
     #[test]
@@ -1173,9 +1366,8 @@ mod tests {
             ),
         ] {
             let capture = snapshot(bodies, manifolds, CollisionManifoldOrder::DispatcherStored);
-            assert_eq!(
-                extract(Some(&capture)).unwrap().ball_floor_slot,
-                None,
+            assert!(
+                extract(Some(&capture)).unwrap().world_slots.is_empty(),
                 "{label}"
             );
         }

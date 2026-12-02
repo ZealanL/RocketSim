@@ -9,7 +9,6 @@ use glam::{Affine3A, EulerRot, Mat3A, Vec3A};
 use super::{
     air_control,
     car_controls::{quantize_axis_input, quantize_axis_inputs},
-    inertia::torque_delta_transposed,
     three_wheel::{air_torque as three_wheel_air_torque, apply_jump_torque},
     tick::{CarTickConfig, FlipPhase, TickRotation},
 };
@@ -323,18 +322,15 @@ impl Car {
 
     /////////////////////////////
 
-    // The tick-scratch force sum is a separate output. Grouping it with the
-    // other per-tick inputs would add another temporary type for one caller.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn update_air_torque(
+    /// Return the throttle force and world torques in accumulation order.
+    pub(super) fn air_force_and_torques(
         &mut self,
-        rb: &mut RigidBody,
+        rb: &RigidBody,
         mutator_config: &MutatorConfig,
         rotation: &mut TickRotation,
         quant_throttle: f32,
         phase: &FlipPhase,
-        linear_force: &mut Vec3A,
-    ) {
+    ) -> (Vec3A, [Vec3A; 4]) {
         use car_consts::flip;
 
         let num_wheels_in_contact = self.state.num_wheels_in_contact();
@@ -384,12 +380,10 @@ impl Car {
                 dodge_torque.y *= pitch_scale;
 
                 let axes = rotation.axes();
-                Some(
-                    (dodge_torque.y * axes.right + dodge_torque.x * axes.forward)
-                        + dodge_torque.z * axes.up,
-                )
+                (dodge_torque.y * axes.right + dodge_torque.x * axes.forward)
+                    + dodge_torque.z * axes.up
             } else {
-                None
+                Vec3A::ZERO
             };
 
         if allow_air && !air_blocked {
@@ -402,34 +396,28 @@ impl Car {
             let pitch_torque_scale = if pitch_locked { 0.0 } else { 1.0 };
 
             let axes = rotation.axes();
-            // Add the seeded and flip torques to the same inertia round trip
-            // as the air control torque. One conversion keeps the low bits.
-            air_control::apply(
-                rb,
-                axes,
-                self.state.phys.ang_vel,
-                inputs,
-                pitch_torque_scale,
-                lead_torque,
-                flip_world_torque.unwrap_or(Vec3A::ZERO),
-            );
-
+            let [control, damping] =
+                air_control::torques(axes, self.state.phys.ang_vel, inputs, pitch_torque_scale);
             let throttle_scale = if self.state.is_boosting {
                 1.0
             } else {
                 quant_throttle
             };
 
-            if throttle_scale != 0.0 {
+            let force = if throttle_scale != 0.0 {
                 // Scale the force by the input before converting units.
                 let mass = mutator_config.car_mass;
-                let force = ((axes.forward * (car_consts::drive::THROTTLE_AIR_ACCEL * mass))
-                    * throttle_scale)
-                    * UU_TO_BT;
-                *linear_force += force;
-            }
-        } else if let Some(flip_torque) = flip_world_torque {
-            air_control::apply_world_torque(rb, flip_torque);
+                ((axes.forward * (car_consts::drive::THROTTLE_AIR_ACCEL * mass)) * throttle_scale)
+                    * UU_TO_BT
+            } else {
+                Vec3A::ZERO
+            };
+            (force, [lead_torque, control, damping, flip_world_torque])
+        } else {
+            (
+                Vec3A::ZERO,
+                [Vec3A::ZERO, Vec3A::ZERO, Vec3A::ZERO, flip_world_torque],
+            )
         }
     }
 
@@ -660,27 +648,21 @@ impl Car {
         false
     }
 
-    pub(super) fn update_auto_roll(
+    pub(super) fn auto_roll_force_and_torque(
         &self,
-        rb: &mut RigidBody,
+        rb: &RigidBody,
         num_wheels_in_contact: usize,
-        cached_upwards_dir: &mut Option<Vec3A>,
+        cached_upwards_dir: Option<Vec3A>,
         car_mass: f32,
-    ) -> Vec3A {
+    ) -> (Vec3A, Vec3A) {
         if !self.sticky_gate_prev && self.state.cache.world_contact_normal.is_none() {
-            return Vec3A::ZERO;
+            return (Vec3A::ZERO, Vec3A::ZERO);
         }
 
         let ground_up_dir = if self.sticky_gate_prev && num_wheels_in_contact > 0 {
             // Same contacts as the sticky force above: reuse its cached direction.
-            match *cached_upwards_dir {
-                Some(dir) => dir,
-                None => {
-                    let dir = self.bullet_vehicle.get_upwards_dir_from_wheel_contacts(rb);
-                    *cached_upwards_dir = Some(dir);
-                    dir
-                }
-            }
+            cached_upwards_dir
+                .unwrap_or_else(|| self.bullet_vehicle.get_upwards_dir_from_wheel_contacts(rb))
         } else {
             self.state.cache.world_contact_normal.unwrap()
         };
@@ -713,17 +695,8 @@ impl Car {
         let forward_factor = (1.0 - forward_dot) * car_consts::autoroll::TORQUE;
         let torque = forward_factor * right_axis + right_factor * forward_axis;
 
-        // The torque passes through an inertia round trip. The final multiply
-        // uses the transposed world matrix, so keep that order.
-        let delta = torque_delta_transposed(
-            self.state.cache.tick_start_basis,
-            rb.inv_inertia_local,
-            torque,
-        ) * TICK_TIME;
-        rb.add_impulse(Impulse::Angular(delta), false, true);
-
-        // Add this push to the other central forces before scaling by time.
-        ((ground_down_dir * car_consts::autoroll::FORCE) * UU_TO_BT) * car_mass
+        let force = ((ground_down_dir * car_consts::autoroll::FORCE) * UU_TO_BT) * car_mass;
+        (force, torque)
     }
 
     /// Add boost force using the same acceleration in the air and on the ground.

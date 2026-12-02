@@ -10,12 +10,7 @@ use std::f32::consts::PI;
 
 use glam::Vec3A;
 
-use super::inertia::world_inertia_columns;
-use crate::{
-    bullet::dynamics::rigid_body::{Impulse, RigidBody},
-    consts::TICK_TIME,
-    sim::consts::car::air_control as coefficients,
-};
+use crate::sim::consts::car::air_control as coefficients;
 
 /// Smallest torque component that reaches the body.
 const TORQUE_GATE: f32 = 1.0e-4;
@@ -31,26 +26,16 @@ pub(crate) struct BodyAxes {
     pub up: Vec3A,
 }
 
-/// Add the air control and damping torque to an airborne body.
+/// Return the control and damping torques in world coordinates.
 ///
-/// `ang_vel` is the quantized angular velocity at tick start. `inputs` holds
-/// the quantized pitch, yaw, and roll commands. A zero `pitch_scale` removes
-/// the pitch command. `lead_torque` is a world torque that is added before the
-/// control and damping torque. `deferred_torque` is a world torque that is
-/// added after them. All three use torque units and join one inertia round
-/// trip, so one conversion covers them.
-///
-/// The body keeps its world inverse inertia tensor. This function does not
-/// rebuild the tensor from the body geometry.
-pub(crate) fn apply(
-    body: &mut RigidBody,
+/// `ang_vel` and `inputs` are the quantized tick-start angular velocity and
+/// driver inputs. A zero `pitch_scale` removes the pitch command.
+pub(super) fn torques(
     axes: BodyAxes,
     ang_vel: Vec3A,
     inputs: Vec3A,
     pitch_scale: f32,
-    lead_torque: Vec3A,
-    deferred_torque: Vec3A,
-) {
+) -> [Vec3A; 2] {
     let pitch_input = inputs.x * pitch_scale;
 
     // Control torque in torque units.
@@ -72,57 +57,11 @@ pub(crate) fn apply(
         - axes.forward * roll_damp)
         * coefficients::TORQUE_UNIT_SCALE;
 
-    let gate = Vec3A::splat(TORQUE_GATE);
-    let apply_control = control.abs().cmpge(gate).any();
-    let apply_damping = damping.abs().cmpge(gate).any();
-    let apply_lead = lead_torque != Vec3A::ZERO;
-    let apply_deferred = deferred_torque != Vec3A::ZERO;
-
-    if !apply_lead && !apply_control && !apply_damping && !apply_deferred {
-        return;
-    }
-
-    // Convert each torque to body torque units, then back to an angular
-    // velocity delta. Keep the two conversions separate. Summing the torques
-    // before the first conversion changes the rounding.
-    let inverse_inertia = body.inv_inertia_tensor_world;
-    let inertia = world_inertia_columns(inverse_inertia);
-
-    let mut torque = Vec3A::ZERO;
-    if apply_lead {
-        torque += inertia * lead_torque;
-    }
-
-    if apply_control {
-        torque += inertia * control;
-    }
-
-    if apply_damping {
-        torque += inertia * damping;
-    }
-
-    if apply_deferred {
-        torque += inertia * deferred_torque;
-    }
-
-    let angular_delta = inverse_inertia * torque * TICK_TIME;
-
-    body.add_impulse(Impulse::Angular(angular_delta), false, true);
-}
-
-/// Add a world torque in torque units to a body.
-///
-/// The torque keeps the world inverse inertia round trip. Use this when no air
-/// control torque applies in the same tick.
-pub(crate) fn apply_world_torque(body: &mut RigidBody, torque: Vec3A) {
-    if torque == Vec3A::ZERO {
-        return;
-    }
-
-    let inverse_inertia = body.inv_inertia_tensor_world;
-    let inertia = world_inertia_columns(inverse_inertia);
-    let torque_bt = inertia * torque;
-    let angular_delta = inverse_inertia * torque_bt * TICK_TIME;
-
-    body.add_impulse(Impulse::Angular(angular_delta), false, true);
+    [control, damping].map(|torque| {
+        if torque.abs().cmpge(Vec3A::splat(TORQUE_GATE)).any() {
+            torque
+        } else {
+            Vec3A::ZERO
+        }
+    })
 }
