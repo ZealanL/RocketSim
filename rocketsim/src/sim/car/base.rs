@@ -665,9 +665,10 @@ impl Car {
         rb: &mut RigidBody,
         num_wheels_in_contact: usize,
         cached_upwards_dir: &mut Option<Vec3A>,
-    ) {
+        car_mass: f32,
+    ) -> Vec3A {
         if !self.sticky_gate_prev && self.state.cache.world_contact_normal.is_none() {
-            return;
+            return Vec3A::ZERO;
         }
 
         let ground_up_dir = if self.sticky_gate_prev && num_wheels_in_contact > 0 {
@@ -712,14 +713,6 @@ impl Car {
         let forward_factor = (1.0 - forward_dot) * car_consts::autoroll::TORQUE;
         let torque = forward_factor * right_axis + right_factor * forward_axis;
 
-        rb.add_impulse(
-            Impulse::Linear(
-                ground_down_dir * const { car_consts::autoroll::FORCE * UU_TO_BT * TICK_TIME },
-            ),
-            false,
-            true,
-        );
-
         // The torque passes through an inertia round trip. The final multiply
         // uses the transposed world matrix, so keep that order.
         let delta = torque_delta_transposed(
@@ -728,6 +721,9 @@ impl Car {
             torque,
         ) * TICK_TIME;
         rb.add_impulse(Impulse::Angular(delta), false, true);
+
+        // Add this push to the other central forces before scaling by time.
+        ((ground_down_dir * car_consts::autoroll::FORCE) * UU_TO_BT) * car_mass
     }
 
     /// Add boost force using the same acceleration in the air and on the ground.

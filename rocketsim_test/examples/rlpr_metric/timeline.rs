@@ -6,7 +6,8 @@
 //! only when the native physics frames advance by one and the round is active.
 //!
 //! [`Plan::exclusions`] reports every incoming raw transition that is not
-//! scored. A removed duplicate counts as one excluded transition. Therefore:
+//! scored. This includes duplicates and transitions into a dropped prefix or
+//! its kickoff seed. Therefore:
 //!
 //! `sum(exclusions) + scored_steps() == input_len.saturating_sub(1)`.
 //!
@@ -16,7 +17,9 @@
 
 use std::num::NonZeroUsize;
 
-use rocketsim_test::rlpr::{DEMOLISH_FRAME_UNKNOWN, NATIVE_FRAME_UNKNOWN, tick_record::TickRecord};
+use rocketsim_test::rlpr::{
+    DEMOLISH_FRAME_UNKNOWN, NATIVE_FRAME_UNKNOWN, row_ext::GlobalExt, tick_record::TickRecord,
+};
 
 use crate::{common::MAX_SCORED_CARS, score::recorded_bits};
 
@@ -36,9 +39,11 @@ const NATIVE_FRAME_GAP: usize = 5;
 const SAME_FRAME_CONFLICT: usize = 6;
 /// Exclusion label for a demo respawn edge.
 const DEMO_RESPAWN: usize = 7;
+/// Exclusion label for a transition at or before the first kickoff seed.
+const BEFORE_FIRST_KICKOFF: usize = 8;
 
 /// Number of exclusion labels.
-const EXCLUSION_COUNT: usize = 8;
+const EXCLUSION_COUNT: usize = 9;
 
 /// Stable exclusion labels. The iterator order follows this array.
 const EXCLUSION_LABELS: [&str; EXCLUSION_COUNT] = [
@@ -50,6 +55,7 @@ const EXCLUSION_LABELS: [&str; EXCLUSION_COUNT] = [
     "native_frame_gap",
     "same_frame_conflict",
     "demo/respawn",
+    "before_first_kickoff",
 ];
 
 /// One window of scored steps in plan row indices.
@@ -70,7 +76,7 @@ pub struct Window {
 /// Exact replay plan for one recording.
 #[derive(Debug)]
 pub struct Plan {
-    /// Rows after repeated same-frame observations are removed.
+    /// Retained rows with repeated same-frame observations removed.
     pub ticks: Vec<TickRecord>,
     /// Original row index for each entry in [`Self::ticks`].
     pub source_rows: Vec<usize>,
@@ -95,12 +101,36 @@ impl Plan {
     ///
     /// `window_ticks` is the maximum number of scored steps in one window.
     pub fn new(ticks: Vec<TickRecord>, window_ticks: NonZeroUsize) -> Self {
-        let input_len = ticks.len();
-        let mut kept = Vec::with_capacity(input_len);
-        let mut source_rows = Vec::with_capacity(input_len);
-        let mut exclusion_counts = [0usize; EXCLUSION_COUNT];
+        Self::from_source_row(ticks, window_ticks, 0)
+    }
 
-        for (row, tick) in ticks.into_iter().enumerate() {
+    /// Drop the prefix before the first observed kickoff.
+    ///
+    /// Keep the first complete live row after an inactive round if the ball
+    /// has not been hit. An active opening does not prove a fresh kickoff.
+    /// Return an error if no kickoff is observed.
+    pub fn from_first_kickoff(
+        ticks: Vec<TickRecord>,
+        window_ticks: NonZeroUsize,
+    ) -> Result<Self, String> {
+        let first_row = first_kickoff_row(&ticks)
+            .ok_or("no observed kickoff with a complete live row before the first ball touch")?;
+        Ok(Self::from_source_row(ticks, window_ticks, first_row))
+    }
+
+    fn from_source_row(
+        ticks: Vec<TickRecord>,
+        window_ticks: NonZeroUsize,
+        first_row: usize,
+    ) -> Self {
+        let input_len = ticks.len();
+        let mut kept = Vec::with_capacity(input_len - first_row);
+        let mut source_rows = Vec::with_capacity(input_len - first_row);
+        let mut exclusion_counts = [0usize; EXCLUSION_COUNT];
+        // Count all incoming transitions through the new seed, which does not score.
+        exclusion_counts[BEFORE_FIRST_KICKOFF] = first_row;
+
+        for (row, tick) in ticks.into_iter().enumerate().skip(first_row) {
             let duplicate = kept
                 .last()
                 .is_some_and(|prev| collapses_repeated_observation(prev, &tick));
@@ -207,13 +237,19 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// Returns an error when the row is out of range, was removed as a
-    /// duplicate, is the first logical row, or is not a scored target.
+    /// Returns an error when the row is out of range, is in the dropped prefix,
+    /// was removed as a duplicate, or is not a scored target.
     pub fn select_step_window(&self, source_row: usize) -> Result<Window, String> {
         if source_row >= self.input_len {
             return Err(format!(
                 "step row {source_row} is out of range (recording has {} rows)",
                 self.input_len
+            ));
+        }
+        let first_row = self.exclusion_counts[BEFORE_FIRST_KICKOFF];
+        if source_row < first_row {
+            return Err(format!(
+                "step row {source_row} is before the first kickoff at source row {first_row}"
             ));
         }
         let logical = match self.source_rows.binary_search(&source_row) {
@@ -284,12 +320,12 @@ enum CapturePhase {
     },
 }
 
+fn global_state(row: &TickRecord) -> Option<&GlobalExt> {
+    row.replay_state.as_ref()?.global.as_ref()
+}
+
 fn capture_phase(row: &TickRecord) -> CapturePhase {
-    match row
-        .replay_state
-        .as_ref()
-        .and_then(|state| state.global.as_ref())
-    {
+    match global_state(row) {
         Some(global) => CapturePhase::Global {
             round_active: global.round_active,
             seconds_remaining_countdown: global.seconds_remaining_countdown,
@@ -346,10 +382,33 @@ fn fully_available(row: &TickRecord) -> bool {
 }
 
 fn round_active(row: &TickRecord) -> Option<bool> {
-    row.replay_state
-        .as_ref()
-        .and_then(|state| state.global.as_ref())
-        .and_then(|global| global.round_active)
+    global_state(row)?.round_active
+}
+
+fn first_kickoff_row(ticks: &[TickRecord]) -> Option<usize> {
+    let mut after_inactive_round = false;
+    for (index, row) in ticks.iter().enumerate() {
+        let Some(global) = global_state(row) else {
+            continue;
+        };
+        match (global.round_active, global.ball_has_been_hit) {
+            (Some(false), _) => after_inactive_round = true,
+            (Some(true), Some(false)) if after_inactive_round => {
+                if fully_available(row)
+                    && row.ball_record.physics_frame != NATIVE_FRAME_UNKNOWN
+                    && row
+                        .car_records
+                        .iter()
+                        .all(|car| car.phys.physics_frame != NATIVE_FRAME_UNKNOWN)
+                {
+                    return Some(index);
+                }
+            }
+            (Some(true), _) => after_inactive_round = false,
+            (None, _) => {}
+        }
+    }
+    None
 }
 
 fn frames_advance_by_one(from: &TickRecord, to: &TickRecord) -> bool {
@@ -520,6 +579,19 @@ mod tests {
 
     fn live_multi(frame: u32, base_x: f32, count: usize, mask: u32) -> TickRecord {
         live(multi(frame, base_x, count, mask))
+    }
+
+    fn kickoff_row(frame: u32, active: bool, hit: bool, mask: u32) -> TickRecord {
+        let mut tick = multi(frame, 0.0, 2, mask);
+        set_round(&mut tick, Some(active), 10, 3);
+        tick.replay_state
+            .as_mut()
+            .unwrap()
+            .global
+            .as_mut()
+            .unwrap()
+            .ball_has_been_hit = Some(hit);
+        tick
     }
 
     fn count(plan: &Plan, label: &str) -> usize {
@@ -811,6 +883,53 @@ mod tests {
         );
         assert_invariant(&plan, 6);
         assert_window_coverage(&plan);
+    }
+
+    #[test]
+    fn first_kickoff_plan_drops_prefix_and_keeps_source_rows() {
+        let seed = kickoff_row(5, true, false, 0b11);
+        let ticks = vec![
+            kickoff_row(0, true, false, 0b11),
+            kickoff_row(1, true, true, 0b11),
+            kickoff_row(2, false, true, 0b11),
+            quiet(3, 0.0), // No phase metadata during a capture gap.
+            kickoff_row(4, true, false, 0b01),
+            seed.clone(),
+            seed,
+            kickoff_row(6, true, false, 0b11),
+            kickoff_row(7, true, true, 0b11),
+        ];
+        let plan = Plan::from_first_kickoff(ticks, window_ticks(10)).unwrap();
+
+        assert_eq!(plan.source_rows, [5, 7, 8]);
+        assert_eq!(count(&plan, "before_first_kickoff"), 5);
+        assert_eq!(count(&plan, "duplicate"), 1);
+        assert_eq!(
+            plan.select_step_window(7).unwrap(),
+            Window {
+                run_start: 0,
+                seed: 0,
+                end: 1
+            }
+        );
+        assert!(
+            plan.select_step_window(1)
+                .unwrap_err()
+                .contains("before the first kickoff")
+        );
+        assert_invariant(&plan, 9);
+        assert_window_coverage(&plan);
+    }
+
+    #[test]
+    fn first_kickoff_plan_rejects_an_unobserved_or_incomplete_start() {
+        let ticks = vec![
+            kickoff_row(0, true, false, 0b11),
+            kickoff_row(1, false, true, 0b11),
+            kickoff_row(2, true, false, 0b01),
+            kickoff_row(3, true, true, 0b11),
+        ];
+        assert!(Plan::from_first_kickoff(ticks, window_ticks(10)).is_err());
     }
 
     #[test]

@@ -7,9 +7,11 @@
 //! - a manifold whose two bodies are the ball and a car, or two cars;
 //! - the retained points of that manifold, in stored dispatcher order.
 //!
-//! The other manifolds touch at least one static world body. A capture has no
-//! static shape identity, and it has no triangle part or index. These
-//! manifolds are counted and skipped. They are never rebuilt.
+//! A capture does not identify most static shapes or their triangles. The
+//! extractor skips their contact points. A verified snapshot can identify the
+//! main Soccar floor by its bounds. [`CollisionReplayExtract::ball_floor_slot`]
+//! records its order relative to the dynamic manifolds. The seed can keep
+//! that slot without importing any static contact points.
 //!
 //! # Fields that the restore does not carry
 //!
@@ -61,8 +63,8 @@ use rocketsim_test::{
         CollisionReplayManifold, CollisionReplayPoint, CollisionReplayState, ReplayBodyRef,
     },
     rlpr::{
-        CollisionBody, CollisionBodyRole, CollisionLayoutId, CollisionManifoldOrder,
-        CollisionSectionStatus, CollisionSnapshot,
+        CollisionBody, CollisionBodyRole, CollisionLayoutId, CollisionManifold,
+        CollisionManifoldOrder, CollisionSectionStatus, CollisionSnapshot,
         collision_snapshot::{
             POINT_FIELD_CORE_MASK, POINT_FIELD_DISTANCE, POINT_FIELD_LOCAL_A, POINT_FIELD_LOCAL_B,
             POINT_FIELD_NORMAL_B, POINT_FIELD_WORLD_A, POINT_FIELD_WORLD_B, SCHEMA_VERSION,
@@ -90,6 +92,11 @@ pub const REQUIRED_SECTIONS: u16 = SECTION_BODIES | SECTION_MANIFOLDS;
 const MAX_CAR_SLOT: u8 = 7;
 /// Number of car slots from zero to [`MAX_CAR_SLOT`].
 const MAX_CAR_SLOTS: usize = MAX_CAR_SLOT as usize + 1;
+
+// The main floor is a half-space below Z zero. The goal floors do not
+// cross the arena center. The bounds are in Bullet units.
+const MAIN_FLOOR_MIN_Z_BT: f32 = -1.0e17;
+const MAIN_FLOOR_TOP_TOL_BT: f32 = 1.0e-4;
 
 /// Coverage of one extraction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,6 +150,11 @@ pub struct CollisionReplayExtract {
     pub state: CollisionReplayState,
     /// Coverage of the capture.
     pub summary: CollisionReplaySummary,
+    /// Index of the empty ball-floor slot in [`CollisionReplayState::manifolds`].
+    ///
+    /// `None` unless the capture identifies one main floor and one manifold
+    /// between that floor and the ball. The ball can be awake or asleep.
+    pub ball_floor_slot: Option<usize>,
 }
 
 /// Why a capture was not restored.
@@ -404,6 +416,47 @@ fn lookup(
         .ok_or(CollisionReplaySkip::UnknownCatalogIndex { catalog_index })
 }
 
+fn is_main_soccar_floor(record: &CollisionBody) -> bool {
+    record.role == CollisionBodyRole::WorldStatic
+        && record.stored_aabb_min[2] <= MAIN_FLOOR_MIN_Z_BT
+        && record.stored_aabb_max[2].abs() <= MAIN_FLOOR_TOP_TOL_BT
+        && record.stored_aabb_min[0] < 0.0
+        && record.stored_aabb_max[0] > 0.0
+        && record.stored_aabb_min[1] < 0.0
+        && record.stored_aabb_max[1] > 0.0
+}
+
+/// Identify the ball and the unique main floor by snapshot index.
+fn ball_floor_pair(bodies: &[CollisionBody]) -> Option<(usize, usize)> {
+    let ball = bodies
+        .iter()
+        .position(|body| body.role == CollisionBodyRole::Ball && body.catalog_index >= 0)?;
+    let mut floors = bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, body)| is_main_soccar_floor(body));
+    let (floor, _) = floors.next()?;
+    floors.next().is_none().then_some((ball, floor))
+}
+
+fn is_ball_floor_manifold(
+    record: &CollisionManifold,
+    bodies: &[CollisionBody],
+    (ball, floor): (usize, usize),
+) -> bool {
+    // Static bodies share catalog index -1. The snapshot indices identify
+    // the pair. The catalog indices must agree with those body records.
+    let (Ok(a), Ok(b)) = (
+        usize::try_from(record.body0_snapshot_index),
+        usize::try_from(record.body1_snapshot_index),
+    ) else {
+        return false;
+    };
+    ((a, b) == (ball, floor) || (b, a) == (ball, floor))
+        && record.body0_catalog_index == bodies[a].catalog_index
+        && record.body1_catalog_index == bodies[b].catalog_index
+}
+
 /// Read one point.
 ///
 /// The caller has already checked the point field mask.
@@ -509,6 +562,8 @@ pub fn extract(
     }
 
     let entries = catalog(&bodies.records)?;
+    let mut floor_pair = ball_floor_pair(&bodies.records);
+    let mut ball_floor_slot = None;
     let mut summary = CollisionReplaySummary {
         native_manifolds: manifolds.records.len(),
         ..CollisionReplaySummary::default()
@@ -522,6 +577,16 @@ pub fn extract(
             return Err(CollisionReplaySkip::PointCountMismatch {
                 manifold: manifold_index,
             });
+        }
+
+        if floor_pair.is_some_and(|pair| is_ball_floor_manifold(record, &bodies.records, pair)) {
+            if ball_floor_slot.is_some() {
+                // There is no unique slot if the dispatcher lists the pair twice.
+                ball_floor_slot = None;
+                floor_pair = None;
+            } else {
+                ball_floor_slot = Some(state.manifolds.len());
+            }
         }
 
         summary.point_field_mask |= mask;
@@ -576,7 +641,11 @@ pub fn extract(
         });
     }
 
-    Ok(CollisionReplayExtract { state, summary })
+    Ok(CollisionReplayExtract {
+        state,
+        summary,
+        ball_floor_slot,
+    })
 }
 
 /// Read the car availability flags of one row.
@@ -964,6 +1033,36 @@ mod tests {
         ]
     }
 
+    const MAIN_FLOOR_MIN: [f32; 3] = [-87.0, -124.0, -1.0e18];
+    const MAIN_FLOOR_MAX: [f32; 3] = [87.0, 124.0, 0.0];
+    const GOAL_FLOOR_MIN: [f32; 3] = [-18.0, -121.0, -1.0e18];
+    const GOAL_FLOOR_MAX: [f32; 3] = [18.0, -102.0, 0.0];
+
+    fn static_body(min: [f32; 3], max: [f32; 3]) -> CollisionBody {
+        CollisionBody {
+            catalog_index: -1,
+            role: CollisionBodyRole::WorldStatic,
+            activation_state: 5,
+            stored_aabb_min: min,
+            stored_aabb_max: max,
+            ..CollisionBody::default()
+        }
+    }
+
+    fn manifold_at(
+        body0: i32,
+        body1: i32,
+        snapshot0: i32,
+        snapshot1: i32,
+        points: Vec<CollisionManifoldPoint>,
+    ) -> CollisionManifold {
+        CollisionManifold {
+            body0_snapshot_index: snapshot0,
+            body1_snapshot_index: snapshot1,
+            ..manifold(body0, body1, points)
+        }
+    }
+
     #[test]
     fn covered_manifolds_keep_stored_order() {
         let capture = snapshot(
@@ -1018,6 +1117,68 @@ mod tests {
         assert_eq!(extract.summary.covered_manifolds, 1);
         assert_eq!(extract.summary.skipped_manifolds, 2);
         assert!(!extract.summary.is_complete_manifold_set());
+    }
+
+    #[test]
+    fn ball_floor_slot_uses_snapshot_index_and_stored_order() {
+        // Both floors share catalog index -1. Only the main floor reserves a slot.
+        let capture = snapshot(
+            vec![
+                body(1, CollisionBodyRole::Car, 0),
+                static_body(GOAL_FLOOR_MIN, GOAL_FLOOR_MAX),
+                static_body(MAIN_FLOOR_MIN, MAIN_FLOOR_MAX),
+                body(0, CollisionBodyRole::Ball, 0xFF),
+                body(2, CollisionBodyRole::Car, 1),
+            ],
+            vec![
+                manifold_at(0, -1, 3, 1, vec![point(0.0)]),
+                manifold_at(1, 2, 0, 4, vec![point(0.0)]),
+                manifold_at(-1, 0, 2, 3, vec![point(0.0)]),
+                manifold_at(2, 0, 4, 3, vec![point(0.0)]),
+            ],
+            CollisionManifoldOrder::DispatcherStored,
+        );
+        let extract = extract(Some(&capture)).unwrap();
+        assert_eq!(extract.state.manifolds.len(), 2);
+        assert_eq!(extract.ball_floor_slot, Some(1));
+    }
+
+    #[test]
+    fn ball_floor_slot_needs_an_unambiguous_pair() {
+        let ball = body(0, CollisionBodyRole::Ball, 0xFF);
+        let floor = static_body(MAIN_FLOOR_MIN, MAIN_FLOOR_MAX);
+        let goal = static_body(GOAL_FLOOR_MIN, GOAL_FLOOR_MAX);
+        let pair = manifold_at(0, -1, 0, 1, vec![]);
+        let with_floor = || vec![ball.clone(), floor.clone()];
+        let mut two_floors = with_floor();
+        two_floors.push(floor.clone());
+        for (label, bodies, manifolds) in [
+            ("goal only", vec![ball.clone(), goal], vec![pair.clone()]),
+            ("two main floors", two_floors, vec![pair.clone()]),
+            ("no manifold", with_floor(), vec![]),
+            (
+                "duplicate pair",
+                with_floor(),
+                vec![pair, manifold_at(-1, 0, 1, 0, vec![])],
+            ),
+            (
+                "out-of-range index",
+                with_floor(),
+                vec![manifold_at(0, -1, 99, 1, vec![])],
+            ),
+            (
+                "wrong catalog index",
+                with_floor(),
+                vec![manifold_at(0, -2, 0, 1, vec![])],
+            ),
+        ] {
+            let capture = snapshot(bodies, manifolds, CollisionManifoldOrder::DispatcherStored);
+            assert_eq!(
+                extract(Some(&capture)).unwrap().ball_floor_slot,
+                None,
+                "{label}"
+            );
+        }
     }
 
     #[test]

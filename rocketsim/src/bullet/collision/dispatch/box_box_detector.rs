@@ -27,7 +27,8 @@ fn line_closest_approach(pa: Vec3A, ua: Vec3A, pb: Vec3A, ub: Vec3A) -> f32 {
     if d <= 0.0001 {
         0.0
     } else {
-        (uaub * q1 + q2) / d
+        // Bullet rounds the reciprocal before it scales the offset.
+        (uaub * q1 + q2) * (1.0 / d)
     }
 }
 
@@ -566,13 +567,13 @@ fn box_box_sat(obb1: &Obb, r1t: &Mat3A, obb2: &Obb) -> Option<Hit> {
     let q_rows = [q_rows_mat.x_axis, q_rows_mat.y_axis, q_rows_mat.z_axis];
 
     // separating axis = u_i x v_j
+    // Bullet sums the support terms in ascending axis order for each box.
+    const OTHER_AXES: [[usize; 2]; 3] = [[1, 2], [0, 2], [0, 1]];
     for (i, axis) in [Vec3A::X, Vec3A::Y, Vec3A::Z].into_iter().enumerate() {
-        let i1 = (i + 1) % 3;
-        let i2 = (i + 2) % 3;
+        let [i1, i2] = OTHER_AXES[i];
 
         for (j, r_col) in rij_cols.into_iter().enumerate() {
-            let j1 = (j + 1) % 3;
-            let j2 = (j + 2) % 3;
+            let [j1, j2] = OTHER_AXES[j];
             let n = axis.cross(r_col);
             let expr2 = obb1.extent[i1] * q_cols[j][i2]
                 + obb1.extent[i2] * q_cols[j][i1]

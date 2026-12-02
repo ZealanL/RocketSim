@@ -92,6 +92,10 @@ struct Args {
     #[arg(long, default_value = "120")]
     segment_ticks: NonZeroUsize,
 
+    /// Drop all rows before the first observed kickoff in each recording.
+    #[arg(long)]
+    from_first_kickoff: bool,
+
     /// Probe one step from the preceding logical row into this source row.
     ///
     /// Requires exactly one explicitly supplied recording.
@@ -193,6 +197,13 @@ impl Roster {
         }
         Ok(roster)
     }
+
+    fn v3_backend(&self, dodge_deadzone: f32) -> v3::V3Backend {
+        let mut backend = v3::V3Backend::with_dodge_deadzone(dodge_deadzone);
+        backend.set_bodies(&self.bodies);
+        backend.set_teams(&self.teams);
+        backend
+    }
 }
 
 #[derive(Default)]
@@ -249,6 +260,53 @@ fn measure(
     Ok(result)
 }
 
+/// Confirm extra hits by replaying the recorded step into a seed.
+///
+/// Use the same original history for every check. Apply the confirmed gates
+/// afterward so the result does not depend on which other seeds are tested.
+fn confirm_seed_hits(
+    args: &Args,
+    roster: &Roster,
+    plan: &Plan,
+    windows: &[Window],
+    history: &mut ReplayHistory,
+) -> usize {
+    let mut backend = None;
+    let mut confirmed = Vec::new();
+    for window in windows {
+        let row = &plan.ticks[window.seed];
+        if window.seed == window.run_start
+            || !history.needs_extra_hit_confirmation(window.seed, row)
+        {
+            continue;
+        }
+        let preceding_step = Window {
+            seed: window.seed - 1,
+            end: window.seed,
+            run_start: window.run_start,
+        };
+        let backend = backend.get_or_insert_with(|| roster.v3_backend(args.dodge_deadzone));
+        let result = measure(
+            plan,
+            history,
+            from_ref(&preceding_step),
+            None,
+            |seed, targets, visit| backend.replay_window(seed, targets, visit),
+        );
+        if result.is_ok_and(|m| m.imports.frames.exact == 1 && m.steps.frames.exact == 1) {
+            let hits = backend.last_step_extra_hits();
+            if hits != 0 {
+                confirmed.push((window.seed, hits));
+            }
+        }
+    }
+
+    confirmed
+        .into_iter()
+        .map(|(seed, hits)| history.confirm_extra_hits(seed, &plan.ticks[seed], hits))
+        .sum()
+}
+
 fn run_engine(
     engine: Engine,
     args: &Args,
@@ -263,9 +321,7 @@ fn run_engine(
     }
     match engine {
         Engine::V3 => {
-            let mut arena = v3::V3Backend::with_dodge_deadzone(args.dodge_deadzone);
-            arena.set_bodies(&roster.bodies);
-            arena.set_teams(&roster.teams);
+            let mut arena = roster.v3_backend(args.dodge_deadzone);
             measure(plan, history, windows, probe, |seed, targets, visit| {
                 arena.replay_window(seed, targets, visit)
             })
@@ -317,7 +373,11 @@ fn prepare(
     let sha256 = metadata::file_sha256(path)?;
     let roster = Roster::load(path, recording.info.num_cars as usize, args)?;
     let raw_rows = recording.ticks.len();
-    let plan = Plan::new(recording.ticks, args.segment_ticks);
+    let plan = if args.from_first_kickoff {
+        Plan::from_first_kickoff(recording.ticks, args.segment_ticks)?
+    } else {
+        Plan::new(recording.ticks, args.segment_ticks)
+    };
     mesh_init
         .get_or_init(|| v3::init_at(&args.mesh_dir))
         .clone()?;
@@ -340,7 +400,23 @@ fn run_recording(
         raw_rows,
         plan,
     } = prepare(path, args, mesh_init)?;
-    let history = ReplayHistory::new(&plan.ticks);
+    let mut history = ReplayHistory::new(&plan.ticks);
+    let confirmed = confirm_seed_hits(args, &roster, &plan, &plan.windows, &mut history);
+    let mut seed_notes = history.notes();
+    if confirmed != 0 {
+        seed_notes.push(format!(
+            "extra hits confirmed from preceding steps: {confirmed}"
+        ));
+    }
+    if args.from_first_kickoff {
+        seed_notes.insert(
+            0,
+            format!(
+                "first kickoff at source row {} (native frame {})",
+                plan.source_rows[0], plan.ticks[0].ball_record.physics_frame
+            ),
+        );
+    }
     let engines = args.backend.engines();
     let results = run_in_order(engines, engines.len(), |&engine| {
         (
@@ -355,7 +431,7 @@ fn run_recording(
         windows: plan.windows.len(),
         steps: plan.scored_steps(),
         exclusions: plan.exclusions().collect(),
-        seed_notes: history.notes(),
+        seed_notes,
         results,
     })
 }
@@ -368,7 +444,8 @@ fn run_step_probe(
 ) -> Result<(String, bool), String> {
     let Prepared { roster, plan, .. } = prepare(path, args, mesh_init)?;
     let window = plan.select_step_window(row)?;
-    let history = ReplayHistory::new(&plan.ticks);
+    let mut history = ReplayHistory::new(&plan.ticks);
+    let confirmed = confirm_seed_hits(args, &roster, &plan, from_ref(&window), &mut history);
     let seed_tick = &plan.ticks[window.seed];
     let target_index = window.end;
     let target_tick = &plan.ticks[target_index];
@@ -404,6 +481,13 @@ fn run_step_probe(
     )
     .unwrap();
 
+    if confirmed != 0 {
+        writeln!(
+            out,
+            "  Seed extra hits confirmed from preceding step: {confirmed}"
+        )
+        .unwrap();
+    }
     write_controls(&mut out, "Seed input history", seed_tick);
     write_controls(&mut out, "Controls for this step", target_tick);
 
@@ -742,6 +826,52 @@ mod tests {
     use std::sync::{Mutex, mpsc};
 
     use super::*;
+
+    #[test]
+    fn partycannon_replays_the_kickoff_hits_and_edge_contact() {
+        const ROW_AFTER_HITS: usize = 595;
+        const EDGE_CONTACT_ROW: usize = 776;
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        let mut recording = Recording::from_v12_file(&path).unwrap();
+        let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+        recording.ticks.truncate(EDGE_CONTACT_ROW + 1);
+        let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+        v3::init();
+        let mut history = ReplayHistory::new(&plan.ticks);
+        let open_loop = run_engine(
+            Engine::V3,
+            &args,
+            &roster,
+            &plan,
+            &history,
+            &plan.windows,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            open_loop.steps.frames.exact,
+            plan.scored_steps(),
+            "{:?}",
+            open_loop.steps
+        );
+
+        // A fresh seed after the ball wakes must not repeat the two hits.
+        // The edge contact must also match from a fresh seed.
+        for (row, hits) in [(ROW_AFTER_HITS, 2), (EDGE_CONTACT_ROW, 0)] {
+            let probe = plan.select_step_window(row).unwrap();
+            let windows = from_ref(&probe);
+            assert_eq!(
+                confirm_seed_hits(&args, &roster, &plan, windows, &mut history),
+                hits,
+                "confirmed hits for the probe at row {row}"
+            );
+            let reseeded =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(reseeded.steps.frames.exact, 1, "{:?}", reseeded.steps);
+        }
+    }
 
     #[test]
     fn workers_overlap_and_results_follow_input_order() {

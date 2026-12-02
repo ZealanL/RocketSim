@@ -68,6 +68,7 @@ impl TickRotation {
 }
 
 pub(super) struct FlipPhase {
+    is_flipping_at_start: bool,
     pub(super) prev_is_flipping: bool,
     pub(super) prev_flip_time: f32,
     ended: bool,
@@ -98,7 +99,7 @@ impl Car {
         // speed overshoot in the physics body.
         self.copy_tick_start_motion(rb);
 
-        if !self.state.is_auto_flipping {
+        if !self.state.is_auto_flipping && !self.flip_zdamp_active() {
             reproject_car_velocities(rb);
         }
     }
@@ -118,6 +119,15 @@ impl Car {
         self.state.phys.ang_vel = rb.ang_vel;
     }
 
+    /// True when the ongoing-flip vertical damping applies this tick.
+    fn flip_zdamp_active(&self) -> bool {
+        !self.state.is_demoed
+            && !self.state.cache.is_on_ground
+            && self.state.is_flipping
+            && (car_consts::flip::Z_DAMP_START..=car_consts::flip::TORQUE_TIME)
+                .contains(&self.state.flip_time)
+    }
+
     /// Apply ongoing-flip vertical damping before wheel updates.
     /// Keep flip timers unchanged until the per-car update.
     pub(crate) fn apply_flip_zdamp_prepass(
@@ -125,13 +135,7 @@ impl Car {
         collision_world: &mut DiscreteDynamicsWorld,
         car_mass: f32,
     ) {
-        if self.state.is_demoed || self.state.cache.is_on_ground || !self.state.is_flipping {
-            return;
-        }
-
-        if !(car_consts::flip::Z_DAMP_START..=car_consts::flip::TORQUE_TIME)
-            .contains(&self.state.flip_time)
-        {
+        if !self.flip_zdamp_active() {
             return;
         }
 
@@ -145,6 +149,11 @@ impl Car {
                 rb.lin_vel.z += impulse * inv_mass;
             }
         }
+
+        // Native clamps after the z-damp. The tick-start quantization can put
+        // the speed just above the cap. Keep that value for the damp, as the
+        // reference does, then clamp the body.
+        reproject_car_velocities(rb);
     }
 
     /// Reuse the first velocity snap while the body still has that velocity.
@@ -372,8 +381,8 @@ impl Car {
         jump_pressed: bool,
         forward_speed_uu: f32,
     ) -> (FlipPhase, Vec3A) {
-        // Capture the tick-start flip phase before landing clears it. The
-        // auto-flip press gate uses the phase the tick started with.
+        // The auto-flip and auto-roll gates need the state before landing
+        // can clear the flip.
         let tick_start_is_flipping = self.state.is_flipping;
 
         if self.state.cache.is_on_ground {
@@ -408,6 +417,7 @@ impl Car {
 
         (
             FlipPhase {
+                is_flipping_at_start: tick_start_is_flipping,
                 prev_is_flipping,
                 prev_flip_time,
                 ended: flip_ended,
@@ -443,19 +453,24 @@ impl Car {
             );
         }
 
-        // Skip auto-roll on the tick a flip ends.
-        // The car still counts as flipping for auto-roll on its last flip tick.
-        // Auto-roll counts last tick's world-contact wheels only.
+        // Skip auto-roll for the full tick in which a flip starts or ends.
+        // Count only the wheels that touched the world last tick.
         let world_wheels = usize::from(self.state.cache.world_wheels_prev);
 
         if quant_throttle != 0.0
             && !self.config.three_wheels()
             && !self.state.is_flipping
+            && !flip.is_flipping_at_start
             && !flip.ended
             && world_wheels < 4
             && (world_wheels > 0 || self.state.cache.world_contact_normal.is_some())
         {
-            self.update_auto_roll(rb, world_wheels, &mut cached_upwards_dir);
+            linear_force += self.update_auto_roll(
+                rb,
+                world_wheels,
+                &mut cached_upwards_dir,
+                config.mutators.car_mass,
+            );
         }
 
         self.state.cache.world_contact_normal = None;

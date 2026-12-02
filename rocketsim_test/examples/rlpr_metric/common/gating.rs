@@ -45,7 +45,7 @@ pub enum ExtraFiring {
 /// so 0 can only be the engine's never-touched encoding here. Confirmed on
 /// the v9 re-recordings: `is_touching_ball` matches touch frame == physics
 /// frame - 1 with zero mismatches, and same-frame touches occur as well.
-fn touch_recent(last_touch_frame: u32, phys_frame: u32) -> bool {
+pub fn touch_recent(last_touch_frame: u32, phys_frame: u32) -> bool {
     last_touch_frame != 0
         && last_touch_frame != TOUCH_FRAME_UNKNOWN
         && last_touch_frame <= phys_frame

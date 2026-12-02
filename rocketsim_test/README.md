@@ -79,6 +79,13 @@ cargo run --locked --release -p rocketsim_test --example rlpr_metric
 With no paths, the report uses filename order. Pass one or more paths to run
 only those recordings, in the order given.
 
+Use `--from-first-kickoff` after `--` to discard the opening prefix. The
+first complete active row with an untouched ball after an inactive round
+becomes the replay seed. If the recording has no such kickoff, the run
+reports an error. The discarded rows do not contribute to seed history or
+scores. The report counts the excluded transitions as `before_first_kickoff`.
+`--step-row` still uses row numbers from the original recording.
+
 Each bundled recording has a `<filename>.metadata.json` sidecar. The sidecar
 has `schema_version: 1`, `recording_sha256`, `car_bodies`, and `car_teams`.
 The team lists follow the car slots in the recording. The hash covers the
@@ -154,9 +161,9 @@ cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
 
 The probe reports which controls drove the step. It shows captured wheel
 contacts and impulse records beside each backend's differing motion fields.
-The captured result and its impulses do not change the seed or the step.
-Use `--backend both` and `--rocketgpu-worker` to compare both outputs with
-the same capture.
+The motion and impulses of the scored target do not change the seed or the
+step. Use `--backend both` and `--rocketgpu-worker` to compare both outputs
+with the same capture.
 
 ### State a seed cannot restore
 
@@ -174,9 +181,21 @@ a completed flip. An unknown prefix cannot always distinguish it from a
 double jump.
 
 RocketSim v3 restores supported dynamic contact geometry and ball interpolation
-state. RocketGPU does not restore these fields. Neither adapter restores static
-shape identity, solver history, or prior pad membership. Exact seed motion
-checks do not prove that the internal state matches.
+state. A verified snapshot can also locate the ball's main-floor manifold in
+the dispatcher order. The seed keeps that slot empty, for awake and sleeping
+balls. The next collision dispatch can fill it without changing the solve
+order. RocketSim v3 does not import recorded static contact points. RocketGPU
+does not restore these contact or interpolation fields.
+
+An extra hit can be hard to identify when the ball touches the world or more
+than one car. For a seed with a recent touch and an unknown hit gate,
+RocketSim v3 can replay the preceding step. Both the import and the step
+must match the capture bit for bit. The step must apply a nonzero extra hit
+for the car with the recorded touch. Both adapters then restore its hit gate.
+This check ends at the seed and does not use the scored target.
+
+Neither adapter restores solver history or prior pad membership. Exact seed
+motion does not prove that the internal state matches.
 
 The [RocketGPU full-state suite](https://github.com/thecosmicskye/RocketGPU-fullstate-suite)
 starts from internal checkpoints. Its exact counts do not predict an RLPR score.

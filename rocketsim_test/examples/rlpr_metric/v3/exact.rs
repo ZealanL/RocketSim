@@ -15,8 +15,9 @@
 //! - the derived pad cooldowns, keyed by pad position;
 //! - the inferred extra-hit and bump-cooldown gates at or before the seed row.
 //!
-//! Only recorded state at or before the seed row is read. No future row and no
-//! stepped tick is used.
+//! Seed restoration uses only recording rows at or before the seed. The
+//! caller can confirm an ambiguous extra hit with an exact replay of the step
+//! that ends at the seed. It does not replay past the seed for confirmation.
 //!
 //! # Logical timeline
 //!
@@ -44,7 +45,7 @@ use std::{array::from_fn, path::Path};
 
 use glam::Vec3A;
 use rocketsim::{
-    Arena, ArenaConfig, BallState, CarBodyConfig, CarState, GameMode, PhysState, Team,
+    Arena, ArenaConfig, ArenaEvent, BallState, CarBodyConfig, CarState, GameMode, PhysState, Team,
     consts::{TICK_RATE, TICK_TIME},
 };
 use rocketsim_test::rlpr::tick_record::TickRecord;
@@ -59,7 +60,7 @@ use super::{
 };
 use crate::common::{
     BUMP_COOLDOWN_TICKS, BumpEvent, ExtraFiring, ReplayBackend, compute_bump_events,
-    compute_extra_firings, jump_hold_broken_at,
+    compute_extra_firings, jump_hold_broken_at, touch_recent,
 };
 
 /// Seed for one replay window.
@@ -85,7 +86,8 @@ pub struct ReplaySeed<'a> {
 /// Prefix-derived replay data for one deduplicated recording.
 ///
 /// Build once per recording, then call [`ReplayHistory::seed`] for each window.
-/// The type reads the recording only. It does not step the simulation.
+/// This type does not step the simulation. A caller can confirm ambiguous
+/// extra hits by replaying a transition that ends at the seed.
 pub struct ReplayHistory {
     car_history: Vec<CarHistoryTable>,
     pad_history: PadReplay,
@@ -153,6 +155,42 @@ impl ReplayHistory {
     #[must_use]
     pub fn notes(&self) -> Vec<String> {
         self.notes.clone()
+    }
+
+    /// Whether the seed has a recent ball touch that lacks extra-hit evidence.
+    pub fn needs_extra_hit_confirmation(&self, seed: usize, row: &TickRecord) -> bool {
+        row.car_records
+            .iter()
+            .zip(&self.firings[seed])
+            .any(|(car, firing)| {
+                *firing == ExtraFiring::Unknown
+                    && car.is_available()
+                    && touch_recent(car.last_ball_touch_frame, car.phys.physics_frame)
+            })
+    }
+
+    /// Apply extra hits confirmed by an exact replay into the seed.
+    ///
+    /// Each bit names one recording slot. Only add hits with a recorded
+    /// recent touch. Do not replace a gate that is already known.
+    pub fn confirm_extra_hits(&mut self, seed: usize, row: &TickRecord, hits: u8) -> usize {
+        let mut count = 0;
+        for (slot, (car, firing)) in row
+            .car_records
+            .iter()
+            .zip(&mut self.firings[seed])
+            .enumerate()
+        {
+            if hits & (1 << slot) != 0
+                && *firing == ExtraFiring::Unknown
+                && car.is_available()
+                && touch_recent(car.last_ball_touch_frame, car.phys.physics_frame)
+            {
+                *firing = ExtraFiring::Fire;
+                count += 1;
+            }
+        }
+        count
     }
 
     /// Build the seed at one logical row.
@@ -543,11 +581,31 @@ impl V3Backend {
         let Ok(extract) = extract_for_row_with_availability(row, &available) else {
             return;
         };
-        let _ = rocketsim_test::replay::collision::apply(
+        let _ = rocketsim_test::replay::collision::apply_seed(
             &mut self.arena,
             &self.car_ids,
             &extract.state,
+            extract.ball_floor_slot,
         );
+    }
+
+    /// Each bit gives the recording slot of a car that added an extra hit.
+    pub fn last_step_extra_hits(&self) -> u8 {
+        self.arena
+            .get_last_step_events()
+            .iter()
+            .fold(0, |mask, event| {
+                let ArenaEvent::CarHitBall(hit) = event else {
+                    return mask;
+                };
+                if hit.extra_hit_vel != Vec3A::ZERO
+                    && let Some(slot) = self.car_ids.iter().position(|&id| id == Some(hit.car_idx))
+                {
+                    mask | (1 << slot)
+                } else {
+                    mask
+                }
+            })
     }
 
     /// Read the available cars in recording-slot order, then the ball.
