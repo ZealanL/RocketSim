@@ -989,6 +989,110 @@ mod tests {
     }
 
     #[test]
+    fn partycannon_replays_two_car_hit_on_sleeping_ball() {
+        const SEED: usize = 21511;
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        let mut recording = Recording::from_v12_file(&path).unwrap();
+        let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+        let length = args.segment_ticks.get();
+        recording.ticks.truncate(SEED + length + 1);
+        let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+        let window = plan
+            .windows
+            .iter()
+            .find(|window| plan.source_rows[window.seed] == SEED)
+            .unwrap();
+        assert_eq!(window.end - window.seed, length);
+
+        v3::init();
+        let mut history = ReplayHistory::new(&plan.ticks);
+        let windows = from_ref(window);
+        confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
+        confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
+        let result =
+            run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+        assert_eq!(result.steps.frames.exact, length, "{:?}", result.steps);
+    }
+
+    #[test]
+    #[ignore]
+    fn trace_party_windows() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
+        let args = Args::parse_from([
+            "rlpr_metric",
+            "--from-first-kickoff",
+            "--mesh-dir",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../collision_meshes"),
+        ]);
+        let Prepared { roster, plan, .. } = prepare(&path, &args, &OnceLock::new()).unwrap();
+        let mut history = ReplayHistory::new(&plan.ticks);
+        confirm_seed_bumps(&args, &roster, &plan, &plan.windows, &mut history);
+        confirm_seed_hits(&args, &roster, &plan, &plan.windows, &mut history);
+        let mut backend = roster.v3_backend(args.dodge_deadzone);
+        let detail = std::env::var("RLPR_TRACE_WINDOW")
+            .ok()
+            .map(|row| row.parse::<usize>().unwrap());
+        let mut losses = Vec::new();
+        for window in &plan.windows {
+            let mut details = String::new();
+            let mut first = true;
+            let mut probe = |index: usize, states: &[PhysState]| {
+                if index == window.seed || !first {
+                    return;
+                }
+                let row = plan.source_rows[index];
+                let mut score = Score::default();
+                score.record(row, &plan.ticks[index], states).unwrap();
+                if score.frames.exact != 0 {
+                    return;
+                }
+                first = false;
+                writeln!(details, "first mismatch at {row}").unwrap();
+                write_controls(&mut details, "target controls", &plan.ticks[index]);
+                write_motion_diffs(&mut details, &plan.ticks[index], states);
+                for (slot, car) in plan.ticks[index].car_records.iter().enumerate() {
+                    write_impulses(&mut details, &format!("target car {slot}"), &car.phys);
+                }
+                write_impulses(&mut details, "target ball", &plan.ticks[index].ball_record);
+            };
+            let seed = plan.source_rows[window.seed];
+            let result = measure(
+                &plan,
+                &history,
+                from_ref(window),
+                (detail == Some(seed)).then_some(&mut probe as ProbeVisitor<'_>),
+                |seed, targets, visit| backend.replay_window(seed, targets, visit),
+            )
+            .unwrap();
+            if detail == Some(seed) {
+                print!("{details}");
+            }
+            let loss = window.end - window.seed - result.steps.frames.exact;
+            if loss != 0 {
+                losses.push((
+                    loss,
+                    seed,
+                    plan.source_rows[window.end],
+                    plan.source_rows[window.run_start],
+                    result.steps,
+                ));
+            }
+        }
+        losses.sort_by_key(|&(loss, seed, _, _, _)| (std::cmp::Reverse(loss), seed));
+        for (loss, seed, end, start, steps) in losses {
+            let diffs = steps
+                .first_mismatches()
+                .map(|diff| diff.to_string())
+                .collect::<Vec<_>>()
+                .join("; ");
+            println!("loss {loss:3}, seed {seed} end {end} run start {start}: {diffs}");
+        }
+    }
+
+    #[test]
     fn workers_overlap_and_results_follow_input_order() {
         let (send, receive) = mpsc::sync_channel(0);
         let receive = Mutex::new(receive);

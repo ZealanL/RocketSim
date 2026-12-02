@@ -413,6 +413,18 @@ impl DiscreteDynamicsWorld {
             ball_idx,
         );
 
+        if ball_woke {
+            // Include the ball's deferred static manifolds in the island sort.
+            // Appending them after the sort can change the order of car contacts.
+            let world = &mut self.collision_world;
+            world.broadphase_pair_cache.dispatch_static_pairs_for_body(
+                &world.collision_objs,
+                &mut world.dispatcher1,
+                ball_idx,
+                contact_added_callback,
+            );
+        }
+
         let dynamic_pairs = self
             .collision_world
             .broadphase_pair_cache
@@ -424,18 +436,6 @@ impl DiscreteDynamicsWorld {
             &self.collision_world.dispatcher1.persistent_manifolds,
             &mut self.collision_world.dispatcher1.active_manifolds,
         );
-
-        if ball_woke {
-            // Add the ball's deferred static pairs after sorting. Adding a
-            // manifold before the island sort can reorder the car contacts.
-            let world = &mut self.collision_world;
-            world.broadphase_pair_cache.dispatch_static_pairs_for_body(
-                &world.collision_objs,
-                &mut world.dispatcher1,
-                ball_idx,
-                contact_added_callback,
-            );
-        }
 
         // The fast solver processes one synthetic velocity row. A puck can
         // have multiple normal rows that must support it at the same time.
