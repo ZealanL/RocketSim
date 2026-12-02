@@ -92,7 +92,7 @@ struct Args {
     #[arg(long, default_value = "120")]
     segment_ticks: NonZeroUsize,
 
-    /// Print the first step of the window that contains an original source row.
+    /// Probe one step from the preceding logical row into this source row.
     ///
     /// Requires exactly one explicitly supplied recording.
     #[arg(long, value_name = "ROW")]

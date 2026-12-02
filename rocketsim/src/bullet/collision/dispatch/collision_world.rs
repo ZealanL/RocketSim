@@ -10,7 +10,7 @@ use crate::{
             broadphase::GridBroadphase,
             narrowphase::persistent_manifold::{CONTACT_BREAKING_THRESHOLD, ContactAddedCallback},
         },
-        dynamics::rigid_body::{CollisionFlags, RigidBody, RigidBodyUpdateInfo},
+        dynamics::rigid_body::{ActivationState, CollisionFlags, RigidBody, RigidBodyUpdateInfo},
         linear_math::AffineExt,
     },
     shared::QuadRayInfo,
@@ -152,31 +152,50 @@ impl CollisionWorld {
         broadphase_pair_cache.reconcile_plane_pairs(dynamic_handles, dispatcher1);
     }
 
+    /// Dispatch collision pairs. Return true if a car contact woke the ball.
     pub fn perform_discrete_collision_detection<T: ContactAddedCallback>(
         &mut self,
         contact_added_callback: &mut T,
         dynamic_body_idcs: &[usize],
-    ) {
+        ball_idx: usize,
+    ) -> bool {
         self.dispatcher1
             .begin_dispatch_bounds(self.collision_objs.len());
         self.update_aabbs_impl::<true>(dynamic_body_idcs);
 
-        // The discrete world already keeps the dynamic bodies in a list.
-        // A single ball body selects the static contact order. Do not scan
-        // every static body to find that out.
-        let ball_only_ball_idx = match dynamic_body_idcs {
-            [body_idx] if self.collision_objs[*body_idx].user_idx == UserInfoType::Ball => {
-                Some(*body_idx)
-            }
-            _ => None,
-        };
-
-        self.dispatcher1.dispatch_all_collision_pairs(
-            &self.collision_objs,
-            &mut self.broadphase_pair_cache,
+        let ball_only_ball_idx = (dynamic_body_idcs == [ball_idx]).then_some(ball_idx);
+        let Self {
+            collision_objs,
+            dispatcher1,
+            broadphase_pair_cache,
+        } = self;
+        dispatcher1.dispatch_all_collision_pairs(
+            collision_objs,
+            broadphase_pair_cache,
             ball_only_ball_idx,
             contact_added_callback,
         );
+
+        // Wake the ball after prediction so the touch tick has no gravity or
+        // damping. The caller dispatches its static pairs before the solve.
+        let ball_woke = ball_only_ball_idx.is_none()
+            && collision_objs[ball_idx].activation_state() == ActivationState::Sleeping
+            && dispatcher1.active_manifolds.iter().any(|&index| {
+                let contact = &dispatcher1.persistent_manifolds[index];
+                let other = if contact.body0_idx == ball_idx {
+                    contact.body1_idx
+                } else if contact.body1_idx == ball_idx {
+                    contact.body0_idx
+                } else {
+                    return false;
+                };
+                !contact.point_cache.is_empty()
+                    && collision_objs[other].user_idx == UserInfoType::Car
+            });
+        if ball_woke {
+            collision_objs[ball_idx].force_activate();
+        }
+        ball_woke
     }
 
     pub(crate) fn quad_ray_test<T: QuadRayResultCallback>(

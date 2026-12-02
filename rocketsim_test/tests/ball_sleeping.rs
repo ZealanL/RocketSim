@@ -573,3 +573,45 @@ fn car_contact_wakes_sleeping_ball_without_meshes() {
     }
     panic!("car contact did not wake the sleeping ball");
 }
+
+#[test]
+fn sleeping_ball_solves_floor_contact_on_first_touch() {
+    ensure_collision_meshes();
+    let mut arena = Arena::new_with_config(ArenaConfig::new(GameMode::Soccar).with_rng_seed(0));
+    let mut ball = BallState::DEFAULT;
+    ball.phys.pos = Vec3A::new(0.0, 0.0, 92.75);
+    ball.activation_state = ActivationState::Sleeping;
+    arena.set_ball_state(ball);
+
+    let car_idx = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
+    let mut car = *arena.get_car_state(car_idx);
+    car.phys.pos = Vec3A::new(130.0, 128.0, 92.75);
+    car.phys.rot_mat = Mat3A::IDENTITY;
+    car.phys.vel = Vec3A::ZERO;
+    arena.seed_car_state(car_idx, car);
+    arena.step_tick();
+    assert_eq!(
+        arena.get_ball_state().activation_state,
+        ActivationState::Sleeping
+    );
+
+    // Move the chassis into contact while the ball is still on the floor.
+    car.phys.pos = Vec3A::new(0.0, 120.0, 92.75);
+    arena.seed_car_state(car_idx, car);
+    let events = arena.step_tick();
+    let car_hits = events
+        .iter()
+        .filter(|e| matches!(e, ArenaEvent::CarHitBall(_)))
+        .count();
+    assert_eq!(car_hits, 1, "dispatch the car-ball contact once");
+    assert!(
+        events
+            .iter()
+            .any(|e| { matches!(e, ArenaEvent::BallHitWorld(hit) if hit.contact_normal.z > 0.99) }),
+        "the floor must respond on the touch tick"
+    );
+    assert_ne!(
+        arena.get_ball_state().activation_state,
+        ActivationState::Sleeping
+    );
+}

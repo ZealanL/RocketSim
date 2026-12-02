@@ -35,9 +35,14 @@
 //!
 //! This model is scoped to RLPR v12 on build 56b4. It is not a native field
 //! proof. If a counter jumps by more than two or wraps, this module starts a
-//! new baseline. A capture frame gap does not erase an observed pickup, because
-//! the pad clock continues in real time. A pickup before the pad history start
+//! new baseline. A capture frame gap does not erase an observed pickup. The
+//! pad clock continues in real time. A pickup before the current pad history
 //! is `Unknown`.
+//!
+//! The first usable counter can be odd if the capture starts during cooldown.
+//! The pickup time is unknown. Use the first observation as the latest
+//! possible pickup time. This keeps the pad unavailable at the seed but can
+//! delay its simulated respawn.
 //!
 //! # Timing
 //!
@@ -169,7 +174,7 @@ pub enum PadAvailability {
     Active,
     /// The pad is in a derived cooldown.
     Cooldown {
-        /// Derived cooldown that remains at the queried row, in seconds.
+        /// Upper bound on the remaining cooldown in seconds.
         remaining_s: f32,
     },
     /// The row does not prove the pad state. Do not change the Arena.
@@ -358,7 +363,9 @@ impl Display for PadRestoreReport {
 /// Event kinds that the counter model accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PadEventKind {
-    /// Tracking restarted. No history is valid before this row.
+    /// First usable observation. The counter can already be odd.
+    Initial,
+    /// An unrecognized counter change. The timing is not usable.
     Reset,
     /// The counter changed to an odd value.
     Pickup,
@@ -375,8 +382,8 @@ struct PadEvent {
     frame: Option<u64>,
     /// Earliest frame where the event can have occurred.
     ///
-    /// The value is the previous observed frame plus one. Without a previous
-    /// observation it is `frame`.
+    /// The value is the previous observed frame plus one. An initial
+    /// observation has no lower bound on the frame of the pickup.
     earliest_frame: Option<u64>,
     counter: Option<u8>,
     delay_s: f32,
@@ -442,10 +449,10 @@ impl PadTrack {
             self.events.push(PadEvent {
                 row,
                 frame: Some(frame),
-                earliest_frame: Some(frame),
+                earliest_frame: None,
                 counter: Some(counter),
                 delay_s,
-                kind: PadEventKind::Reset,
+                kind: PadEventKind::Initial,
             });
             self.previous_frame = Some(frame);
             self.previous_counter = Some(counter);
@@ -559,7 +566,9 @@ impl PadReplay {
                 track.observe(row, frame, pad, sim_positions[track.sim_idx]);
                 if track.events.len() > before {
                     match track.events.last().map(|event| event.kind) {
-                        Some(PadEventKind::Reset) => replay.coverage.resets += 1,
+                        Some(PadEventKind::Initial | PadEventKind::Reset) => {
+                            replay.coverage.resets += 1;
+                        }
                         Some(PadEventKind::Pickup | PadEventKind::Respawn) => {
                             replay.coverage.events += 1;
                         }
@@ -673,7 +682,7 @@ impl PadReplay {
             });
         }
         match event.kind {
-            PadEventKind::Pickup => {}
+            PadEventKind::Initial | PadEventKind::Pickup => {}
             PadEventKind::Respawn => {
                 return PadAvailability::Unknown(PadUnknown::CounterConflict);
             }
@@ -690,7 +699,7 @@ impl PadReplay {
             return PadAvailability::Unknown(PadUnknown::DelayMismatch);
         }
 
-        let (Some(event_frame), Some(earliest_frame)) = (event.frame, event.earliest_frame) else {
+        let Some(event_frame) = event.frame else {
             return PadAvailability::Unknown(PadUnknown::MissingFrame);
         };
         if frame < event_frame {
@@ -698,12 +707,12 @@ impl PadReplay {
         }
 
         let delay_ticks = (track.expected_delay_s * TICK_RATE).round() as u64;
-        // The value uses the visible change row. The safety predicate uses the
-        // earliest possible event frame, which covers a lost row at the event.
         let elapsed_ticks = frame - event_frame;
-        let max_age_ticks = frame - earliest_frame;
+        // Check for the cooldown boundary using the earliest possible pickup
+        // frame. For an initial odd counter, check only the observed interval.
+        let observed_age_ticks = frame - event.earliest_frame.unwrap_or(event_frame);
         let guard = u64::from(PAD_BOUNDARY_GUARD_TICKS);
-        if max_age_ticks + guard >= delay_ticks {
+        if observed_age_ticks + guard >= delay_ticks {
             return PadAvailability::Unknown(if elapsed_ticks > delay_ticks + guard {
                 PadUnknown::StalePickup
             } else {
@@ -711,8 +720,8 @@ impl PadReplay {
             });
         }
 
-        // The counter is odd and well inside the cooldown. Report the larger
-        // remaining value. It never claims availability too early.
+        // Use the latest possible pickup frame. This can delay respawn but
+        // does not make the pad available early.
         let remaining_ticks = delay_ticks - elapsed_ticks;
         PadAvailability::Cooldown {
             remaining_s: remaining_ticks as f32 * TICK_TIME,
@@ -1253,6 +1262,31 @@ mod tests {
             PadAvailability::Cooldown {
                 remaining_s: 478.0 * TICK_TIME
             }
+        );
+    }
+
+    #[test]
+    fn initial_odd_counter_seeds_cooldown_without_a_pickup_row() {
+        let ticks = timeline(&[(100, 1, 0), (160, 1, 0), (200, 2, 0)]);
+        let replay = PadReplay::build(&ticks, &configs());
+
+        assert_eq!(
+            replay.state_at(&ticks, 0)[0],
+            PadAvailability::Cooldown { remaining_s: 4.0 }
+        );
+        assert_eq!(
+            replay.state_at(&ticks, 1)[0],
+            PadAvailability::Cooldown {
+                remaining_s: 420.0 * TICK_TIME
+            }
+        );
+        assert_eq!(replay.state_at(&ticks, 2)[0], PadAvailability::Active);
+
+        let prefix = &ticks[..2];
+        let prefix_replay = PadReplay::build(prefix, &configs());
+        assert_eq!(
+            prefix_replay.state_at(prefix, 1),
+            replay.state_at(&ticks, 1)
         );
     }
 

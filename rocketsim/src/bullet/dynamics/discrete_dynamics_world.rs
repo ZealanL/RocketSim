@@ -382,15 +382,19 @@ impl DiscreteDynamicsWorld {
         self.collision_world.dispatcher1.persistent_manifolds.len()
     }
 
-    fn internal_single_step_simulation<T: ContactAddedCallback>(
+    pub fn step_simulation<T: ContactAddedCallback>(
         &mut self,
         time_step: f32,
+        ball_idx: usize,
         contact_added_callback: &mut T,
     ) {
         self.predict_unconstraint_motion(time_step);
 
-        self.collision_world
-            .perform_discrete_collision_detection(contact_added_callback, &self.dynamic_body_idcs);
+        let ball_woke = self.collision_world.perform_discrete_collision_detection(
+            contact_added_callback,
+            &self.dynamic_body_idcs,
+            ball_idx,
+        );
 
         let dynamic_pairs = self
             .collision_world
@@ -404,6 +408,18 @@ impl DiscreteDynamicsWorld {
             &mut self.collision_world.dispatcher1.active_manifolds,
         );
 
+        if ball_woke {
+            // Add the ball's deferred static pairs after sorting. Adding a
+            // manifold before the island sort can reorder the car contacts.
+            let world = &mut self.collision_world;
+            world.broadphase_pair_cache.dispatch_static_pairs_for_body(
+                &world.collision_objs,
+                &mut world.dispatcher1,
+                ball_idx,
+                contact_added_callback,
+            );
+        }
+
         // The fast solver processes one synthetic velocity row. A puck can
         // have multiple normal rows that must support it at the same time.
         let single_ball = self.ball_only && self.dynamic_body_idcs.len() == 1;
@@ -414,13 +430,5 @@ impl DiscreteDynamicsWorld {
         };
         self.solve_constraints(time_step);
         self.integrate_and_update_activation(time_step);
-    }
-
-    pub fn step_simulation<T: ContactAddedCallback>(
-        &mut self,
-        time_step: f32,
-        contact_added_callback: &mut T,
-    ) {
-        self.internal_single_step_simulation(time_step, contact_added_callback);
     }
 }

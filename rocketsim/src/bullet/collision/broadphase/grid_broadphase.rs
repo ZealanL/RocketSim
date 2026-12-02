@@ -436,6 +436,35 @@ impl GridBroadphase {
         );
     }
 
+    /// Dispatch the static pairs that the first pass skipped for a sleeping body.
+    pub(crate) fn dispatch_static_pairs_for_body<T: ContactAddedCallback>(
+        &self,
+        collision_objs: &[RigidBody],
+        dispatcher: &mut CollisionDispatcher,
+        body_idx: usize,
+        contact_added_callback: &mut T,
+    ) {
+        let body_handle = collision_objs[body_idx].get_broadphase_handle();
+        let handles = self.axis_sweep.handles();
+        for pair in self.axis_sweep.retained_pairs() {
+            let other = if pair.proxy0 == body_handle {
+                pair.proxy1
+            } else if pair.proxy1 == body_handle {
+                pair.proxy0
+            } else {
+                continue;
+            };
+            if collision_objs[handles[other].client_obj_idx as usize].is_static_obj() {
+                dispatcher.near_callback_with_cached_bounds(
+                    collision_objs,
+                    &handles[pair.proxy0],
+                    &handles[pair.proxy1],
+                    contact_added_callback,
+                );
+            }
+        }
+    }
+
     /// Refresh dynamic-plane pairs using exact plane bounds.
     pub(crate) fn reconcile_plane_pairs(
         &mut self,

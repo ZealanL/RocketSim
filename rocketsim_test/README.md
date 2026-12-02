@@ -144,7 +144,8 @@ Finite mismatches are results, not errors.
 Pass the zero-based row from a `First step mismatch` line to `--step-row`.
 Supply one recording. The probe seeds from the preceding logical row and
 runs one step. It keeps the recorded prefix and rejects rows that do not
-score.
+score. A probe can match a row that differed in a longer window. It starts
+from a fresh seed, not from the simulated state in that window.
 
 ```sh
 cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
@@ -166,9 +167,11 @@ normals for sticky force and auto-roll. New wheel casts still control
 suspension and friction.
 
 The adapters use captured inertia and ball sleep where supported. They infer
-pad cooldowns and some timers. An observed flip in the prefix can identify a
-completed flip. An unknown prefix cannot always distinguish it from a double
-jump.
+pad cooldowns and car timers. If the first usable pad counter is odd, the
+seed uses an upper bound on the remaining cooldown. This prevents an early
+pickup but can delay a respawn. An observed flip in the prefix can identify
+a completed flip. An unknown prefix cannot always distinguish it from a
+double jump.
 
 RocketSim v3 restores supported dynamic contact geometry and ball interpolation
 state. RocketGPU does not restore these fields. Neither adapter restores static

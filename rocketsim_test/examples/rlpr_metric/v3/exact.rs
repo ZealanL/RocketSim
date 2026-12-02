@@ -73,9 +73,10 @@ pub struct ReplaySeed<'a> {
     pub cars: Vec<CarState>,
     /// Recorded shared ball state.
     pub ball: BallState,
-    /// Known pad cooldowns as `(position, seconds remaining)`.
+    /// Derived pad cooldowns as `(position, seconds remaining)`.
     ///
-    /// An active pad has a zero cooldown. An unknown pad is absent.
+    /// An active pad has a zero cooldown. A positive value is an upper bound.
+    /// A pad with unknown availability is absent.
     pub pads: Vec<(Vec3A, f32)>,
     /// Logical seed row.
     pub row: &'a TickRecord,
@@ -262,7 +263,7 @@ impl ReplayHistory {
         state
     }
 
-    /// Known pad cooldowns at one logical row, keyed by pad position.
+    /// Derive pad cooldowns at the seed, keyed by pad position.
     fn seed_pads(&self, ticks: &[TickRecord], seed: usize) -> Vec<(Vec3A, f32)> {
         let states = self.pad_history.state_at(ticks, seed);
         let mut pads = Vec::new();

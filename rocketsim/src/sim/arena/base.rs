@@ -1052,8 +1052,11 @@ impl Arena {
         self.contact_tracker.set_ball_only(ball_only);
         self.bullet_world.set_ball_only(ball_only);
 
-        self.bullet_world
-            .step_simulation(TICK_TIME, &mut self.contact_tracker);
+        self.bullet_world.step_simulation(
+            TICK_TIME,
+            self.ball.rigid_body_idx,
+            &mut self.contact_tracker,
+        );
 
         if ball_only {
             let contact_count = self.contact_tracker.num_ball_world_records();
