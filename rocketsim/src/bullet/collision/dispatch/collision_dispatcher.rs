@@ -3,8 +3,7 @@ use glam::Affine3A;
 use super::{
     collision_obj_wrapper::RigidBodyWrapper,
     compound_collision_alg, convex_concave_collision_alg, convex_plane_collision_alg,
-    obb_obb_collision_alg::{self, CompoundPairBounds},
-    sphere_concave_collision_alg,
+    obb_obb_collision_alg, sphere_concave_collision_alg,
     sphere_obb_collision_alg::{self, SphereCompoundBounds},
 };
 use crate::{
@@ -28,9 +27,8 @@ use crate::{
 #[derive(Clone)]
 pub struct CollisionDispatcher {
     pub persistent_manifolds: Vec<PersistentManifold>,
-    /// Indices into `persistent_manifolds` with contacts this tick.
-    /// Pushed in pair-processing order, so the solver sees the same
-    /// contact order as the old per-tick manifold clones.
+    /// Indices into `persistent_manifolds` visited during this dispatch.
+    /// Empty manifolds affect the island sort but add no solver rows.
     pub active_manifolds: Vec<usize>,
     /// Dense index from ordered body pair to manifold index plus one.
     /// Zero means that the pair has no retained manifold.
@@ -280,8 +278,7 @@ impl CollisionDispatcher {
         col_obj_a: &'a RigidBody,
         col_obj_b: &'a RigidBody,
     ) -> Option<(&'a RigidBody, &'a CompoundShape, &'a RigidBody)> {
-        // `Compound` versus `Compound` keeps the OBB-OBB path. The native
-        // compound child cleanup is recovered only for one compound side.
+        // The compound-compound path checks both child AABBs separately.
         let is_other = |shape: &CollisionShapes| {
             !matches!(
                 shape,
@@ -347,6 +344,31 @@ impl CollisionDispatcher {
         aabb
     }
 
+    fn compound_child_bounds<const USE_CACHED_BOUNDS: bool>(
+        &mut self,
+        body_idx: usize,
+        body: &RigidBody,
+        shape: &CompoundShape,
+    ) -> CompoundChildBounds {
+        if USE_CACHED_BOUNDS {
+            let cached = self.compound_child_bounds[body_idx];
+            if cached.generation == self.bounds_generation {
+                return cached.value;
+            }
+        }
+
+        let world_trans = compound_collision_alg::child_world_trans(body, shape);
+        let aabb = compound_collision_alg::child_world_aabb_from_trans(shape, &world_trans);
+        let value = CompoundChildBounds { aabb, world_trans };
+        if USE_CACHED_BOUNDS {
+            self.compound_child_bounds[body_idx] = Cached {
+                generation: self.bounds_generation,
+                value,
+            };
+        }
+        value
+    }
+
     fn cached_compound_child_overlaps_other(
         &mut self,
         compound_idx: usize,
@@ -356,24 +378,8 @@ impl CollisionDispatcher {
         other_proxy: &BroadphaseProxy,
         other_obj: &RigidBody,
     ) -> bool {
-        let cached = self.compound_child_bounds[compound_idx];
-        let child_bounds = if cached.generation == self.bounds_generation {
-            cached.value
-        } else {
-            // The gate needs the child AABB, and the contact pass needs the
-            // child transform. Compute both here so the transform is
-            // composed once per compound per dispatch.
-            let world_trans =
-                compound_collision_alg::child_world_trans(compound_obj, compound_shape);
-            let aabb =
-                compound_collision_alg::child_world_aabb_from_trans(compound_shape, &world_trans);
-            let value = CompoundChildBounds { aabb, world_trans };
-            self.compound_child_bounds[compound_idx] = Cached {
-                generation: self.bounds_generation,
-                value,
-            };
-            value
-        };
+        let child_bounds =
+            self.compound_child_bounds::<true>(compound_idx, compound_obj, compound_shape);
 
         // A static proxy keeps the raw shape AABB from insertion
         let other_aabb = if other_obj.is_static_obj() {
@@ -586,10 +592,6 @@ impl CollisionDispatcher {
                     compound_a,
                     col_obj_b,
                     compound_b,
-                    bounds().map(|bounds| CompoundPairBounds {
-                        a: bounds.a,
-                        b: bounds.b,
-                    }),
                     contact_added_callback,
                     out,
                 ),
@@ -782,8 +784,36 @@ impl CollisionDispatcher {
         }
 
         let mut fresh: Option<PersistentManifold> = None;
-        match compound_pair {
-            Some((compound_obj, compound_shape, other_obj))
+        match (
+            rb0.get_collision_shape(),
+            rb1.get_collision_shape(),
+            compound_pair,
+        ) {
+            (CollisionShapes::Compound(a), CollisionShapes::Compound(b), _) => {
+                let a_bounds = self.compound_child_bounds::<USE_CACHED_BOUNDS>(rb0_idx, rb0, a);
+                let b_bounds = self.compound_child_bounds::<USE_CACHED_BOUNDS>(rb1_idx, rb1, b);
+                if !a_bounds.aabb.intersects(&b_bounds.aabb) {
+                    // Keep the broadphase pair for the island union. Release
+                    // the child manifold when the world bounds separate.
+                    self.release_manifold(rb0_idx, rb1_idx);
+                    return;
+                }
+                if obb_obb_collision_alg::child_bounds_overlap_in_a(rb0, a, rb1, b) {
+                    obb_obb_collision_alg::process_collision_after_child_gate(
+                        rb0,
+                        a,
+                        rb1,
+                        b,
+                        (a_bounds.world_trans, b_bounds.world_trans),
+                        contact_added_callback,
+                        &mut fresh,
+                    );
+                } else if cached_idx.is_none() {
+                    return;
+                }
+                // If only the local bounds separate, refresh the retained points.
+            }
+            (_, _, Some((compound_obj, compound_shape, other_obj)))
                 if matches!(
                     other_obj.get_collision_shape(),
                     CollisionShapes::StaticPlane(_)

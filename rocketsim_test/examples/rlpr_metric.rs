@@ -16,6 +16,7 @@ mod timeline;
 mod v3;
 
 use std::{
+    collections::BTreeSet,
     fmt::Write as _,
     fs,
     num::NonZeroUsize,
@@ -260,6 +261,53 @@ fn measure(
     Ok(result)
 }
 
+/// Match both the import and the result of a one-step confirmation.
+fn exact_v3_step(
+    plan: &Plan,
+    history: &ReplayHistory,
+    step: &Window,
+    backend: &mut v3::V3Backend,
+) -> bool {
+    measure(
+        plan,
+        history,
+        from_ref(step),
+        None,
+        |seed, targets, visit| backend.replay_window(seed, targets, visit),
+    )
+    .is_ok_and(|m| m.imports.frames.exact == 1 && m.steps.frames.exact == 1)
+}
+
+/// Confirm the earlier bumps that may still be active after one missing frame.
+fn confirm_seed_bumps(
+    args: &Args,
+    roster: &Roster,
+    plan: &Plan,
+    windows: &[Window],
+    history: &mut ReplayHistory,
+) -> usize {
+    let candidates: BTreeSet<_> = windows
+        .chunk_by(|a, b| a.run_start == b.run_start)
+        .flat_map(|run| history.bump_candidates_before_gap(&plan.ticks, run[0].run_start))
+        .map(|event| event.tick)
+        .collect();
+    if candidates.is_empty() {
+        return 0;
+    }
+    let mut backend = roster.v3_backend(args.dodge_deadzone);
+    let mut confirmed = Vec::new();
+    for row in candidates {
+        if let Ok(step) = plan.select_step_window(plan.source_rows[row])
+            && exact_v3_step(plan, history, &step, &mut backend)
+        {
+            confirmed.extend(backend.last_step_bumps(row));
+        }
+    }
+    let count = confirmed.len();
+    history.set_confirmed_bumps(confirmed);
+    count
+}
+
 /// Confirm extra hits by replaying the recorded step into a seed.
 ///
 /// Use the same original history for every check. Apply the confirmed gates
@@ -286,14 +334,7 @@ fn confirm_seed_hits(
             run_start: window.run_start,
         };
         let backend = backend.get_or_insert_with(|| roster.v3_backend(args.dodge_deadzone));
-        let result = measure(
-            plan,
-            history,
-            from_ref(&preceding_step),
-            None,
-            |seed, targets, visit| backend.replay_window(seed, targets, visit),
-        );
-        if result.is_ok_and(|m| m.imports.frames.exact == 1 && m.steps.frames.exact == 1) {
+        if exact_v3_step(plan, history, &preceding_step, backend) {
             let hits = backend.last_step_extra_hits();
             if hits != 0 {
                 confirmed.push((window.seed, hits));
@@ -401,8 +442,12 @@ fn run_recording(
         plan,
     } = prepare(path, args, mesh_init)?;
     let mut history = ReplayHistory::new(&plan.ticks);
+    let bumps = confirm_seed_bumps(args, &roster, &plan, &plan.windows, &mut history);
     let confirmed = confirm_seed_hits(args, &roster, &plan, &plan.windows, &mut history);
     let mut seed_notes = history.notes();
+    if bumps != 0 {
+        seed_notes.push(format!("bumps confirmed before frame gaps: {bumps}"));
+    }
     if confirmed != 0 {
         seed_notes.push(format!(
             "extra hits confirmed from preceding steps: {confirmed}"
@@ -445,6 +490,7 @@ fn run_step_probe(
     let Prepared { roster, plan, .. } = prepare(path, args, mesh_init)?;
     let window = plan.select_step_window(row)?;
     let mut history = ReplayHistory::new(&plan.ticks);
+    let bumps = confirm_seed_bumps(args, &roster, &plan, from_ref(&window), &mut history);
     let confirmed = confirm_seed_hits(args, &roster, &plan, from_ref(&window), &mut history);
     let seed_tick = &plan.ticks[window.seed];
     let target_index = window.end;
@@ -481,6 +527,9 @@ fn run_step_probe(
     )
     .unwrap();
 
+    if bumps != 0 {
+        writeln!(out, "  Bumps confirmed before the frame gap: {bumps}").unwrap();
+    }
     if confirmed != 0 {
         writeln!(
             out,
@@ -907,6 +956,36 @@ mod tests {
                 result.steps
             );
         }
+    }
+
+    #[test]
+    fn partycannon_replays_car_and_floor_contacts_after_a_frame_gap() {
+        const SEED: usize = 5376;
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        let mut recording = Recording::from_v12_file(&path).unwrap();
+        let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+        let length = args.segment_ticks.get();
+        recording.ticks.truncate(SEED + length + 1);
+        let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+        let window = plan
+            .windows
+            .iter()
+            .find(|window| plan.source_rows[window.seed] == SEED)
+            .unwrap();
+        assert_eq!(window.seed, window.run_start);
+        assert_eq!(window.end - window.seed, length);
+
+        v3::init();
+        let mut history = ReplayHistory::new(&plan.ticks);
+        let windows = from_ref(window);
+        confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
+        let seed = history.seed(&plan.ticks, window.seed, window.run_start);
+        assert_eq!(seed.cars[0].bump_cooldown_victim, Some(2));
+        let result =
+            run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+        assert_eq!(result.steps.frames.exact, length, "{:?}", result.steps);
     }
 
     #[test]

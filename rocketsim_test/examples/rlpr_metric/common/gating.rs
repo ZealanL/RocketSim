@@ -159,16 +159,15 @@ pub fn restore_extra_cooldown<B: ReplayBackend>(
 }
 /// RL car-bump event: the attacker bumped the victim on the step into `tick`.
 ///
-/// Inferred in the metric from a victim velocity kick plus car contact —
-/// never in the capture plugin, which records engine values verbatim.
-/// See [`compute_bump_events`].
+/// The capture does not record bump events. See [`compute_bump_events`]
+/// for the car contact and velocity change used to infer a bump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BumpEvent {
     /// Index of the tick the bump landed on (kick visible here).
     pub tick: usize,
     /// Slot of the bumped car.
     pub victim: usize,
-    /// Slot of the bumping car (nearest touching car to the victim).
+    /// Slot of the bumping car.
     pub attacker: usize,
 }
 
@@ -192,9 +191,8 @@ pub const BUMP_COOLDOWN_TICKS: usize = 30;
 /// A bump needs all three at once on the same tick: a victim velocity kick
 /// above [`BUMP_KICK_TOL_UU_S`], car contact on the victim, and a touching
 /// partner to attribute it to (the nearest one). Kicks that coincide with
-/// the victim's own flip start are dodge self-kicks, not bumps. Anything
-/// else replays with live cooldown evolution. Run breaks never carry bumps
-/// (same continuity guards as [`compute_extra_firings`]).
+/// the victim's own flip start are dodge self-kicks, not bumps. This detector
+/// does not infer events across a run break.
 ///
 /// One event per unordered pair per tick: when both partners kick (mutual
 /// contact), only the larger kick is the bump victim. Emitting both

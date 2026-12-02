@@ -16,8 +16,9 @@
 //! - the inferred extra-hit and bump-cooldown gates at or before the seed row.
 //!
 //! Seed restoration uses only recording rows at or before the seed. The
-//! caller can confirm an ambiguous extra hit with an exact replay of the step
-//! that ends at the seed. It does not replay past the seed for confirmation.
+//! caller can confirm an ambiguous extra hit by replaying the step into the
+//! seed. It can also confirm an earlier bump to carry across one missing
+//! live frame. Each confirmation must match the capture bit for bit.
 //!
 //! # Logical timeline
 //!
@@ -41,14 +42,14 @@
 
 #![allow(dead_code)]
 
-use std::{array::from_fn, path::Path};
+use std::{array::from_fn, ops::Range, path::Path};
 
 use glam::Vec3A;
 use rocketsim::{
     Arena, ArenaConfig, ArenaEvent, BallState, CarBodyConfig, CarState, GameMode, PhysState, Team,
     consts::{TICK_RATE, TICK_TIME},
 };
-use rocketsim_test::rlpr::tick_record::TickRecord;
+use rocketsim_test::rlpr::{NATIVE_FRAME_UNKNOWN, tick_record::TickRecord};
 
 use super::{
     V3Backend, apply_v12_car_state,
@@ -59,7 +60,7 @@ use super::{
     v12_activation_state,
 };
 use crate::common::{
-    BUMP_COOLDOWN_TICKS, BumpEvent, ExtraFiring, ReplayBackend, compute_bump_events,
+    BUMP_COOLDOWN_TICKS, BumpEvent, ExtraFiring, ReplayBackend, any_teleport, compute_bump_events,
     compute_extra_firings, jump_hold_broken_at, touch_recent,
 };
 
@@ -86,14 +87,15 @@ pub struct ReplaySeed<'a> {
 /// Prefix-derived replay data for one deduplicated recording.
 ///
 /// Build once per recording, then call [`ReplayHistory::seed`] for each window.
-/// This type does not step the simulation. A caller can confirm ambiguous
-/// extra hits by replaying a transition that ends at the seed.
+/// This type does not step the simulation. A caller can confirm extra hits
+/// and bumps by replaying steps at or before the seed.
 pub struct ReplayHistory {
     car_history: Vec<CarHistoryTable>,
     pad_history: PadReplay,
     pad_positions: Vec<Vec3A>,
     firings: Vec<Vec<ExtraFiring>>,
     bumps: Vec<BumpEvent>,
+    confirmed_bumps: Vec<BumpEvent>,
     notes: Vec<String>,
 }
 
@@ -144,6 +146,7 @@ impl ReplayHistory {
             pad_positions,
             firings,
             bumps,
+            confirmed_bumps: Vec::new(),
             notes,
         }
     }
@@ -193,6 +196,24 @@ impl ReplayHistory {
         count
     }
 
+    /// Inferred bumps to check before a run that starts after one missing frame.
+    pub fn bump_candidates_before_gap(
+        &self,
+        ticks: &[TickRecord],
+        run_start: usize,
+    ) -> &[BumpEvent] {
+        events_in_range(
+            &self.bumps,
+            bump_prefix_before_gap(ticks, run_start, run_start),
+        )
+    }
+
+    /// Keep bumps confirmed by exact steps for use across a frame gap.
+    pub fn set_confirmed_bumps(&mut self, mut bumps: Vec<BumpEvent>) {
+        bumps.sort_by_key(|event| event.tick);
+        self.confirmed_bumps = bumps;
+    }
+
     /// Build the seed at one logical row.
     ///
     /// `run_start` is the first row in the continuous run that contains `seed`.
@@ -208,9 +229,30 @@ impl ReplayHistory {
         run_start: usize,
     ) -> ReplaySeed<'a> {
         let row = &ticks[seed];
+        let earlier_bumps = if self.confirmed_bumps.is_empty() {
+            &[][..]
+        } else {
+            events_in_range(
+                &self.confirmed_bumps,
+                bump_prefix_before_gap(ticks, seed, run_start),
+            )
+        };
         let mut cars = Vec::with_capacity(row.car_records.len());
         for slot in 0..row.car_records.len() {
-            cars.push(self.seed_car(ticks, row, slot, seed, run_start));
+            let mut car = self.seed_car(ticks, row, slot, seed, run_start);
+            if car.bump_cooldown_victim.is_none()
+                && row.car_available(slot)
+                && let Some(event) = earlier_bumps.iter().rfind(|event| event.attacker == slot)
+            {
+                let elapsed =
+                    row.ball_record.physics_frame - ticks[event.tick].ball_record.physics_frame;
+                // A confirmed bump already spent half a tick of its nominal
+                // cooldown when RocketSim wrote its post-step state.
+                car.bump_cooldown_timer = rocketsim::consts::car::bump::COOLDOWN_TIME
+                    - (elapsed as f32 + 0.5) * TICK_TIME;
+                car.bump_cooldown_victim = Some(event.victim);
+            }
+            cars.push(car);
         }
         ReplaySeed {
             cars,
@@ -395,6 +437,70 @@ fn apply_bump_cooldown(
             state.bump_cooldown_victim = Some(event.victim);
         }
     }
+}
+
+fn events_in_range(events: &[BumpEvent], rows: Range<usize>) -> &[BumpEvent] {
+    if rows.is_empty() {
+        return &[];
+    }
+    let start = events.partition_point(|event| event.tick < rows.start);
+    let end = events.partition_point(|event| event.tick < rows.end);
+    &events[start..end]
+}
+
+/// Find recent history before one skipped native frame, without inferring
+/// an event on the skipped transition. Stop at any other break.
+fn bump_prefix_before_gap(ticks: &[TickRecord], seed: usize, run_start: usize) -> Range<usize> {
+    if run_start == 0 || seed - run_start >= BUMP_COOLDOWN_TICKS {
+        return run_start..run_start;
+    }
+    let seed_frame = ticks[seed].ball_record.physics_frame;
+    let mut start = seed;
+    while let Some(prev) = start.checked_sub(1) {
+        let from = &ticks[prev];
+        let to = &ticks[start];
+        let from_frame = from.ball_record.physics_frame;
+        let to_frame = to.ball_record.physics_frame;
+        if !seed_frame
+            .checked_sub(from_frame)
+            .is_some_and(|age| age < BUMP_COOLDOWN_TICKS as u32)
+        {
+            break;
+        }
+        let advance = if start == run_start { 2 } else { 1 };
+        if to_frame.checked_sub(from_frame) != Some(advance)
+            || !live_bump_history_link(from, to, advance)
+        {
+            break;
+        }
+        start = prev;
+    }
+    start.min(run_start)..run_start
+}
+
+fn live_bump_history_link(from: &TickRecord, to: &TickRecord, advance: u32) -> bool {
+    let live = |row: &TickRecord| {
+        row.has_physics()
+            && row.ball_available()
+            && row.all_cars_available()
+            && row.ball_record.physics_frame != NATIVE_FRAME_UNKNOWN
+            && row
+                .replay_state
+                .as_ref()
+                .and_then(|replay| replay.global.as_ref())
+                .is_some_and(|global| {
+                    global.round_active == Some(true) && global.ball_has_been_hit == Some(true)
+                })
+    };
+    from.car_records.len() == to.car_records.len()
+        && live(from)
+        && live(to)
+        && from.car_records.iter().zip(&to.car_records).all(|(a, b)| {
+            a.last_demolish_frame == b.last_demolish_frame
+                && b.phys.physics_frame != NATIVE_FRAME_UNKNOWN
+                && b.phys.physics_frame.checked_sub(a.phys.physics_frame) == Some(advance)
+        })
+        && !any_teleport(from, to)
 }
 
 /// Take the prior world-wheel set from the seed, not from a new raycast.
@@ -627,6 +733,38 @@ impl V3Backend {
             })
     }
 
+    /// Bumps from the last step that still own the attacker's cooldown.
+    pub fn last_step_bumps(&self, tick: usize) -> impl Iterator<Item = BumpEvent> + '_ {
+        self.arena
+            .get_last_step_events()
+            .iter()
+            .filter_map(move |event| {
+                let ArenaEvent::CarHitCar(hit) = event else {
+                    return None;
+                };
+                if hit.is_demo
+                    || self
+                        .arena
+                        .get_car_state(hit.bumper_car_idx)
+                        .bump_cooldown_victim
+                        != Some(hit.victim_car_idx)
+                {
+                    return None;
+                }
+                Some(BumpEvent {
+                    tick,
+                    attacker: self
+                        .car_ids
+                        .iter()
+                        .position(|&id| id == Some(hit.bumper_car_idx))?,
+                    victim: self
+                        .car_ids
+                        .iter()
+                        .position(|&id| id == Some(hit.victim_car_idx))?,
+                })
+            })
+    }
+
     /// Read the available cars in recording-slot order, then the ball.
     fn collect_phys_states(&self, states: &mut Vec<PhysState>) {
         states.clear();
@@ -643,7 +781,7 @@ mod tests {
     use rocketsim_test::rlpr::{
         ROW_FLAGS_BALL_AVAILABLE, RowExt, TOUCH_FRAME_UNKNOWN,
         cpp_records::{CarRecord, ControlsRecord, Mat3Record, PhysRecord, VecRecord, WheelRecord},
-        row_ext::CarExt,
+        row_ext::{CarExt, GlobalExt},
         tick_record::TickRecord,
     };
 
@@ -925,6 +1063,67 @@ mod tests {
         assert_eq!(seed.cars[0].bump_cooldown_victim, Some(1));
         assert!(seed.cars[0].bump_cooldown_timer > 0.0);
         assert_eq!(seed.cars[1].bump_cooldown_victim, None);
+    }
+
+    #[test]
+    fn bump_prefix_ages_by_native_frame_and_stops_at_resets() {
+        let mut ticks = Vec::new();
+        for frame in (100..=131).filter(|&frame| frame != 102) {
+            let car = blank_car(frame, Vec3A::ZERO, Vec3A::ZERO);
+            let ball = blank_phys(frame, Vec3A::Z * 500.0, Vec3A::ZERO);
+            let mut row = tick(frame, vec![car], ball);
+            row.replay_state = Some(RowExt {
+                global: Some(GlobalExt {
+                    round_active: Some(true),
+                    ball_has_been_hit: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            ticks.push(row);
+        }
+
+        let run_start = 2;
+        for (frame, expected) in [(103, 0..2), (129, 0..2), (130, 1..2), (131, 2..2)] {
+            let seed = ticks
+                .iter()
+                .position(|row| row.ball_record.physics_frame == frame)
+                .unwrap();
+            assert_eq!(
+                bump_prefix_before_gap(&ticks, seed, run_start),
+                expected,
+                "frame {frame}"
+            );
+        }
+
+        let breaks: [(&str, fn(&mut TickRecord)); 5] = [
+            ("inactive round", |row| {
+                row.replay_state
+                    .as_mut()
+                    .unwrap()
+                    .global
+                    .as_mut()
+                    .unwrap()
+                    .round_active = Some(false)
+            }),
+            ("roster unavailable", |row| {
+                row.car_records[0].physics_available = 0
+            }),
+            ("demo", |row| row.car_records[0].last_demolish_frame = 103),
+            ("teleport", |row| row.car_records[0].phys.pos.x += 1000.0),
+            ("two missing frames", |row| {
+                row.ball_record.physics_frame += 1;
+                row.car_records[0].phys.physics_frame += 1;
+            }),
+        ];
+        for (reason, change) in breaks {
+            let mut prefix = ticks[..=run_start].to_vec();
+            change(&mut prefix[run_start]);
+            assert!(
+                bump_prefix_before_gap(&prefix, run_start, run_start).is_empty(),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

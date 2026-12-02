@@ -200,6 +200,12 @@ must match the capture bit for bit. The step must apply a nonzero extra hit
 for the car with the recorded touch. Both adapters then restore its hit gate.
 This check ends at the seed and does not use the scored target.
 
+A seed can carry a bump cooldown across one missing live physics frame.
+RocketSim v3 first replays the earlier bump step and checks for an exact
+match. Both adapters use the native frame count to age the confirmed
+cooldown. They do not infer a bump on the missing frame or carry one across
+an inactive round, a reset, or a change in car availability.
+
 Neither adapter restores solver history or prior pad membership. Exact seed
 motion does not prove that the internal state matches.
 
