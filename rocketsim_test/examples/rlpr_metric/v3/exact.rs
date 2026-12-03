@@ -57,7 +57,7 @@ use super::{
     replay_car_history::{CarHistoryTable, apply_car_replay_history},
     replay_car_state::apply_car_replay_state,
     replay_collision_state::{
-        extract_for_row_with_availability, native_ball_hit_order, native_proxy_order,
+        extract_for_row_with_availability, native_car_body_order, native_proxy_order,
     },
     replay_pad_state::{PadAvailability, PadCredit, PadReplay},
     v12_activation_state,
@@ -161,6 +161,24 @@ impl ReplayHistory {
     #[must_use]
     pub fn notes(&self) -> Vec<String> {
         self.notes.clone()
+    }
+
+    /// Apply confirmed firings only while replaying the next step of a chain.
+    pub fn with_extra_hits<T>(
+        &mut self,
+        seed: usize,
+        row: &TickRecord,
+        hits: u8,
+        replay: impl FnOnce(&Self) -> T,
+    ) -> T {
+        if hits == 0 {
+            return replay(self);
+        }
+        let original = self.firings[seed].clone();
+        self.confirm_extra_hits(seed, row, hits);
+        let result = replay(self);
+        self.firings[seed] = original;
+        result
     }
 
     /// Whether the seed has a recent ball touch that lacks extra-hit evidence.
@@ -574,12 +592,18 @@ impl V3Backend {
         self.restore_counts = super::RestoreCounts::default();
         self.install_replay_arena(&mask, credits.is_none());
 
-        if let Some(slots) = native_ball_hit_order(seed.row, &mask) {
-            let cars: Vec<_> = slots
+        if let Some(order) = native_car_body_order(seed.row, &mask) {
+            let cars: Vec<_> = order
+                .car_slots
                 .into_iter()
-                .map(|slot| self.car_id(slot, "ball extra hit order"))
+                .map(|slot| self.car_id(slot, "car body order"))
                 .collect();
-            if !self.arena.restore_ball_extra_hit_order(&cars) {
+            // The native world and vehicle arrays append new cars and
+            // swap-remove demolished cars. Use the car order for both arrays
+            // only when the ball precedes the cars in the world array.
+            if !self.arena.restore_ball_extra_hit_order(&cars)
+                || (order.ball_first && !self.arena.restore_car_update_order(&cars))
+            {
                 return Err(format!(
                     "seed row {}: verified body order does not match the replay arena",
                     seed.row.level_tick
@@ -748,17 +772,36 @@ impl V3Backend {
         let Ok(extract) = extract_for_row_with_availability(row, &available) else {
             return;
         };
-        if !extract.state.is_empty() || !extract.world_slots.is_empty() {
+        let restore_pairs = extract.ball_pair_order.len() > 1;
+        if restore_pairs || !extract.state.is_empty() || !extract.world_slots.is_empty() {
             // A stale spawn bound can remove a pair during the first step and
             // discard its restored manifold. Update the bounds before restoring.
             self.arena.refresh_collision_bounds();
         }
-        let _ = rocketsim_test::replay::collision::apply_seed(
+        if rocketsim_test::replay::collision::apply_seed(
             &mut self.arena,
             &self.car_ids,
             &extract.state,
             &extract.world_slots,
-        );
+        )
+        .is_err()
+            || !restore_pairs
+        {
+            return;
+        }
+        let ball = self.arena.ball_body_id();
+        let pairs: Vec<_> = extract
+            .ball_pair_order
+            .into_iter()
+            .map(|slot| {
+                let car = self.car_id(usize::from(slot), "ball pair order");
+                (
+                    ball,
+                    self.arena.car_body_id(car).expect("current car index"),
+                )
+            })
+            .collect();
+        self.arena.restore_retained_pair_order(&pairs);
     }
 
     /// Each bit gives the recording slot of a car that added an extra hit.

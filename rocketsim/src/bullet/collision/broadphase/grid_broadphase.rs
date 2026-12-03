@@ -378,6 +378,13 @@ impl GridBroadphase {
         self.axis_sweep.restore_dynamic_proxy_order(order)
     }
 
+    /// Put the listed retained pairs in the given relative order.
+    ///
+    /// Returns `false` without a change when a pair is missing or named twice.
+    pub(crate) fn restore_retained_pair_order(&mut self, order: &[(usize, usize)]) -> bool {
+        self.axis_sweep.restore_retained_pair_order(order)
+    }
+
     pub(crate) fn proxy_pair_order(&self, handle: usize) -> u32 {
         let proxy = self.axis_sweep.proxy(handle);
         if proxy.is_static() {

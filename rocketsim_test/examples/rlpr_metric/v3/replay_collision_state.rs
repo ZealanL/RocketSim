@@ -76,7 +76,7 @@ use rocketsim_test::{
         collision_snapshot::{
             POINT_FIELD_CORE_MASK, POINT_FIELD_DISTANCE, POINT_FIELD_LOCAL_A, POINT_FIELD_LOCAL_B,
             POINT_FIELD_NORMAL_B, POINT_FIELD_WORLD_A, POINT_FIELD_WORLD_B, SCHEMA_VERSION,
-            SECTION_BODIES, SECTION_HANDLES, SECTION_MANIFOLDS,
+            SECTION_BODIES, SECTION_HANDLES, SECTION_MANIFOLDS, SECTION_PAIRS,
         },
         tick_record::TickRecord,
     },
@@ -153,9 +153,10 @@ pub struct CollisionReplayExtract {
     pub state: CollisionReplayState,
     /// Coverage of the capture.
     pub summary: CollisionReplaySummary,
-    /// Index of the empty ball-floor slot in [`CollisionReplayState::manifolds`].
-    /// Empty slots for verified world pairs. Keep their dispatcher order.
+    /// Slots for verified world pairs, in dispatcher order.
     pub world_slots: Vec<SeedWorldSlot>,
+    /// Car slots of dispatched ball–car pairs in captured broadphase order.
+    pub ball_pair_order: Vec<u8>,
 }
 
 fn verified_seed_snapshot(tick: &TickRecord, sections: u16) -> Option<&CollisionSnapshot> {
@@ -168,10 +169,19 @@ fn verified_seed_snapshot(tick: &TickRecord, sections: u16) -> Option<&Collision
         .then_some(snapshot)
 }
 
-/// Available car slots in the verified seed body array order.
-///
-/// Use the body array, not the catalog indices or broadphase handle IDs.
-pub fn native_ball_hit_order(tick: &TickRecord, car_available: &[bool]) -> Option<Vec<usize>> {
+/// Native order of the car bodies in one seed.
+pub struct NativeCarBodyOrder {
+    /// Available car slots in body array order, not proxy ID order.
+    pub car_slots: Vec<usize>,
+    /// Whether the ball comes before all of the cars in the body array.
+    pub ball_first: bool,
+}
+
+/// Read the verified seed body array. Do not sort by catalog index.
+pub fn native_car_body_order(
+    tick: &TickRecord,
+    car_available: &[bool],
+) -> Option<NativeCarBodyOrder> {
     let count = car_available.iter().filter(|&&available| available).count();
     if count < 2 {
         return None;
@@ -182,15 +192,23 @@ pub fn native_ball_hit_order(tick: &TickRecord, car_available: &[bool]) -> Optio
     if !section_ok(&bodies.report) {
         return None;
     }
-    let slots: Vec<_> = catalog(&bodies.records)
-        .ok()?
+    let entries = catalog(&bodies.records).ok()?;
+    let ball_first = entries
+        .iter()
+        .map(|(_, body)| body)
+        .find(|body| matches!(body, CatalogBody::Ball | CatalogBody::Car { .. }))
+        .is_some_and(|body| matches!(body, CatalogBody::Ball));
+    let car_slots: Vec<_> = entries
         .into_iter()
         .filter_map(|(_, body)| match map_body(body, car_available) {
             MapResult::Mapped(ReplayBodyRef::Car { slot }) => Some(usize::from(slot)),
             _ => None,
         })
         .collect();
-    (slots.len() == count).then_some(slots)
+    (car_slots.len() == count).then_some(NativeCarBodyOrder {
+        car_slots,
+        ball_first,
+    })
 }
 
 /// Native broadphase proxy order for one seed row.
@@ -799,6 +817,46 @@ pub fn extract(
         });
     }
 
+    let mut ball_pair_order = Vec::new();
+    if snapshot.verified_sections & SECTION_PAIRS != 0
+        && let Some(pairs) = snapshot
+            .pairs
+            .as_ref()
+            .filter(|section| section_ok(&section.report))
+    {
+        for record in &pairs.records {
+            if !record.algorithm_present {
+                continue;
+            }
+            let (Ok(client0), Ok(client1)) = (
+                lookup(&entries, record.client0_catalog_index),
+                lookup(&entries, record.client1_catalog_index),
+            ) else {
+                continue;
+            };
+            let slot = match (
+                map_body(client0, car_available),
+                map_body(client1, car_available),
+            ) {
+                (
+                    MapResult::Mapped(ReplayBodyRef::Car { slot }),
+                    MapResult::Mapped(ReplayBodyRef::Ball),
+                )
+                | (
+                    MapResult::Mapped(ReplayBodyRef::Ball),
+                    MapResult::Mapped(ReplayBodyRef::Car { slot }),
+                ) => slot,
+                _ => continue,
+            };
+            if ball_pair_order.contains(&slot) {
+                // A duplicate leaves no unique relative order to restore.
+                ball_pair_order.clear();
+                break;
+            }
+            ball_pair_order.push(slot);
+        }
+    }
+
     Ok(CollisionReplayExtract {
         state,
         summary,
@@ -806,6 +864,7 @@ pub fn extract(
             .into_iter()
             .filter_map(|(_, _, slot)| slot)
             .collect(),
+        ball_pair_order,
     })
 }
 

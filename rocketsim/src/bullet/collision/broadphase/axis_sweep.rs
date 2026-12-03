@@ -172,6 +172,13 @@ impl AxisSweep3 {
         true
     }
 
+    /// Put the listed retained pairs in the given relative order.
+    ///
+    /// Returns `false` without a change when a pair is missing or named twice.
+    pub(super) fn restore_retained_pair_order(&mut self, order: &[(usize, usize)]) -> bool {
+        self.pair_cache.reorder_retained_pairs(&self.handles, order)
+    }
+
     /// Add a handle and return its 1-based handle index.
     ///
     /// 1. Quantize

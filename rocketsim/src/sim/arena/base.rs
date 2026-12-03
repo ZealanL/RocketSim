@@ -142,6 +142,7 @@ pub struct Arena {
     pub(crate) contact_tracker: ArenaContactTracker,
     pub(crate) events: ArenaEventList,
     ball_extra_hit_ranks: Vec<usize>,
+    car_update_order: Vec<usize>,
     ball_only: bool,
 
     pub rng: Rng,
@@ -171,6 +172,7 @@ impl Clone for Arena {
             contact_tracker: self.contact_tracker.clone(),
             events: self.events.clone(),
             ball_extra_hit_ranks: self.ball_extra_hit_ranks.clone(),
+            car_update_order: self.car_update_order.clone(),
             ball_only: self.ball_only,
             rng: self.rng.clone(),
             vis: None,
@@ -450,6 +452,7 @@ impl Arena {
             contact_tracker: ArenaContactTracker::new(),
             events: ArenaEventList::new(),
             ball_extra_hit_ranks: Vec::new(),
+            car_update_order: Vec::new(),
             ball_only,
 
             vis: None,
@@ -820,6 +823,7 @@ impl Arena {
         self.bullet_world.bodies_mut()[car.rigid_body_idx].user_pointer = idx;
         self.cars.push(car);
         self.ball_extra_hit_ranks.clear();
+        self.car_update_order.clear();
         self.ball_only = false;
         idx
     }
@@ -854,6 +858,7 @@ impl Arena {
         self.bullet_world.remove_rigid_body(body_idx);
         self.cars.remove(car_idx);
         self.ball_extra_hit_ranks.clear();
+        self.car_update_order.clear();
 
         if self.ball.rigid_body_idx > body_idx {
             self.ball.rigid_body_idx -= 1;
@@ -949,6 +954,7 @@ impl Arena {
             self.bullet_world.truncate_rigid_bodies(body_count);
             self.cars.clear();
             self.ball_extra_hit_ranks.clear();
+            self.car_update_order.clear();
         }
         if let Some(grid) = &mut self.boost_pad_grid {
             grid.remove_cars();
@@ -1049,7 +1055,8 @@ impl Arena {
             }
 
             let car_config = CarTickConfig::new(&self.config.mutators);
-            for car_idx in 0..self.cars.len() {
+            for index in 0..self.cars.len() {
+                let car_idx = self.car_update_order.get(index).copied().unwrap_or(index);
                 let was_on_ground = self.cars[car_idx].state.cache.is_on_ground;
                 self.cars[car_idx].pre_tick_update(
                     &mut self.bullet_world,
@@ -1732,6 +1739,37 @@ impl Arena {
         );
 
         self.bullet_world.restore_dynamic_proxy_order(&order)
+    }
+
+    /// Restore the car order for the pre-physics update.
+    ///
+    /// List each arena car index once. Wheel impulses can change the velocity
+    /// of another car before its update, so the result can depend on this order.
+    /// This does not change indices, collision dispatch, or pad award order.
+    ///
+    /// The default is arena car index order. Adding or removing a car restores
+    /// the default. An invalid list returns `false` without a change.
+    pub fn restore_car_update_order(&mut self, car_order: &[usize]) -> bool {
+        let count = self.cars.len();
+        if car_order.len() != count {
+            return false;
+        }
+        if car_order.iter().copied().eq(0..count) {
+            self.car_update_order.clear();
+            return true;
+        }
+        let mut seen = vec![false; count];
+        for &car in car_order {
+            let Some(slot) = seen.get_mut(car) else {
+                return false;
+            };
+            if std::mem::replace(slot, true) {
+                return false;
+            }
+        }
+        self.car_update_order.clear();
+        self.car_update_order.extend_from_slice(car_order);
+        true
     }
 
     /// Restore the order in which simultaneous car hits add velocity to the ball.

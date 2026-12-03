@@ -355,6 +355,28 @@ impl Arena {
         self.cars.get(car_idx).map(|car| BodyId(car.rigid_body_idx))
     }
 
+    /// Restore the relative dispatch order of existing broadphase pairs.
+    ///
+    /// For a replay seed, call [`Arena::refresh_collision_bounds`] first.
+    /// List pairs in their captured order. The two bodies in a pair can be
+    /// in either order. Unlisted pairs keep their slots. This does not add
+    /// pairs, change body handles, or reorder existing contact manifolds.
+    ///
+    /// Returns `false` without a change if a body or pair is missing, or if
+    /// the list names a pair twice.
+    pub fn restore_retained_pair_order(&mut self, order: &[(BodyId, BodyId)]) -> bool {
+        let bodies = self.bullet_world.bodies();
+        let mut handles = Vec::with_capacity(order.len());
+        for &(body0, body1) in order {
+            let (Some(rb0), Some(rb1)) = (bodies.get(body0.index()), bodies.get(body1.index()))
+            else {
+                return false;
+            };
+            handles.push((rb0.get_broadphase_handle(), rb1.get_broadphase_handle()));
+        }
+        self.bullet_world.restore_retained_pair_order(&handles)
+    }
+
     /// Read the stored description of one body.
     ///
     /// # Errors

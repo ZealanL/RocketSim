@@ -79,6 +79,15 @@ impl DiscreteDynamicsWorld {
                 .restore_dynamic_proxy_order(order)
     }
 
+    /// Put the listed retained broadphase pairs in the given relative order.
+    ///
+    /// Returns `false` without a change when a pair is missing or named twice.
+    pub(crate) fn restore_retained_pair_order(&mut self, order: &[(usize, usize)]) -> bool {
+        self.collision_world
+            .broadphase_pair_cache
+            .restore_retained_pair_order(order)
+    }
+
     pub(crate) fn proxy_pair_order(&self, handle: usize) -> u32 {
         self.collision_world
             .broadphase_pair_cache

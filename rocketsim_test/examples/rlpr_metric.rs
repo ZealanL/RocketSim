@@ -423,7 +423,38 @@ fn confirm_seed_hits(
             run_start: window.run_start,
         };
         let backend = backend.get_or_insert_with(|| roster.v3_backend(args.dodge_deadzone));
-        let hits = confirm_extra_hit_step(plan, history, &preceding_step, args.pads, backend);
+        let direct = confirm_extra_hit_step(plan, history, &preceding_step, args.pads, backend);
+        if direct != 0 {
+            confirmed.push((window.seed, direct));
+            continue;
+        }
+
+        // The step into the seed can depend on another unknown gate. Find the
+        // first unresolved touch in the run, then confirm each step in order.
+        let mut first = window.seed;
+        while first - 1 > window.run_start
+            && history.needs_extra_hit_confirmation(first - 1, &plan.ticks[first - 1])
+        {
+            first -= 1;
+        }
+        if first == window.seed {
+            continue;
+        }
+
+        let mut hits = 0;
+        for target in first..=window.seed {
+            let step = Window {
+                seed: target - 1,
+                end: target,
+                run_start: window.run_start,
+            };
+            hits = history.with_extra_hits(step.seed, &plan.ticks[step.seed], hits, |history| {
+                confirm_extra_hit_step(plan, history, &step, args.pads, backend)
+            });
+            if hits == 0 {
+                break;
+            }
+        }
         if hits != 0 {
             confirmed.push((window.seed, hits));
         }
@@ -1217,11 +1248,15 @@ mod tests {
         let cases: &[(_, &[_])] = &[
             // A car-car manifold survives the move from the spawn poses.
             ("daizen_2v2_300s.rlpr.zst", &[(31388, 120)]),
+            // Two retained ball pairs create new manifolds in native order.
+            ("nexto_1v1_300s.rlpr.zst", &[(35283, 120)]),
             (
                 "ripple_3v3_600s_rl278.rlpr.zst",
                 &[
                     (21411, 17),  // Retain the ball's mesh points at the seed.
+                    (44383, 120), // A car takes a wheel impulse after its own update.
                     (52089, 120), // Use the native ceiling wheel ray normal.
+                    (65935, 120), // A wheel reads the other car's updated velocity.
                 ],
             ),
             (
@@ -1231,6 +1266,8 @@ mod tests {
                     (17146, 120), // A world-AABB overlap alone does not reserve a slot.
                 ],
             ),
+            // The car update order differs from the capture's slot order.
+            ("wisp_3v3_300s.rlpr.zst", &[(34592, 120)]),
         ];
         let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
         v3::init();
@@ -1276,7 +1313,8 @@ mod tests {
         v3::init();
         let partycannon = "partycannon_3v3_300s.rlpr.zst";
         let cases = [
-            (partycannon, 8754, 84, 0),  // Sum two extra hits in body order.
+            ("nexto_1v1_300s.rlpr.zst", 5223, 120, 1), // The preceding touch also needs confirmation.
+            (partycannon, 8754, 84, 0),                // Sum two extra hits in body order.
             (partycannon, 27717, 48, 1), // The ball matches despite unrelated car differences.
             ("daizen_2v2_300s.rlpr.zst", 30418, 120, 2), // Body order differs from slot order.
         ];

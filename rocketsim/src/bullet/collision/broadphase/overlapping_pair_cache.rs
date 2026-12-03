@@ -222,6 +222,45 @@ impl OverlappingPairCache {
         }
     }
 
+    /// Put the listed pairs in the given relative order.
+    ///
+    /// `order` holds pairs of handle indices. Only the listed pairs move.
+    /// Returns `false` without a change when a pair is missing or named twice.
+    pub(super) fn reorder_retained_pairs(
+        &mut self,
+        handles: &[BroadphaseProxy],
+        order: &[(usize, usize)],
+    ) -> bool {
+        let mut slots = Vec::with_capacity(order.len());
+        let mut placed = Vec::with_capacity(order.len());
+        for &(a, b) in order {
+            let (Some(a), Some(b)) = (handles.get(a), handles.get(b)) else {
+                return false;
+            };
+            let key = Self::table_index(a.unique_id, b.unique_id);
+            let Some(index) = self
+                .pair_indices
+                .get(key)
+                .and_then(|entry| entry.checked_sub(1))
+            else {
+                return false;
+            };
+            let index = index as usize;
+            slots.push(index);
+            placed.push((key, self.overlapping_pair_array[index]));
+        }
+
+        slots.sort_unstable();
+        if slots.windows(2).any(|pair| pair[0] == pair[1]) {
+            return false;
+        }
+        for (slot, (key, pair)) in slots.into_iter().zip(placed) {
+            self.overlapping_pair_array[slot] = pair;
+            self.pair_indices[key] = u32::try_from(slot + 1).expect("pair index overflow");
+        }
+        true
+    }
+
     /// Dispatch the retained pairs.
     ///
     /// `ball_only_ball_idx` is the client body index of the only dynamic body,
