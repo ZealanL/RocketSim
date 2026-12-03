@@ -41,13 +41,14 @@ pub(super) fn arena_plane(
     // Bound the wall by its arena axis. Rounding in the sphere contact
     // frame must not turn an axis-aligned wall into a world-wide pair.
     let mut plane = StaticPlaneShape::new(trans, axis_normal, contact_frame, None);
-    if game_mode == GameMode::Soccar {
-        // Use origin-relative fractions for arena plane rays. The +X wall
-        // also reports a small Z component. Keep the contact normal and the
-        // axis-aligned bounds unchanged.
+    if let Some(frame) = contact_frame {
+        // Match the native ray fractions and off-axis normals. Keep the
+        // contact plane and its axis-aligned bounds unchanged.
         plane = plane.with_plane_offset_fraction();
         if axis_normal.x < -0.5 {
             plane = plane.with_ray_normal(SOCCAR_POS_X_WALL_INWARD_NORMAL);
+        } else if axis_normal.z < -0.5 {
+            plane = plane.with_ray_normal(frame.basis.z_axis);
         }
     }
     (plane, pos_bt)

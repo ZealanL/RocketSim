@@ -7,7 +7,10 @@ use crate::{
                 gjk::ball_car_gjk_contact,
                 persistent_manifold::{ContactAddedCallback, PersistentManifold},
             },
-            shapes::{compound_shape::CompoundShape, sphere_shape::SphereShape},
+            shapes::{
+                compound_shape::CompoundShape,
+                sphere_shape::{SPHERE_RADIUS_MARGIN, SphereShape},
+            },
         },
         dynamics::rigid_body::RigidBody,
         linear_math::AffineExt,
@@ -48,6 +51,8 @@ fn get_sphere_penetration(box_extents: Vec3A, sphere_from_local: Vec3A) -> (f32,
     (min_dist, closest, normal)
 }
 
+/// Write a manifold with contact points to `out`. Return true when dispatch
+/// should create a retained slot even if no point is available.
 pub fn process_collision<T: ContactAddedCallback>(
     sphere_obj: &RigidBody,
     sphere_shape: &SphereShape,
@@ -56,7 +61,7 @@ pub fn process_collision<T: ContactAddedCallback>(
     cached: Option<SphereCompoundBounds>,
     contact_added_callback: &mut T,
     out: &mut Option<PersistentManifold>,
-) {
+) -> bool {
     debug_assert!(out.is_none());
 
     let bounds = match cached {
@@ -74,7 +79,7 @@ pub fn process_collision<T: ContactAddedCallback>(
     };
 
     if !bounds.sphere.intersects(&bounds.compound) {
-        return;
+        return false;
     }
 
     let sphere_trans = sphere_obj.get_world_trans();
@@ -102,7 +107,9 @@ pub fn process_collision<T: ContactAddedCallback>(
     let intersection_dist = radius + box_margin;
     let contact_dist = intersection_dist + manifold.contact_breaking_threshold;
     if dist_sq > contact_dist * contact_dist {
-        return;
+        // The child-frame AABBs can overlap before the shape surfaces do.
+        // Reserve the manifold at that point, not when the world AABBs overlap.
+        return delta.abs().max_element() <= intersection_dist + SPHERE_RADIUS_MARGIN;
     }
 
     // Use the simplex witness when it gives a contact. The analytic path
@@ -148,8 +155,8 @@ pub fn process_collision<T: ContactAddedCallback>(
     );
     manifold.refresh_contact_points(obb_obj, sphere_obj);
 
-    if manifold.point_cache.is_empty() {
-        return;
+    if !manifold.point_cache.is_empty() {
+        *out = Some(manifold);
     }
-    *out = Some(manifold);
+    true
 }

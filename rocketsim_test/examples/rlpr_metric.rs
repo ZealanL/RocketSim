@@ -1213,43 +1213,60 @@ mod tests {
     }
 
     #[test]
-    fn replays_restored_car_and_ball_contacts() {
-        let cases = [
-            // The first step must keep the car-car manifold after the cars
-            // move from their spawn poses.
-            ("daizen_2v2_300s.rlpr.zst", 31388, 120),
-            // The ball starts with two retained mesh points. Dropping them
-            // changes which contacts enter the solver on the first step.
-            ("ripple_3v3_600s_rl278.rlpr.zst", 21411, 17),
+    fn replays_contact_windows() {
+        let cases: &[(_, &[_])] = &[
+            // A car-car manifold survives the move from the spawn poses.
+            ("daizen_2v2_300s.rlpr.zst", &[(31388, 120)]),
+            (
+                "ripple_3v3_600s_rl278.rlpr.zst",
+                &[
+                    (21411, 17),  // Retain the ball's mesh points at the seed.
+                    (52089, 120), // Use the native ceiling wheel ray normal.
+                ],
+            ),
+            (
+                "veai_3v3_320s_rl278.rlpr.zst",
+                &[
+                    (6692, 120),  // Reserve a slot when the local AABBs overlap.
+                    (17146, 120), // A world-AABB overlap alone does not reserve a slot.
+                ],
+            ),
         ];
         let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
         v3::init();
-        for (filename, seed, steps) in cases {
+        for &(filename, windows) in cases {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("recordings")
                 .join(filename);
             let mut recording = Recording::from_v12_file(&path).unwrap();
             let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
-            recording.ticks.truncate(seed + steps + 1);
-            let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
-            let window = plan
-                .windows
+            let last_row = windows
                 .iter()
-                .find(|window| plan.source_rows[window.seed] == seed)
+                .map(|&(seed, steps)| seed + steps)
+                .max()
                 .unwrap();
-            assert_eq!(window.end - window.seed, steps, "{filename} seed {seed}");
-
+            recording.ticks.truncate(last_row + 1);
+            let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
             let mut history = ReplayHistory::new(&plan.ticks);
-            let windows = from_ref(window);
-            confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
-            confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
-            let result =
-                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
-            assert_eq!(
-                result.steps.frames.exact, steps,
-                "{filename} seed {seed}: {:?}",
-                result.steps
-            );
+            for &(seed, steps) in windows {
+                let mut window = *plan
+                    .windows
+                    .iter()
+                    .find(|window| plan.source_rows[window.seed] == seed)
+                    .unwrap();
+                assert!(window.end - window.seed >= steps, "{filename} seed {seed}");
+                window.end = window.seed + steps;
+                let windows = from_ref(&window);
+                confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
+                confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
+                let result =
+                    run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+                assert_eq!(
+                    result.steps.frames.exact, steps,
+                    "{filename} seed {seed}: {:?}",
+                    result.steps
+                );
+            }
         }
     }
 

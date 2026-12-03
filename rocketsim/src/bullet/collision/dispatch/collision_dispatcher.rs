@@ -467,13 +467,14 @@ impl CollisionDispatcher {
         Self::process_collision_inner(col_obj_a, col_obj_b, || None, contact_added_callback, out);
     }
 
+    /// Generate contact points. Return true if dispatch can reserve an empty slot.
     fn process_collision_inner<T: ContactAddedCallback>(
         col_obj_a: &RigidBody,
         col_obj_b: &RigidBody,
         bounds: impl FnOnce() -> Option<CachedCollisionBounds>,
         contact_added_callback: &mut T,
         out: &mut Option<PersistentManifold>,
-    ) {
+    ) -> bool {
         debug_assert!(out.is_none());
 
         if let Some(mesh_collision) = Self::mesh_collision(col_obj_a, col_obj_b) {
@@ -488,7 +489,7 @@ impl CollisionDispatcher {
                 *out = Some(manifold);
             }
 
-            return;
+            return true;
         }
 
         match col_obj_a.get_collision_shape() {
@@ -529,19 +530,21 @@ impl CollisionDispatcher {
                         out,
                     );
                 }
-                CollisionShapes::Compound(compound) => sphere_obb_collision_alg::process_collision(
-                    col_obj_a,
-                    sphere,
-                    col_obj_b,
-                    compound,
-                    bounds().map(|bounds| SphereCompoundBounds {
-                        sphere: bounds.a,
-                        compound: bounds.b,
-                        child_world_trans: bounds.child_world_trans,
-                    }),
-                    contact_added_callback,
-                    out,
-                ),
+                CollisionShapes::Compound(compound) => {
+                    return sphere_obb_collision_alg::process_collision(
+                        col_obj_a,
+                        sphere,
+                        col_obj_b,
+                        compound,
+                        bounds().map(|bounds| SphereCompoundBounds {
+                            sphere: bounds.a,
+                            compound: bounds.b,
+                            child_world_trans: bounds.child_world_trans,
+                        }),
+                        contact_added_callback,
+                        out,
+                    );
+                }
                 CollisionShapes::ConvexHull(_) => convex_convex_collision_alg::process_collision(
                     &RigidBodyWrapper {
                         obj: col_obj_a,
@@ -574,19 +577,21 @@ impl CollisionDispatcher {
                         out,
                     );
                 }
-                CollisionShapes::Sphere(sphere) => sphere_obb_collision_alg::process_collision(
-                    col_obj_b,
-                    sphere,
-                    col_obj_a,
-                    compound_a,
-                    bounds().map(|bounds| SphereCompoundBounds {
-                        sphere: bounds.b,
-                        compound: bounds.a,
-                        child_world_trans: bounds.child_world_trans,
-                    }),
-                    contact_added_callback,
-                    out,
-                ),
+                CollisionShapes::Sphere(sphere) => {
+                    return sphere_obb_collision_alg::process_collision(
+                        col_obj_b,
+                        sphere,
+                        col_obj_a,
+                        compound_a,
+                        bounds().map(|bounds| SphereCompoundBounds {
+                            sphere: bounds.b,
+                            compound: bounds.a,
+                            child_world_trans: bounds.child_world_trans,
+                        }),
+                        contact_added_callback,
+                        out,
+                    );
+                }
                 CollisionShapes::Compound(compound_b) => obb_obb_collision_alg::process_collision(
                     col_obj_a,
                     compound_a,
@@ -639,6 +644,7 @@ impl CollisionDispatcher {
             },
             CollisionShapes::Triangle(_) => unreachable!(),
         }
+        true
     }
 
     fn process_mesh_collision_into<T: ContactAddedCallback>(
@@ -779,6 +785,7 @@ impl CollisionDispatcher {
         }
 
         let mut fresh: Option<PersistentManifold> = None;
+        let mut create_empty = true;
         match (
             rb0.get_collision_shape(),
             rb1.get_collision_shape(),
@@ -885,7 +892,13 @@ impl CollisionDispatcher {
                     })
                 };
 
-                Self::process_collision_inner(rb0, rb1, bounds, contact_added_callback, &mut fresh);
+                create_empty = Self::process_collision_inner(
+                    rb0,
+                    rb1,
+                    bounds,
+                    contact_added_callback,
+                    &mut fresh,
+                );
             }
         }
 
@@ -939,15 +952,16 @@ impl CollisionDispatcher {
                 pair_key(rb0_idx, rb1_idx),
                 fresh.take().expect("fresh hit"),
             ),
-            (None, None) => {
-                // The pair owns a manifold before it has any contact points.
-                // Keep the empty slot for the island sort.
+            (None, None) if create_empty => {
+                // Keep the slot so later contacts preserve manifold order
+                // in the solver.
                 let (body0, body1) = Self::empty_manifold_bodies(rb0, rb1);
                 self.insert_persistent_manifold(
                     pair_key(rb0_idx, rb1_idx),
                     PersistentManifold::new(body0, body1),
                 )
             }
+            (None, None) => return,
         };
 
         {
