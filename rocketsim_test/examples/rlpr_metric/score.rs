@@ -54,6 +54,11 @@ fn simulated_bits(phys: &PhysState) -> [u32; 18] {
     .unwrap()
 }
 
+/// Match the recorded and simulated motion bits for one body.
+pub fn motion_matches(recorded: &PhysRecord, simulated: &PhysState) -> bool {
+    recorded_bits(recorded) == simulated_bits(simulated)
+}
+
 /// One motion field that differs between the recorded target and the
 /// simulated body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

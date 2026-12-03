@@ -110,6 +110,13 @@ impl ArenaEventList {
         &self.events
     }
 
+    pub(super) fn car_ball_hit_mut(&mut self, index: usize) -> &mut CarHitBallEvent {
+        let ArenaEvent::CarHitBall(hit) = &mut self.events[index] else {
+            unreachable!("pending extra hit must refer to a car-ball event");
+        };
+        hit
+    }
+
     pub fn clear(&mut self) {
         self.events.clear();
     }

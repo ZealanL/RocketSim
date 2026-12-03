@@ -35,7 +35,7 @@ use crate::{
         dynamics::{
             discrete_dynamics_world::DiscreteDynamicsWorld,
             rigid_body::{
-                CollisionFlags, RigidBody, RigidBodyConstructionInfo, RigidBodyUpdateInfo,
+                CollisionFlags, Impulse, RigidBody, RigidBodyConstructionInfo, RigidBodyUpdateInfo,
             },
         },
     },
@@ -141,6 +141,7 @@ pub struct Arena {
     pub(crate) tile_states: Option<TileStates>,
     pub(crate) contact_tracker: ArenaContactTracker,
     pub(crate) events: ArenaEventList,
+    ball_extra_hit_ranks: Vec<usize>,
     ball_only: bool,
 
     pub rng: Rng,
@@ -169,6 +170,7 @@ impl Clone for Arena {
             tile_states: self.tile_states,
             contact_tracker: self.contact_tracker.clone(),
             events: self.events.clone(),
+            ball_extra_hit_ranks: self.ball_extra_hit_ranks.clone(),
             ball_only: self.ball_only,
             rng: self.rng.clone(),
             vis: None,
@@ -447,6 +449,7 @@ impl Arena {
 
             contact_tracker: ArenaContactTracker::new(),
             events: ArenaEventList::new(),
+            ball_extra_hit_ranks: Vec::new(),
             ball_only,
 
             vis: None,
@@ -816,6 +819,7 @@ impl Arena {
 
         self.bullet_world.bodies_mut()[car.rigid_body_idx].user_pointer = idx;
         self.cars.push(car);
+        self.ball_extra_hit_ranks.clear();
         self.ball_only = false;
         idx
     }
@@ -849,6 +853,7 @@ impl Arena {
         let body_idx = self.cars[car_idx].rigid_body_idx;
         self.bullet_world.remove_rigid_body(body_idx);
         self.cars.remove(car_idx);
+        self.ball_extra_hit_ranks.clear();
 
         if self.ball.rigid_body_idx > body_idx {
             self.ball.rigid_body_idx -= 1;
@@ -943,6 +948,7 @@ impl Arena {
             );
             self.bullet_world.truncate_rigid_bodies(body_count);
             self.cars.clear();
+            self.ball_extra_hit_ranks.clear();
         }
         if let Some(grid) = &mut self.boost_pad_grid {
             grid.remove_cars();
@@ -970,6 +976,7 @@ impl Arena {
     /// ```
     pub fn step_tick(&mut self) -> &[ArenaEvent] {
         self.events.clear();
+        self.contact_tracker.clear_ball_extra_hits();
 
         // NOTE: This needs to be called manually
         // TODO: Make it not need to be called manually
@@ -1114,6 +1121,7 @@ impl Arena {
             }
 
             self.update_world_contact_normal();
+            self.apply_ball_extra_hits();
         }
 
         self.contact_tracker.clear_records();
@@ -1710,6 +1718,35 @@ impl Arena {
         self.bullet_world.restore_dynamic_proxy_order(&order)
     }
 
+    /// Restore the order in which simultaneous car hits add velocity to the ball.
+    ///
+    /// List each arena car index once, in the captured body order. This changes
+    /// only the extra impulses, not the contact solver or the order of events.
+    /// The default is arena car index order. Adding or removing a car restores
+    /// that default. Returns `false` without a change if the list is invalid.
+    pub fn restore_ball_extra_hit_order(&mut self, car_order: &[usize]) -> bool {
+        let count = self.cars.len();
+        if car_order.len() != count {
+            return false;
+        }
+        if car_order.iter().copied().eq(0..count) {
+            self.ball_extra_hit_ranks.clear();
+            return true;
+        }
+        let mut ranks = vec![usize::MAX; count];
+        for (rank, &car) in car_order.iter().enumerate() {
+            let Some(slot) = ranks.get_mut(car) else {
+                return false;
+            };
+            if *slot != usize::MAX {
+                return false;
+            }
+            *slot = rank;
+        }
+        self.ball_extra_hit_ranks = ranks;
+        true
+    }
+
     /// Sets a car's dodge deadzone (`|yaw| + |pitch| + |roll|` must reach this to flip instead of double-jumping).
     ///
     /// Defaults to `0.5` (see [`CarBodyConfig::dodge_deadzone`]). `0.0` always flips on second jump,
@@ -2178,16 +2215,22 @@ impl Arena {
         ball_is_body_a: bool,
         ball_tick_start_vel: Vec3A,
     ) {
-        let ball_rb = &mut self.bullet_world.bodies_mut()[self.ball.rigid_body_idx];
-        let ball_lin_vel_before = ball_rb.lin_vel;
-        self.ball.on_hit(
+        let extra_hit_vel = self.ball.on_hit(
             &mut self.cars[car_idx],
             self.config.game_mode,
             &self.config.mutators,
             self.tick_count,
-            ball_rb,
             ball_tick_start_vel,
         );
+        if let Some(velocity) = extra_hit_vel {
+            let rank = self
+                .ball_extra_hit_ranks
+                .get(car_idx)
+                .copied()
+                .unwrap_or(car_idx);
+            self.contact_tracker
+                .queue_ball_extra_hit(rank, self.events.events().len(), velocity);
+        }
 
         let contact_point = if ball_is_body_a {
             geometry.pos_world_on_a
@@ -2195,12 +2238,22 @@ impl Arena {
             geometry.pos_world_on_b
         } * BT_TO_UU;
 
-        let extra_hit_vel = (ball_rb.lin_vel - ball_lin_vel_before) * BT_TO_UU;
         self.events.push(ArenaEvent::CarHitBall(CarHitBallEvent {
             car_idx,
             contact_point,
-            extra_hit_vel,
+            extra_hit_vel: Vec3A::ZERO,
         }));
+    }
+
+    fn apply_ball_extra_hits(&mut self) {
+        let ball_rb = &mut self.bullet_world.bodies_mut()[self.ball.rigid_body_idx];
+        for (event_idx, velocity_uu) in self.contact_tracker.drain_ball_extra_hits() {
+            let before = ball_rb.lin_vel;
+            let impulse = (velocity_uu * UU_TO_BT) * ball_rb.get_mass();
+            ball_rb.add_impulse(Impulse::Linear(impulse), true, false);
+            self.events.car_ball_hit_mut(event_idx).extra_hit_vel =
+                (ball_rb.lin_vel - before) * BT_TO_UU;
+        }
     }
 
     fn on_car_world_collision(&mut self, car_idx: usize, geometry: &ContactGeometry) {

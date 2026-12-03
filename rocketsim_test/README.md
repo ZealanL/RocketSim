@@ -185,7 +185,10 @@ prefix cannot always distinguish it from a double jump.
 
 RocketSim v3 restores supported dynamic contact geometry and ball interpolation
 state. It uses verified seed handles to order the two bodies of a dynamic
-pair. This does not change car indices or car update order.
+pair. When more than one car hits the ball in a tick, v3 adds their extra
+impulses in the verified seed body order. If that order is unavailable, v3
+uses arena car index order. Neither restore changes car indices or car
+update order.
 
 A verified Soccar seed can also restore manifold slots for the main floor,
 ceiling, side walls, and uniquely matched meshes. RocketSim v3 keeps those
@@ -197,10 +200,11 @@ interpolation fields.
 
 An extra hit can be hard to identify when the ball touches the world or more
 than one car. For a seed with a recent touch and an unknown hit gate,
-RocketSim v3 can replay the preceding step. Both the import and the step
-must match the capture bit for bit. The step must apply a nonzero extra hit
-for the car with the recorded touch. Both adapters then restore its hit gate.
-This check ends at the seed and does not use the scored target.
+RocketSim v3 can replay the preceding step. The import must match the capture
+bit for bit. After the step, the ball and each car that applied an extra hit
+must also match bit for bit. Both adapters restore the hit gate for the car
+with the recorded touch. This check ends at the seed. It does not use the
+scored target.
 
 A seed can carry a bump cooldown across one missing live physics frame.
 RocketSim v3 first replays the earlier bump step and checks for an exact

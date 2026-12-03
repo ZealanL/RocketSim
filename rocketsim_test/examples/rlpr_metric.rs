@@ -308,6 +308,42 @@ fn confirm_seed_bumps(
     count
 }
 
+/// Confirm the extra hits in a step that matches the ball and the hitting cars.
+fn confirm_extra_hit_step(
+    plan: &Plan,
+    history: &ReplayHistory,
+    step: &Window,
+    backend: &mut v3::V3Backend,
+) -> u8 {
+    let mut matched_cars = 0;
+    let mut match_cars = |index: usize, states: &[PhysState]| {
+        if index != step.end {
+            return;
+        }
+        for (slot, (car, state)) in plan.ticks[index].car_records.iter().zip(states).enumerate() {
+            if car.is_available() && score::motion_matches(&car.phys, state) {
+                matched_cars |= 1 << slot;
+            }
+        }
+    };
+    let exact = measure(
+        plan,
+        history,
+        from_ref(step),
+        Some(&mut match_cars),
+        |seed, targets, visit| backend.replay_window(seed, targets, visit),
+    )
+    .is_ok_and(|m| {
+        m.imports.frames.exact == 1 && m.steps.ball.exact == 1 && m.steps.non_finite_bodies == 0
+    });
+    let hits = backend.last_step_extra_hits();
+    if exact && hits & !matched_cars == 0 {
+        hits
+    } else {
+        0
+    }
+}
+
 /// Confirm extra hits by replaying the recorded step into a seed.
 ///
 /// Use the same original history for every check. Apply the confirmed gates
@@ -334,11 +370,9 @@ fn confirm_seed_hits(
             run_start: window.run_start,
         };
         let backend = backend.get_or_insert_with(|| roster.v3_backend(args.dodge_deadzone));
-        if exact_v3_step(plan, history, &preceding_step, backend) {
-            let hits = backend.last_step_extra_hits();
-            if hits != 0 {
-                confirmed.push((window.seed, hits));
-            }
+        let hits = confirm_extra_hit_step(plan, history, &preceding_step, backend);
+        if hits != 0 {
+            confirmed.push((window.seed, hits));
         }
     }
 
@@ -1017,11 +1051,12 @@ mod tests {
     }
 
     #[test]
-    fn partycannon_replays_plane_order_and_retained_mesh_points() {
+    fn partycannon_replays_world_contacts() {
         let cases = [
+            (19872, 118), // A wheel ray hits a slope in the goal floor.
             (25942, 120), // A new empty floor manifold changes island order.
             (30819, 120), // A wall manifold holds its seed slot.
-            (35527, 22),  // Retained goal points supply the auto-roll normal.
+            (35527, 38),  // Retained goal points supply the auto-roll normal.
         ];
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
@@ -1053,6 +1088,49 @@ mod tests {
             assert_eq!(
                 result.steps.frames.exact, steps,
                 "seed {seed}: {:?}",
+                result.steps
+            );
+        }
+    }
+
+    #[test]
+    fn replays_simultaneous_and_recent_ball_hits() {
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        v3::init();
+        let partycannon = "partycannon_3v3_300s.rlpr.zst";
+        let cases = [
+            (partycannon, 8754, 84, 0),  // Sum two extra hits in body order.
+            (partycannon, 27717, 48, 1), // The ball matches despite unrelated car differences.
+            ("daizen_2v2_300s.rlpr.zst", 30418, 120, 2), // Body order differs from slot order.
+        ];
+        for (filename, seed, steps, hits) in cases {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("recordings")
+                .join(filename);
+            let mut recording = Recording::from_v12_file(&path).unwrap();
+            let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+            recording.ticks.truncate(seed + steps + 1);
+            let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+            let window = plan
+                .windows
+                .iter()
+                .find(|window| plan.source_rows[window.seed] == seed)
+                .unwrap();
+            assert_eq!(window.end - window.seed, steps, "{filename} seed {seed}");
+
+            let mut history = ReplayHistory::new(&plan.ticks);
+            let windows = from_ref(window);
+            confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
+            assert_eq!(
+                confirm_seed_hits(&args, &roster, &plan, windows, &mut history),
+                hits,
+                "{filename} seed {seed}"
+            );
+            let result =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(
+                result.steps.frames.exact, steps,
+                "{filename} seed {seed}: {:?}",
                 result.steps
             );
         }

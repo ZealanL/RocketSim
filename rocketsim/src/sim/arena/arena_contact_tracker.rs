@@ -67,12 +67,20 @@ pub(crate) struct WorldContactNormalGroup {
     pub sum: Vec3A,
 }
 
+#[derive(Clone, Copy)]
+struct PendingBallExtraHit {
+    rank: usize,
+    event_idx: usize,
+    velocity_uu: Vec3A,
+}
+
 // Track contacts reported by Bullet callbacks.
 #[derive(Clone)]
 pub(crate) struct ArenaContactTracker {
     collision_records: Vec<ContactRecord>,
     ball_world_records: Vec<BallWorldContactRecord>,
     world_normal_groups: Vec<WorldContactNormalGroup>,
+    ball_extra_hits: Vec<PendingBallExtraHit>,
     ball_only: bool,
 }
 
@@ -82,6 +90,7 @@ impl ArenaContactTracker {
             collision_records: Vec::with_capacity(4), // Reserve space for common contact counts.
             ball_world_records: Vec::with_capacity(4),
             world_normal_groups: Vec::with_capacity(4),
+            ball_extra_hits: Vec::new(),
             ball_only: false,
         }
     }
@@ -95,6 +104,7 @@ impl ArenaContactTracker {
             collision_records: Vec::new(),
             ball_world_records: Vec::new(),
             world_normal_groups: Vec::new(),
+            ball_extra_hits: Vec::new(),
             ball_only: false,
         }
     }
@@ -119,10 +129,37 @@ impl ArenaContactTracker {
         &self.ball_world_records[idx]
     }
 
+    pub(super) fn queue_ball_extra_hit(
+        &mut self,
+        rank: usize,
+        event_idx: usize,
+        velocity_uu: Vec3A,
+    ) {
+        self.ball_extra_hits.push(PendingBallExtraHit {
+            rank,
+            event_idx,
+            velocity_uu,
+        });
+    }
+
+    pub(super) fn drain_ball_extra_hits(&mut self) -> impl Iterator<Item = (usize, Vec3A)> + '_ {
+        // The hit gate queues at most one impulse for each car. Use body
+        // order because the order of additions can change the result.
+        self.ball_extra_hits.sort_unstable_by_key(|hit| hit.rank);
+        self.ball_extra_hits
+            .drain(..)
+            .map(|hit| (hit.event_idx, hit.velocity_uu))
+    }
+
+    pub(super) fn clear_ball_extra_hits(&mut self) {
+        self.ball_extra_hits.clear();
+    }
+
     pub fn clear_records(&mut self) {
         self.collision_records.clear();
         self.ball_world_records.clear();
         self.world_normal_groups.clear();
+        self.clear_ball_extra_hits();
     }
 
     /// Remove all records and reset the per-step ball-only flag.

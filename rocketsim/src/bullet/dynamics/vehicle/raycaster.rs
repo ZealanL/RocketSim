@@ -92,7 +92,7 @@ impl VehicleRaycaster {
                     // A flat static floor hit uses the ray/plane intersection.
                     // The mesh hit point can carry triangle rounding at the
                     // last bits, which changes the suspension length.
-                    if rb.is_static_obj() && normal.z > 0.999 && point.z.abs() < 1.0e-3 {
+                    if rb.is_static_obj() && normal == Vec3A::Z && point.z.abs() < 1.0e-3 {
                         let src = from[i];
                         let dst = to[i];
                         let delta = dst - src;

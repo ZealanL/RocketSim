@@ -158,6 +158,41 @@ pub struct CollisionReplayExtract {
     pub world_slots: Vec<SeedWorldSlot>,
 }
 
+fn verified_seed_snapshot(tick: &TickRecord, sections: u16) -> Option<&CollisionSnapshot> {
+    let snapshot = tick.replay_state.as_ref()?.collision_snapshot.as_ref()?;
+    (snapshot.schema_version == SCHEMA_VERSION
+        && snapshot.build_identified
+        && snapshot.layout_id == CollisionLayoutId::Current20261102
+        && !snapshot.limits_clamped
+        && snapshot.verified_sections & sections == sections)
+        .then_some(snapshot)
+}
+
+/// Available car slots in the verified seed body array order.
+///
+/// Use the body array, not the catalog indices or broadphase handle IDs.
+pub fn native_ball_hit_order(tick: &TickRecord, car_available: &[bool]) -> Option<Vec<usize>> {
+    let count = car_available.iter().filter(|&&available| available).count();
+    if count < 2 {
+        return None;
+    }
+    let bodies = verified_seed_snapshot(tick, SECTION_BODIES)?
+        .bodies
+        .as_ref()?;
+    if !section_ok(&bodies.report) {
+        return None;
+    }
+    let slots: Vec<_> = catalog(&bodies.records)
+        .ok()?
+        .into_iter()
+        .filter_map(|(_, body)| match map_body(body, car_available) {
+            MapResult::Mapped(ReplayBodyRef::Car { slot }) => Some(usize::from(slot)),
+            _ => None,
+        })
+        .collect();
+    (slots.len() == count).then_some(slots)
+}
+
 /// Native broadphase proxy order for one seed row.
 pub struct NativeProxyOrder {
     /// Available car slots in ascending native proxy ID order.
@@ -176,17 +211,7 @@ pub struct NativeProxyOrder {
 /// The call reads the seed row only. It does not read a scored target row.
 #[must_use]
 pub fn native_proxy_order(tick: &TickRecord, car_available: &[bool]) -> Option<NativeProxyOrder> {
-    let snapshot = tick.replay_state.as_ref()?.collision_snapshot.as_ref()?;
-    if snapshot.schema_version != SCHEMA_VERSION
-        || !snapshot.build_identified
-        || snapshot.layout_id != CollisionLayoutId::Current20261102
-        || snapshot.limits_clamped
-        || snapshot.verified_sections & (SECTION_BODIES | SECTION_HANDLES)
-            != (SECTION_BODIES | SECTION_HANDLES)
-    {
-        return None;
-    }
-
+    let snapshot = verified_seed_snapshot(tick, SECTION_BODIES | SECTION_HANDLES)?;
     let bodies = snapshot.bodies.as_ref()?;
     let handles = snapshot.handles.as_ref()?;
     if !section_ok(&bodies.report) || !section_ok(&handles.report) {

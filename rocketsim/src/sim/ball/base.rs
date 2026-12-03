@@ -311,15 +311,16 @@ impl Ball {
         self.state.tick_count_since_kickoff += 1;
     }
 
+    /// Record the touch and return the extra velocity in uu/s, if any.
     pub(crate) fn on_hit(
         &mut self,
         car: &mut Car,
         game_mode: GameMode,
         mutator_config: &MutatorConfig,
         tick_count: u64,
-        rb: &mut RigidBody,
         ball_tick_start_vel: Vec3A,
-    ) {
+    ) -> Option<Vec3A> {
+        let mut extra_hit_vel = None;
         // An inferred prior hit blocks only the first step after the seed.
         let can_accel = car.state.last_extra_hit_tick.is_none_or(|last_hit_tick| {
             if car.state.cache.previous_extra_hit == Some(last_hit_tick) {
@@ -360,13 +361,12 @@ impl Ball {
                     * const { 1.0 - consts::ball::car_hit_impulse::FORWARD_SCALE };
                 hit_dir = ue3_safe_normal(hit_dir - forward_dir_adjustment);
 
-                let added_hit_impulse = hit_dir
-                    * rel_speed
-                    * consts::curves::BALL_CAR_EXTRA_IMPULSE_FACTOR.get_output(rel_speed)
-                    * mutator_config.ball_hit_extra_force_scale;
-                // Convert the velocity change to a massed impulse before applying it.
-                let impulse = (added_hit_impulse * UU_TO_BT) * rb.get_mass();
-                rb.add_impulse(Impulse::Linear(impulse), true, false);
+                extra_hit_vel = Some(
+                    hit_dir
+                        * rel_speed
+                        * consts::curves::BALL_CAR_EXTRA_IMPULSE_FACTOR.get_output(rel_speed)
+                        * mutator_config.ball_hit_extra_force_scale,
+                );
 
                 car.state.last_extra_hit_tick = Some(tick_count);
                 car.state.cache.previous_extra_hit = None;
@@ -413,6 +413,7 @@ impl Ball {
             }
             _ => {}
         }
+        extra_hit_vel
     }
 
     pub(crate) fn on_world_hit(&mut self, rb: &mut RigidBody, game_mode: GameMode, normal: Vec3A) {

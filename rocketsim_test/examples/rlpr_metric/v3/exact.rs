@@ -55,7 +55,9 @@ use super::{
     V3Backend, apply_v12_car_state,
     replay_car_history::{CarHistoryTable, apply_car_replay_history},
     replay_car_state::apply_car_replay_state,
-    replay_collision_state::{extract_for_row_with_availability, native_proxy_order},
+    replay_collision_state::{
+        extract_for_row_with_availability, native_ball_hit_order, native_proxy_order,
+    },
     replay_pad_state::{PadAvailability, PadReplay},
     v12_activation_state,
 };
@@ -172,7 +174,7 @@ impl ReplayHistory {
             })
     }
 
-    /// Apply extra hits confirmed by an exact replay into the seed.
+    /// Apply extra hits confirmed by matching the ball and the hitting cars.
     ///
     /// Each bit names one recording slot. Only add hits with a recorded
     /// recent touch. Do not replace a gate that is already known.
@@ -561,8 +563,21 @@ impl V3Backend {
         self.restore_counts = super::RestoreCounts::default();
         self.install_replay_arena(&mask);
 
-        // Restore only the relative dynamic pair order from the seed handles.
-        // The call changes pair orientation, not proxy IDs or motion.
+        if let Some(slots) = native_ball_hit_order(seed.row, &mask) {
+            let cars: Vec<_> = slots
+                .into_iter()
+                .map(|slot| self.car_id(slot, "ball extra hit order"))
+                .collect();
+            if !self.arena.restore_ball_extra_hit_order(&cars) {
+                return Err(format!(
+                    "seed row {}: verified body order does not match the replay arena",
+                    seed.row.level_tick
+                ));
+            }
+        }
+
+        // Restore the relative pair order from the seed handles without
+        // changing the proxy IDs or motion.
         if let Some(order) = native_proxy_order(seed.row, &mask) {
             let cars: Vec<usize> = order
                 .car_slots
