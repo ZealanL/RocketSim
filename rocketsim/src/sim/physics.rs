@@ -449,6 +449,16 @@ impl Arena {
         Ok(())
     }
 
+    /// Update broadphase bounds and overlapping pairs without advancing time.
+    ///
+    /// Call this after you move bodies and before you restore their retained
+    /// contact manifolds. Otherwise, a stale bound can cause the next step to
+    /// remove and re-add a pair. Removing a pair discards its manifold.
+    /// This method does not change body state or wheel contacts.
+    pub fn refresh_collision_bounds(&mut self) {
+        self.bullet_world.refresh_aabbs();
+    }
+
     /// Read every retained contact manifold in stored order.
     ///
     /// The iterator includes manifolds with no points and manifolds that touch
@@ -535,7 +545,8 @@ impl Arena {
     /// # Timing
     ///
     /// Call the method between steps, with exclusive access to the arena. Do
-    /// not call it while the solver holds active contacts.
+    /// not call it while the solver holds active contacts. If you moved bodies
+    /// to seed poses, call [`Arena::refresh_collision_bounds`] first.
     ///
     /// # Errors
     ///

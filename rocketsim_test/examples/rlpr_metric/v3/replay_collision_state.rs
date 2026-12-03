@@ -9,17 +9,17 @@
 //!
 //! A capture does not identify most static shapes or their triangles. The
 //! extractor keeps a Soccar half-space with one exact face and a Soccar mesh
-//! with one unique AABB as world slots. A car and mesh slot can also carry the
-//! captured points in `(car, mesh)` order. The seed writes a point only when
-//! the static local anchor rebuilds the captured world witness. Other static
-//! points stay out of the restore.
+//! with one unique AABB as world slots. A mesh slot can carry captured points
+//! for the car or ball in `(dynamic, mesh)` order. The seed writes a point only
+//! when the static local anchor rebuilds the captured world witness. Other
+//! static points stay out of the restore.
 //!
 //! # Fields that the restore does not carry
 //!
 //! - Solver warm-start impulses. The verified point field mask `0x013f` does
 //!   not contain them.
-//! - Contact friction and restitution. RocketSim rebuilds them from its own
-//!   car contact constants.
+//! - Contact friction and restitution. RocketSim rebuilds them from the
+//!   coefficients for each pair of bodies.
 //! - Broadphase edges and pairs. The RocketSim broadphase keeps its own edge
 //!   order and pair array.
 //!
@@ -572,16 +572,11 @@ fn seed_world_pair(
     {
         return None;
     }
-    let points = if matches!(dynamic, ReplayBodyRef::Car { .. }) {
-        mesh_points(record, manifold_index, dynamic_is_body0)
-    } else {
-        Vec::new()
-    };
     Some(SeedWorldPair::Mesh {
         dynamic,
         aabb_min,
         aabb_max,
-        points,
+        points: mesh_points(record, manifold_index, dynamic_is_body0),
     })
 }
 

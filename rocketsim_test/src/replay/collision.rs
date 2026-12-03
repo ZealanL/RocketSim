@@ -21,19 +21,17 @@
 //! - contact normal on body B;
 //! - signed contact distance.
 //!
-//! The combined friction and restitution come from the RocketSim car contact
-//! constants. They equal the values that the normal contact callback writes
-//! for the same body pair. The replay does not set them.
+//! The restore uses RocketSim's friction and restitution for each pair of
+//! bodies. It does not read these coefficients from the capture.
 //!
 //! These values stay unchanged:
 //!
 //! - broadphase handles, edge arrays, and the pair array. The RocketSim
 //!   broadphase has its own handle allocator and its own pair order.
-//! - points on static world bodies. [`apply_seed`] can reserve a slot for a
-//!   Soccar half-space and for a Soccar mesh with unique bounds. For a car and
-//!   a matching mesh, the slot can also hold the captured points when the mesh
-//!   local frame rebuilds every captured witness. It does not import an
-//!   anchor that fails that check. A half-space slot has no imported point.
+//! - points on static world bodies outside verified Soccar mesh slots.
+//!   [`apply_seed`] can restore points for a car or ball against a mesh when
+//!   the mesh local frame rebuilds every captured witness. A half-space slot
+//!   has no imported point.
 //! - the solver warm-start impulse of each point. A replay does not store it.
 //!   A restored point starts at zero, the value that RocketSim also gives to
 //!   a new point.
@@ -59,8 +57,8 @@
 //! A new pair is appended. An empty replay clears all owned contact points.
 //!
 //! World contacts are not owned. A seed can reserve an empty world slot so the
-//! first dispatch keeps the native order. A car and mesh slot can also hold
-//! validated captured points. A half-space slot has no imported point. The
+//! first dispatch keeps the native order. A mesh slot can also hold validated
+//! points for a car or ball. A half-space slot has no imported point. The
 //! solver uses the indices to order contacts in the same island.
 //!
 //! A fresh dispatch fixes the order of the two bodies. A ball and car
@@ -101,10 +99,9 @@
 //! points.
 //!
 //! The same rule applies to a Soccar mesh body with one unique AABB. Skip an
-//! empty slot if it does not match exactly one arena body. A car and mesh
-//! slot can restore its captured points when every static local anchor
-//! rebuilds the captured world witness. The restore keeps the empty slot when
-//! a point is unsupported.
+//! slot if it does not match exactly one arena body. A mesh slot can restore
+//! its captured points when every static local anchor rebuilds the captured
+//! world witness. The restore keeps the empty slot when a point is unsupported.
 //!
 //! Use [`CollisionReplayReport`] to read the cleared and written counts.
 
@@ -350,9 +347,9 @@ pub enum SeedWorldPair {
         aabb_max: Vec3A,
         /// Captured points in `(dynamic, mesh)` order.
         ///
-        /// The list is empty for a pair without a verified point mask or for
-        /// a ball and mesh pair. The restore writes a point only when its
-        /// static local anchor rebuilds the captured world witness.
+        /// The list is empty for a pair without a verified point mask. The
+        /// restore writes a point only when its static local anchor rebuilds
+        /// the captured world witness.
         points: Vec<CollisionReplayPoint>,
     },
 }
@@ -808,7 +805,7 @@ fn empty_world_manifold(
     })
 }
 
-/// Build a car and mesh manifold from validated seed points.
+/// Build a world mesh manifold from validated seed points.
 ///
 /// Returns `Ok(None)` when the slot has no points or any point is
 /// unsupported. The caller then keeps the empty slot.
@@ -822,13 +819,23 @@ fn static_mesh_manifold(
         return Ok(None);
     }
     let dynamic_info = body_info(arena, dynamic)?;
-    if dynamic_info.kind != UserInfoType::Car {
-        return Ok(None);
-    }
+    let (coefs, is_special) = match dynamic_info.kind {
+        UserInfoType::Car => (consts::car::HIT_WORLD_COEFS, false),
+        UserInfoType::Ball => {
+            // The Soccar ball uses the sphere solver path for static contacts.
+            let ball = consts::ball::COEFS;
+            let world = consts::arena::BASE_COEFS;
+            let coefs = consts::PhysicsCoefs {
+                friction: ball.friction.min(world.friction),
+                restitution: ball.restitution.max(world.restitution),
+            };
+            (coefs, true)
+        }
+        _ => return Ok(None),
+    };
     let world_info = body_info(arena, world)?;
     let (breaking, processing) = fresh_thresholds(&dynamic_info, &world_info);
     let margin = breaking.max(0.0) + CONTAINMENT_EPSILON_BT;
-    let coefs = consts::car::HIT_WORLD_COEFS;
     let mut built = Vec::with_capacity(points.len());
     for point in points {
         if !point.is_finite() || !point.normal_world_on_b.is_normalized() {
@@ -856,7 +863,7 @@ fn static_mesh_manifold(
             combined_friction: coefs.friction,
             combined_restitution: coefs.restitution,
             applied_impulse: 0.0,
-            is_special: false,
+            is_special,
         });
     }
 
@@ -1159,8 +1166,8 @@ pub fn apply(
 /// Pass slots from a verified capture only. The arena must be Soccar and have
 /// no retained manifolds to use the slots. Skip a slot without a unique match.
 /// Keep input order for slots with the same insertion index. A half-space slot
-/// writes an empty manifold. A car and mesh slot can also write validated
-/// captured points. A point is written only when its static local anchor
+/// writes an empty manifold. A mesh slot can also write validated points for
+/// a car or ball. The restore writes a point only when its static local anchor
 /// rebuilds the captured world witness. The report counts the static mesh
 /// points separately from the covered dynamic manifolds.
 ///

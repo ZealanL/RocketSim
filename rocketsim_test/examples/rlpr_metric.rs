@@ -1213,6 +1213,47 @@ mod tests {
     }
 
     #[test]
+    fn replays_restored_car_and_ball_contacts() {
+        let cases = [
+            // The first step must keep the car-car manifold after the cars
+            // move from their spawn poses.
+            ("daizen_2v2_300s.rlpr.zst", 31388, 120),
+            // The ball starts with two retained mesh points. Dropping them
+            // changes which contacts enter the solver on the first step.
+            ("ripple_3v3_600s_rl278.rlpr.zst", 21411, 17),
+        ];
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        v3::init();
+        for (filename, seed, steps) in cases {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("recordings")
+                .join(filename);
+            let mut recording = Recording::from_v12_file(&path).unwrap();
+            let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+            recording.ticks.truncate(seed + steps + 1);
+            let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+            let window = plan
+                .windows
+                .iter()
+                .find(|window| plan.source_rows[window.seed] == seed)
+                .unwrap();
+            assert_eq!(window.end - window.seed, steps, "{filename} seed {seed}");
+
+            let mut history = ReplayHistory::new(&plan.ticks);
+            let windows = from_ref(window);
+            confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
+            confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
+            let result =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(
+                result.steps.frames.exact, steps,
+                "{filename} seed {seed}: {:?}",
+                result.steps
+            );
+        }
+    }
+
+    #[test]
     fn replays_simultaneous_and_recent_ball_hits() {
         let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
         v3::init();
@@ -1257,9 +1298,12 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn trace_party_windows() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
+    fn trace_windows() {
+        let recording = std::env::var_os("RLPR_TRACE_RECORDING")
+            .unwrap_or_else(|| "partycannon_3v3_300s.rlpr.zst".into());
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("recordings")
+            .join(recording);
         let args = Args::parse_from([
             "rlpr_metric",
             "--from-first-kickoff",

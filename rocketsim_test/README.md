@@ -183,6 +183,17 @@ motion fields. The motion and impulses of the scored target do not change
 the seed or the step. Use `--backend both` and `--rocketgpu-worker` to compare
 both outputs with the same capture.
 
+To rank the windows by lost frames, run the ignored `trace_windows` test.
+Set `RLPR_TRACE_RECORDING` to a bundled filename or an absolute path. The test
+uses Partycannon when the variable is not set. Set `RLPR_TRACE_WINDOW` to a
+seed row from the report to see the first mismatch in that window.
+
+```sh
+RLPR_TRACE_RECORDING=daizen_2v2_300s.rlpr.zst \
+  cargo test --locked --release -p rocketsim_test --example rlpr_metric \
+  trace_windows -- --ignored --nocapture
+```
+
 ### State a seed cannot restore
 
 RLPR v12 is not a full physics checkpoint. Both adapters use the recorded
@@ -207,18 +218,21 @@ prefix cannot always distinguish it from a double jump.
 
 RocketSim v3 restores supported dynamic contact geometry and ball interpolation
 state. It uses verified seed handles to order the two bodies of a dynamic
-pair. When more than one car hits the ball in a tick, v3 adds their extra
-impulses in the verified seed body order. If that order is unavailable, v3
-uses arena car index order. Neither restore changes car indices or car
-update order.
+pair. It updates the broadphase bounds at the seed poses before it restores
+manifolds. This prevents stale spawn bounds from removing restored contacts
+on the first step.
+
+When more than one car hits the ball in a tick, v3 adds their extra impulses
+in the verified seed body order. If that order is unavailable, v3 uses arena
+car index order. Neither restore changes car indices or car update order.
 
 A verified Soccar seed can also restore manifold slots for the main floor,
 ceiling, side walls, and uniquely matched meshes. RocketSim v3 keeps those
 slots in the captured dispatcher order. It does not import plane points.
-For a car and mesh, it restores the points only if the mesh local anchors
-rebuild the captured world points. The next dispatch checks the points
-against the current body poses. RocketGPU does not restore these contact or
-interpolation fields.
+It restores car and ball contacts against a mesh only if the mesh local
+anchors rebuild the captured world points. The next dispatch checks the
+points against the current body poses. RocketGPU does not restore these
+contact or interpolation fields.
 
 An extra hit can be hard to identify when the ball touches the world or more
 than one car. For a seed with a recent touch and an unknown hit gate,

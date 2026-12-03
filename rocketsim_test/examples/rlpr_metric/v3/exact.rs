@@ -736,10 +736,6 @@ impl V3Backend {
     }
 
     /// Restore the retained collision snapshot at one row, when present.
-    ///
-    /// This mirrors the existing v3 auxiliary restore. A snapshot that cannot
-    /// be restored leaves the arena unchanged. The step after the seed then
-    /// uses the live contacts.
     fn apply_collision_snapshot(&mut self, row: &TickRecord) {
         if row
             .replay_state
@@ -752,6 +748,11 @@ impl V3Backend {
         let Ok(extract) = extract_for_row_with_availability(row, &available) else {
             return;
         };
+        if !extract.state.is_empty() || !extract.world_slots.is_empty() {
+            // A stale spawn bound can remove a pair during the first step and
+            // discard its restored manifold. Update the bounds before restoring.
+            self.arena.refresh_collision_bounds();
+        }
         let _ = rocketsim_test::replay::collision::apply_seed(
             &mut self.arena,
             &self.car_ids,
