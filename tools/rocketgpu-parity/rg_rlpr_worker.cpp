@@ -14,6 +14,9 @@
 // collision manifolds, warmstart impulses, ball interpolation, or the full
 // native state.
 //
+// In recorded-pad windows, the worker disables simulated pickups and adds
+// recorded credits before or after each target step. Cars still use boost.
+//
 // Build this target with the strict portable scalar CPU profile. Do not use
 // CUDA, ISPC, native CPU tuning, or PGO for fixture data.
 
@@ -56,7 +59,7 @@ using rc::CarStateV3;
 using rc::GameMode;
 
 // Protocol constants. The Rust side uses the same values.
-constexpr uint16_t kProtocolVersion = 1;
+constexpr uint16_t kProtocolVersion = 2;
 constexpr uint32_t kReadyMagic = 0x57524752u;          // "RGRW"
 constexpr uint32_t kWindowRequestMagic = 0x51524752u;  // "RGRQ"
 constexpr uint32_t kWindowResponseMagic = 0x53524752u; // "RGRS"
@@ -417,16 +420,25 @@ struct WirePad {
     float cooldown = 0.0f;
 };
 
+// One boost credit from the RLPR metric. The amount is a boost fraction.
+struct WireCredit {
+    uint8_t slot = 0;       // original roster slot
+    uint8_t before_step = 0;
+    float amount = 0.0f;    // 0 < amount <= 1
+};
+
 struct WindowRequest {
     uint32_t window_id = 0;
     uint16_t car_count = 0;
     uint16_t car_mask = 0;
     uint32_t target_count = 0;
     uint16_t pad_count = 0;
+    bool use_recorded_pads = false;
     std::vector<WireSeedCar> cars;
     WireSeedBall ball;
     std::vector<WirePad> pads;
     std::vector<WireControls> controls;
+    std::vector<std::vector<WireCredit>> credits;
 };
 
 bool ReadControls(BinaryReader& reader, WireControls& out) {
@@ -504,9 +516,23 @@ bool ReadWindowRequest(BinaryReader& reader, WindowRequest& out) {
         std::cerr << "rg_rlpr_worker: request header is incomplete\n";
         return false;
     }
+    uint8_t use_recorded_pads = 0;
+    if (!reader.U8(use_recorded_pads)) {
+        std::cerr << "rg_rlpr_worker: request header is incomplete\n";
+        return false;
+    }
+    if (use_recorded_pads > 1) {
+        std::cerr << "rg_rlpr_worker: recorded pad flag is not 0 or 1\n";
+        return false;
+    }
+    out.use_recorded_pads = use_recorded_pads != 0;
     if (out.car_count > kMaxCars || out.target_count > kMaxWindowTargets ||
         out.pad_count > kMaxPads) {
         std::cerr << "rg_rlpr_worker: request count is out of range\n";
+        return false;
+    }
+    if (out.use_recorded_pads && out.pad_count != 0) {
+        std::cerr << "rg_rlpr_worker: recorded pads carry pad seeds\n";
         return false;
     }
     if ((out.car_mask >> out.car_count) != 0) {
@@ -540,6 +566,33 @@ bool ReadWindowRequest(BinaryReader& reader, WindowRequest& out) {
         if (!ReadControls(reader, out.controls[i])) {
             std::cerr << "rg_rlpr_worker: control record " << i << " is incomplete\n";
             return false;
+        }
+    }
+    if (!out.use_recorded_pads) {
+        return true;
+    }
+    out.credits.resize(out.target_count);
+    for (size_t target = 0; target < out.credits.size(); ++target) {
+        uint8_t credit_count = 0;
+        if (!reader.U8(credit_count)) {
+            std::cerr << "rg_rlpr_worker: credit count for target " << target
+                      << " is incomplete\n";
+            return false;
+        }
+        if (credit_count > kMaxPads) {
+            std::cerr << "rg_rlpr_worker: credit count for target " << target
+                      << " is out of range\n";
+            return false;
+        }
+        out.credits[target].resize(credit_count);
+        for (size_t c = 0; c < credit_count; ++c) {
+            WireCredit& credit = out.credits[target][c];
+            if (!reader.U8(credit.slot) || !reader.U8(credit.before_step) ||
+                !reader.F32(credit.amount)) {
+                std::cerr << "rg_rlpr_worker: credit " << c << " for target " << target
+                          << " is incomplete\n";
+                return false;
+            }
         }
     }
     return true;
@@ -678,12 +731,18 @@ void ValidateControls(const WireControls& controls, size_t index) {
     RequireFinite(controls.roll, "control roll");
 }
 
-std::unique_ptr<Arena> MakeArena(const Setup& setup, const std::vector<int>& slots) {
+std::unique_ptr<Arena> MakeArena(const Setup& setup, const std::vector<int>& slots,
+                                 bool disable_simulated_pads = false) {
     ArenaConfig config;
     // Match the RocketSim Soccar default: the ball rotates.
     config.noBallRot = false;
     // Keep the portable scalar path. Do not select native SSE normalization.
     config.nativeSseMath = false;
+    if (disable_simulated_pads) {
+        // A recorded window receives its boost from RLPR credits. An empty
+        // custom pad list gives the arena no simulated pad. Car boost stays on.
+        config.useCustomBoostPads = true;
+    }
 
     std::unique_ptr<Arena> arena(Arena::Create(GameMode::SOCCAR, config, 120.0f));
     if (!arena) {
@@ -935,6 +994,57 @@ void ApplyPads(Arena& arena, const std::vector<WirePad>& pads) {
     arena.SetBoostPadStates(states);
 }
 
+// Keep the internal fraction when it matches the public boost value. Update
+// both fields without replacing the car state or its contacts.
+void ApplyBoostCredits(Arena& arena, const std::vector<WireCredit>& credits,
+                       bool before_step, const std::vector<int>& original_to_arena) {
+    if (std::none_of(credits.begin(), credits.end(), [before_step](const WireCredit& credit) {
+            return (credit.before_step != 0) == before_step;
+        })) {
+        return;
+    }
+
+    std::map<std::string, std::vector<uint8_t>> state = arena.GetFullState({"car_states"});
+    const auto boost_it = state.find("car_states.boost");
+    const auto amount_it = state.find("car_states.boost_amount");
+    if (boost_it == state.end() || amount_it == state.end()) {
+        throw std::runtime_error("RocketGPU car boost fields are not available");
+    }
+    std::vector<uint8_t>& boost = boost_it->second;
+    std::vector<uint8_t>& amount = amount_it->second;
+    if (boost.size() % sizeof(float) != 0 || amount.size() != boost.size()) {
+        throw std::runtime_error("RocketGPU car boost fields have an unexpected size");
+    }
+
+    const size_t slots = boost.size() / sizeof(float);
+    for (const WireCredit& credit : credits) {
+        if ((credit.before_step != 0) != before_step) {
+            continue;
+        }
+        const size_t arena_index = static_cast<size_t>(original_to_arena[credit.slot]);
+        if (arena_index >= slots) {
+            throw std::runtime_error("credit slot is outside the car boost fields");
+        }
+        const size_t offset = arena_index * sizeof(float);
+        float current = 0.0f;
+        float fraction = 0.0f;
+        std::memcpy(&current, boost.data() + offset, sizeof(current));
+        std::memcpy(&fraction, amount.data() + offset, sizeof(fraction));
+        if (fraction * 100.0f != current) {
+            fraction = current / 100.0f;
+        }
+        fraction = std::min(fraction + credit.amount, 1.0f);
+        const float updated = fraction * 100.0f;
+        std::memcpy(boost.data() + offset, &updated, sizeof(updated));
+        std::memcpy(amount.data() + offset, &fraction, sizeof(fraction));
+    }
+
+    std::map<std::string, std::vector<uint8_t>> patch;
+    patch.emplace("car_states.boost", std::move(boost));
+    patch.emplace("car_states.boost_amount", std::move(amount));
+    arena.SetFullState(patch);
+}
+
 std::vector<FrameBody> CollectFrame(const Arena& arena, size_t car_count) {
     std::vector<FrameBody> bodies;
     bodies.reserve(car_count + 1);
@@ -1011,20 +1121,44 @@ bool HandleWindow(const Setup& setup, WindowRequest&& request) {
         return WriteWindowError(request.window_id, request.car_count,
                                 "seed car count does not match the car mask");
     }
+    std::vector<int> original_to_arena(request.car_count, -1);
+    for (size_t arena_index = 0; arena_index < available_slots.size(); ++arena_index) {
+        original_to_arena[static_cast<size_t>(available_slots[arena_index])] =
+            static_cast<int>(arena_index);
+    }
+    for (const auto& credits : request.credits) {
+        for (const WireCredit& credit : credits) {
+            if (credit.slot >= request.car_count ||
+                original_to_arena[static_cast<size_t>(credit.slot)] < 0) {
+                return WriteWindowError(request.window_id, request.car_count,
+                                        "credit slot is not a live car");
+            }
+            if (credit.before_step > 1) {
+                return WriteWindowError(request.window_id, request.car_count,
+                                        "credit before_step flag is not 0 or 1");
+            }
+            if (!(credit.amount > 0.0f && credit.amount <= 1.0f)) {
+                return WriteWindowError(request.window_id, request.car_count,
+                                        "credit amount is outside 0 < amount <= 1");
+            }
+        }
+    }
 
     std::unique_ptr<Arena> arena;
     try {
         for (size_t i = 0; i < request.controls.size(); ++i) {
             ValidateControls(request.controls[i], i);
         }
-        arena = MakeArena(setup, available_slots);
+        arena = MakeArena(setup, available_slots, request.use_recorded_pads);
         for (size_t i = 0; i < request.cars.size(); ++i) {
             ApplySeedCar(*arena->cars[i], request.cars[i], request.car_count,
                          static_cast<size_t>(available_slots[i]), slot_to_compat_id);
         }
         ApplySeedBall(*arena, request.ball);
         ApplyInvInertia(*arena, request.cars, request.ball);
-        ApplyPads(*arena, request.pads);
+        if (!request.use_recorded_pads) {
+            ApplyPads(*arena, request.pads);
+        }
     } catch (const std::exception& error) {
         return WriteWindowError(request.window_id, request.car_count, error.what());
     }
@@ -1045,7 +1179,13 @@ bool HandleWindow(const Setup& setup, WindowRequest&& request) {
             arena->cars[car]->SetControls(ToControls(request.controls[base + car]));
         }
         try {
+            if (request.use_recorded_pads) {
+                ApplyBoostCredits(*arena, request.credits[target], true, original_to_arena);
+            }
             arena->Step(1);
+            if (request.use_recorded_pads) {
+                ApplyBoostCredits(*arena, request.credits[target], false, original_to_arena);
+            }
         } catch (const std::exception& error) {
             return WriteFrameError(target + 1, error.what());
         }

@@ -67,13 +67,41 @@ pub(super) fn process_collision_after_child_gate<T: ContactAddedCallback>(
     out: &mut Option<PersistentManifold>,
 ) {
     debug_assert!(out.is_none());
-    let mut detector = BoxBoxDetector {
-        box1: &compound_a_shape.child_shape,
-        col1: compound_a_obj,
-        box2: &compound_b_shape.child_shape,
-        col2: compound_b_obj,
+    child_detector(
+        compound_a_obj,
+        compound_a_shape,
+        compound_b_obj,
+        compound_b_shape,
         contact_added_callback,
-    };
+    )
+    .get_closest_points(child_a_world_trans, child_b_world_trans, out);
+}
 
-    detector.get_closest_points(child_a_world_trans, child_b_world_trans, out);
+pub(super) fn add_contacts_to_manifold<T: ContactAddedCallback>(
+    body_a: &RigidBody,
+    shape_a: &CompoundShape,
+    body_b: &RigidBody,
+    shape_b: &CompoundShape,
+    (child_a, child_b): (Affine3A, Affine3A),
+    callback: &mut T,
+    manifold: &mut PersistentManifold,
+) {
+    child_detector(body_a, shape_a, body_b, shape_b, callback)
+        .add_closest_points(child_a, child_b, manifold);
+}
+
+fn child_detector<'a, T: ContactAddedCallback>(
+    body_a: &'a RigidBody,
+    shape_a: &'a CompoundShape,
+    body_b: &'a RigidBody,
+    shape_b: &'a CompoundShape,
+    callback: &'a mut T,
+) -> BoxBoxDetector<'a, T> {
+    BoxBoxDetector {
+        box1: &shape_a.child_shape,
+        col1: body_a,
+        box2: &shape_b.child_shape,
+        col2: body_b,
+        contact_added_callback: callback,
+    }
 }

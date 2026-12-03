@@ -113,7 +113,8 @@ cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
 ```
 
 Use `--backend rocketgpu` to run RocketGPU alone. Both backends use the same
-`--mesh-dir`, which defaults to `collision_meshes`.
+`--mesh-dir`, which defaults to `collision_meshes`. Rebuild `rg_rlpr_worker`
+if the tool reports a worker protocol version mismatch.
 
 Each backend and recording pair runs in its own thread. `--jobs` limits the
 recordings in flight, not the backends within a recording. The default uses
@@ -130,9 +131,9 @@ The report separates exact frames, car-ticks, ball-ticks, and seed motion
 imports.
 
 Both backends use the same windows. A fresh arena starts from one captured
-row and steps up to 120 times on the recorded controls. The seed does not
-score. Use `--segment-ticks 1` to test one step from each seed. A mismatch does
-not end a window or change the score denominator.
+row and steps up to 120 times on the recorded controls and pad pickups. The
+seed does not score. Use `--segment-ticks 1` to test one step from each seed.
+A mismatch does not end a window or change the score denominator.
 
 A scored step needs a complete roster and one native physics-frame increment
 for every body. Both rows must report an active round. Inactive rounds and
@@ -145,6 +146,23 @@ The report accounts for every incoming row transition. It lists the first car
 and ball differences with the recorded row, native frame, and two bit patterns.
 Invalid input, backend failure, or non-finite simulated output fails the run.
 Finite mismatches are results, not errors.
+
+### Choose the boost pad input
+
+By default, `--pads recorded` takes boost-pad timing out of the comparison.
+Both backends use changes in the captured pad counters and the recorded car
+slot to identify each pickup. They add the pad amount to the simulated tank.
+They do not copy the recorded tank level or motion after the seed.
+
+An ordinary pickup adds boost after the step. If an inactive pad respawns
+and grants boost in the same step, the metric applies that grant before
+physics. The capture does not give the exact phase within the step.
+
+If a step in a window lacks usable pad data, the metric simulates pads for
+that whole window. The report counts the steps that use each input and the
+recorded pickups applied. Use `--pads simulated` to test the simulator's own
+pickup and respawn timing. This is the mode to use when comparing with older
+reports that did not state the pad input.
 
 ### Inspect one step
 
@@ -159,11 +177,11 @@ cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
   rocketsim_test/recordings/nexto_1v1_300s.rlpr.zst --step-row 100
 ```
 
-The probe reports which controls drove the step. It shows captured wheel
-contacts and impulse records beside each backend's differing motion fields.
-The motion and impulses of the scored target do not change the seed or the
-step. Use `--backend both` and `--rocketgpu-worker` to compare both outputs
-with the same capture.
+The probe reports which controls and pad input drove the step. It shows
+captured wheel contacts and impulse records beside each backend's differing
+motion fields. The motion and impulses of the scored target do not change
+the seed or the step. Use `--backend both` and `--rocketgpu-worker` to compare
+both outputs with the same capture.
 
 ### State a seed cannot restore
 
@@ -174,13 +192,15 @@ normals for sticky force and auto-roll. New wheel casts still control
 suspension and friction.
 
 The adapters use captured inertia and ball sleep where supported. They infer
-pad cooldowns and car timers. After an observed pickup, the seed counts the
-pickup step toward the cooldown. If the first usable pad counter is odd,
-the seed uses an upper bound instead. This can delay a respawn.
+car timers. In windows with simulated pads, they also infer pad cooldowns.
+After an observed pickup, the seed counts the pickup step toward the
+cooldown. If the first usable pad counter is odd, the seed uses an upper
+bound instead. This can delay a respawn.
 
-RLPR does not record the pad sample phase. The simulators use the tick
-midpoint. A pickup near the pad boundary can occur a tick earlier or later
-than in the capture.
+RLPR v12 does not record the pad sample phase or the game frame duration.
+The simulators use the tick midpoint in windows with simulated pads. A
+pickup near a pad boundary can occur a tick earlier or later than in the
+capture.
 
 An observed flip in the prefix can identify a completed flip. An unknown
 prefix cannot always distinguish it from a double jump.

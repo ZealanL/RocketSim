@@ -805,6 +805,28 @@ impl CollisionDispatcher {
                     return;
                 }
                 if obb_obb_collision_alg::child_bounds_overlap_in_a(rb0, a, rb1, b) {
+                    if let Some(index) = cached_idx {
+                        let manifold = &mut self.persistent_manifolds[index];
+                        if manifold.body0_idx == rb0_idx && manifold.body1_idx == rb1_idx {
+                            // Match Bullet's compound and box-box refresh order.
+                            // Each new point must see the retained contacts before
+                            // it can replace them. A fresh cache can merge it away.
+                            manifold.refresh_contact_points(rb0, rb1);
+                            obb_obb_collision_alg::add_contacts_to_manifold(
+                                rb0,
+                                a,
+                                rb1,
+                                b,
+                                (a_bounds.world_trans, b_bounds.world_trans),
+                                contact_added_callback,
+                                manifold,
+                            );
+                            manifold.refresh_contact_points(rb0, rb1);
+                            contact_added_callback.manifold_processed(manifold, rb0, rb1);
+                            self.active_manifolds.push(index);
+                            return;
+                        }
+                    }
                     obb_obb_collision_alg::process_collision_after_child_gate(
                         rb0,
                         a,

@@ -198,30 +198,39 @@ impl<T: ContactAddedCallback> BoxBoxDetector<'_, T> {
         out: &mut Option<PersistentManifold>,
     ) {
         debug_assert!(out.is_none());
-        let axis_a = transform_a.matrix3;
-        let axis_b = transform_b.matrix3;
-        let axis_a_inv = axis_a.transpose();
-
-        let side1 = self.box1.get_half_extents() + self.box1.get_margin();
-        let side2 = self.box2.get_half_extents() + self.box2.get_margin();
-
-        let obb1 = Obb::new(transform_a.translation, axis_a, side1);
-        let obb2 = Obb::new(transform_b.translation, axis_b, side2);
-
-        let Some(hit) = box_box_sat(&obb1, &axis_a_inv, &obb2) else {
+        let Some((a, b, hit)) = self.find_contact(transform_a, transform_b) else {
             return;
         };
-
         let mut manifold = PersistentManifold::new(self.col1, self.col2);
-
-        self.compute_contact_points(&obb1, &axis_a, &obb2, &axis_b, &hit, &mut manifold);
-
-        if manifold.point_cache.is_empty() {
-            return;
+        self.compute_contact_points(&a, &a.axis, &b, &b.axis, &hit, &mut manifold);
+        if !manifold.point_cache.is_empty() {
+            manifold.refresh_contact_points(self.col1, self.col2);
+            *out = Some(manifold);
         }
+    }
 
-        manifold.refresh_contact_points(self.col1, self.col2);
-        *out = Some(manifold);
+    pub(super) fn add_closest_points(
+        &mut self,
+        transform_a: Affine3A,
+        transform_b: Affine3A,
+        manifold: &mut PersistentManifold,
+    ) {
+        if let Some((a, b, hit)) = self.find_contact(transform_a, transform_b) {
+            self.compute_contact_points(&a, &a.axis, &b, &b.axis, &hit, manifold);
+        }
+    }
+
+    fn find_contact(
+        &self,
+        transform_a: Affine3A,
+        transform_b: Affine3A,
+    ) -> Option<(Obb, Obb, Hit)> {
+        let side_a = self.box1.get_half_extents() + self.box1.get_margin();
+        let side_b = self.box2.get_half_extents() + self.box2.get_margin();
+        let a = Obb::new(transform_a.translation, transform_a.matrix3, side_a);
+        let b = Obb::new(transform_b.translation, transform_b.matrix3, side_b);
+        let hit = box_box_sat(&a, &a.axis.transpose(), &b)?;
+        Some((a, b, hit))
     }
 
     fn compute_contact_points<'b>(

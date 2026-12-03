@@ -1,7 +1,7 @@
 //! Opt-in RocketGPU external worker for the RLPR exact metric.
 //!
 //! The worker runs one C++ subprocess for one recording job. The Rust side
-//! sends a seed state and the target `prev_controls` for each window. The C++
+//! sends a seed, target controls, and optional pad credits for each window. The C++
 //! side builds a fresh Soccar arena for each window, steps it, and returns one
 //! body state per available car and one ball state.
 //!
@@ -50,9 +50,9 @@ use rocketsim_test::rlpr::{
     tick_record::TickRecord,
 };
 
-use crate::v3::ReplaySeed;
+use crate::v3::{PadCredit, ReplaySeed};
 
-const PROTOCOL_VERSION: u16 = 1;
+const PROTOCOL_VERSION: u16 = 2;
 const READY_MAGIC: u32 = 0x5752_4752;
 const WINDOW_REQUEST_MAGIC: u32 = 0x5152_4752;
 const WINDOW_RESPONSE_MAGIC: u32 = 0x5352_4752;
@@ -225,8 +225,8 @@ impl Worker {
     /// Replay one window against a fresh arena.
     ///
     /// `seed` holds the state before the first target row. `targets` holds the
-    /// scored rows in order. The worker receives only each target car's
-    /// `prev_controls`, never the target state. The seed control record is the
+    /// scored rows in order. The worker receives `prev_controls` and optional
+    /// pad credits, never the target motion. The seed control record is the
     /// input that produced the seed row and becomes the previous controls. The
     /// first target `prev_controls` is the next input. The visited slice holds
     /// the available cars in recording-slot order, then the ball. Every target
@@ -238,6 +238,7 @@ impl Worker {
         &mut self,
         seed: &ReplaySeed<'_>,
         targets: &[&TickRecord],
+        credits: Option<&[Vec<PadCredit>]>,
         mut visit: impl FnMut(&[PhysState]) -> Result<(), String>,
     ) -> Result<(), String> {
         if self.finished {
@@ -256,11 +257,19 @@ impl Worker {
                 seed.row.car_records.len()
             ));
         }
-        if seed.pads.len() > MAX_PADS {
+        let pads = if credits.is_some() {
+            &[][..]
+        } else {
+            &seed.pads
+        };
+        if pads.len() > MAX_PADS {
             return Err(format!(
                 "RocketGPU seed has {} boost pads, expected at most {MAX_PADS}",
-                seed.pads.len()
+                pads.len()
             ));
+        }
+        if credits.is_some_and(|credits| credits.len() != targets.len()) {
+            return Err("pad credit step count does not match the window".to_string());
         }
         if targets.len() > MAX_WINDOW_TARGETS {
             return Err(format!(
@@ -286,7 +295,8 @@ impl Worker {
         push_u16(&mut request, car_count as u16);
         push_u16(&mut request, car_mask);
         push_u32(&mut request, targets.len() as u32);
-        push_u16(&mut request, seed.pads.len() as u16);
+        push_u16(&mut request, pads.len() as u16);
+        request.push(u8::from(credits.is_some()));
 
         for slot in 0..car_count {
             if (car_mask & (1u16 << slot)) == 0 {
@@ -308,8 +318,22 @@ impl Worker {
             )?;
         }
         write_seed_ball(&mut request, seed)?;
-        write_pads(&mut request, &seed.pads)?;
+        write_pads(&mut request, pads)?;
         write_targets(&mut request, targets, car_count, car_mask)?;
+        if let Some(credits) = credits {
+            for (step, credits) in credits.iter().enumerate() {
+                if credits.len() > MAX_PADS {
+                    return Err(format!(
+                        "target {step} has more than {MAX_PADS} pad credits"
+                    ));
+                }
+                request.push(credits.len() as u8);
+                for credit in credits {
+                    request.extend_from_slice(&[credit.slot, u8::from(credit.before_step)]);
+                    request.extend_from_slice(&credit.amount.to_le_bytes());
+                }
+            }
+        }
 
         self.write_all(&request, "send replay window")?;
         self.read_window_response(window_id, targets.len() + 1)?;
@@ -1041,7 +1065,7 @@ mod tests {
     fn first_step(worker: &mut Worker, seed: &ReplaySeed<'_>, target: &TickRecord) -> PhysState {
         let mut states = Vec::new();
         worker
-            .replay_window(seed, &[target], |visit| {
+            .replay_window(seed, &[target], None, |visit| {
                 states.push(visit.to_vec());
                 Ok(())
             })
@@ -1064,6 +1088,44 @@ mod tests {
             let idle = first_step(worker, idle_seed, &target);
             check(next_jump, active, idle);
         }
+    }
+
+    #[test]
+    fn consumes_recorded_pad_credit_at_the_requested_step() {
+        let Some(mut worker) = start_worker() else {
+            return;
+        };
+        let tick = airborne_seed_tick(false);
+        let seed = seed_for(&tick, false);
+        let mut target = target_tick(false);
+        target.car_records[0].prev_controls.boost = true;
+        let idle = first_step(&mut worker, &seed, &target);
+        for before_step in [false, true] {
+            let credit = PadCredit {
+                slot: 0,
+                amount: 0.12,
+                before_step,
+            };
+            let mut speeds = Vec::new();
+            worker
+                .replay_window(
+                    &seed,
+                    &[&target, &target],
+                    Some(&[vec![credit], vec![]]),
+                    |state| {
+                        speeds.push(state[0].vel.x);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            if before_step {
+                assert!(speeds[1] > idle.vel.x + 1.0);
+            } else {
+                assert_eq!(speeds[1].to_bits(), idle.vel.x.to_bits());
+            }
+            assert!(speeds[2] > idle.vel.x + 1.0);
+        }
+        worker.finish().expect("stop RocketGPU worker");
     }
 
     /// A captured active jump at timer zero must survive the seed import for a

@@ -35,6 +35,8 @@ mod replay_pad_state;
 pub use exact::{ReplayHistory, ReplaySeed, init_at};
 use replay_car_history::{CarHistoryTable, apply_car_replay_history};
 use replay_car_state::{AutoFlipApply, ClockApply, apply_car_replay_state};
+#[allow(unused_imports)]
+pub use replay_pad_state::PadCredit;
 use replay_pad_state::{PadReplay, PadRestoreReport};
 
 use super::{

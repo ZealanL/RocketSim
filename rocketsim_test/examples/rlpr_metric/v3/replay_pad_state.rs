@@ -9,8 +9,9 @@
 //! - `IsTouchingAVehicle()` as a boolean;
 //! - `PickupData2.Instigator` as a recorded car slot, or `-1`.
 //!
-//! This module derives a cooldown from consecutive rows. A derived value is
-//! not a native value. Do not report it as a native cooldown.
+//! This module derives seed cooldowns for simulated pads. It also extracts
+//! credits for recorded pads. A credit needs two observations one native
+//! physics step apart. It does not depend on the target's car motion or boost.
 //!
 //! # Counter model
 //!
@@ -164,6 +165,14 @@ pub const PAD_HISTORY_BALL_TELEPORT_UU: f32 = 500.0;
 const BOOST_TYPE_SMALL: u8 = 2;
 /// Native big-pad `BoostType` value.
 const BOOST_TYPE_BIG: u8 = 1;
+
+/// Boost to add for a recorded pickup, in `0..=1` tank units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PadCredit {
+    pub slot: u8,
+    pub amount: f32,
+    pub before_step: bool,
+}
 
 /// Result for one RocketSim pad at one row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -590,6 +599,68 @@ impl PadReplay {
     #[must_use]
     pub fn has_mapping(&self) -> bool {
         !self.tracks.is_empty()
+    }
+
+    /// Credits for each step after the seed row. A complete window with no
+    /// pickups has empty credit lists. Return `None` for an incomplete or
+    /// ambiguous window so the caller can simulate its pads instead.
+    pub fn recorded_credits(&self, rows: &[TickRecord]) -> Option<Vec<Vec<PadCredit>>> {
+        if !self.has_mapping() || self.tracks.len() != self.configs.len() {
+            return None;
+        }
+        rows.windows(2)
+            .map(|pair| self.step_credits(&pair[0], &pair[1]))
+            .collect()
+    }
+
+    fn step_credits(&self, from: &TickRecord, to: &TickRecord) -> Option<Vec<PadCredit>> {
+        if row_frame(to)? != row_frame(from)? + 1 {
+            return None;
+        }
+        let before = pad_group(from)?;
+        let after = pad_group(to)?;
+        if before.len() != self.recorded_pad_count || after.len() != self.recorded_pad_count {
+            return None;
+        }
+        let mut credits = Vec::new();
+        for track in &self.tracks {
+            let previous = &before[track.recorded_idx];
+            let pad = &after[track.recorded_idx];
+            let expected_pos = self.configs[track.sim_idx].pos;
+            if !position_matches(previous.pos?, expected_pos)
+                || !position_matches(pad.pos?, expected_pos)
+            {
+                return None;
+            }
+            let previous_count = previous.pickup_counter?;
+            let count = pad.pickup_counter?;
+            let before_step = match (count.checked_sub(previous_count)?, count % 2) {
+                (0, _) | (1, 0) => continue,
+                (1, 1) => false,
+                // A pad can respawn and grant boost before car forces run.
+                (2, 1) => true,
+                _ => return None,
+            };
+            if pad.no_pickup == Some(true) {
+                return None;
+            }
+            let slot = u8::try_from(pad.instigator_slot?).ok()?;
+            if !from.car_records.get(usize::from(slot))?.is_available()
+                || !to.car_records.get(usize::from(slot))?.is_available()
+            {
+                return None;
+            }
+            let amount = pad.boost_amount?;
+            if !amount.is_finite() || amount <= 0.0 {
+                return None;
+            }
+            credits.push(PadCredit {
+                slot,
+                amount: amount.min(1.0),
+                before_step,
+            });
+        }
+        Some(credits)
     }
 
     /// State for every RocketSim pad at one recorded row.
@@ -1070,6 +1141,54 @@ mod tests {
         tick.row_flags = 0;
         tick.ball_record.physics_frame = NATIVE_FRAME_UNKNOWN;
         tick
+    }
+
+    #[test]
+    fn records_pickups_only_on_unambiguous_steps() {
+        let make_row = |frame, small_count, big_count| {
+            let mut small = pad(SMALL_POS, small_count, 4.0);
+            small.instigator_slot = Some(1);
+            let mut big = pad(BIG_POS, big_count, 10.0);
+            big.instigator_slot = Some(0);
+            let mut row = tick(frame, vec![small, big]);
+            row.car_records = vec![car(true), car(true)];
+            row
+        };
+        let first = make_row(10, 0, 1);
+        let second = make_row(11, 1, 3);
+        let third = make_row(12, 2, 3);
+        let mut rows = vec![first, second, third];
+        let replay = PadReplay::build(&rows, &configs());
+        assert_eq!(
+            replay.recorded_credits(&rows),
+            Some(vec![
+                vec![
+                    PadCredit {
+                        slot: 1,
+                        amount: 0.12,
+                        before_step: false
+                    },
+                    PadCredit {
+                        slot: 0,
+                        amount: 1.0,
+                        before_step: true
+                    },
+                ],
+                vec![],
+            ])
+        );
+
+        let mut unknown_car = make_row(11, 1, 3);
+        unknown_car.replay_state.as_mut().unwrap().pads[0].instigator_slot = Some(-1);
+        for unknown in [
+            empty_tick(11),     // Missing pad group.
+            make_row(12, 1, 3), // Missing native frame.
+            make_row(11, 2, 3), // Two changes from an active pad.
+            unknown_car,
+        ] {
+            rows[1] = unknown;
+            assert_eq!(replay.recorded_credits(&rows), None);
+        }
     }
 
     #[test]

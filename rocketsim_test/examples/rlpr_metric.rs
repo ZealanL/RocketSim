@@ -36,7 +36,7 @@ use rocketsim_test::rlpr::{
 };
 use score::{Count, Score};
 use timeline::{Plan, Window};
-use v3::{ReplayHistory, ReplaySeed};
+use v3::{PadCredit, ReplayHistory, ReplaySeed};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Backend {
@@ -71,6 +71,21 @@ impl Backend {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum Pads {
+    Recorded,
+    Simulated,
+}
+
+impl Pads {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Recorded => "recorded",
+            Self::Simulated => "simulated",
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(about = "Compare exact physics frames with RLPR v12 captures")]
 struct Args {
@@ -88,6 +103,10 @@ struct Args {
     /// Collision mesh directory that contains soccar/.
     #[arg(long, default_value = "collision_meshes")]
     mesh_dir: PathBuf,
+
+    /// Replay recorded pad pickups. Simulate pads when a window lacks pickup data.
+    #[arg(long, value_enum, default_value = "recorded")]
+    pads: Pads,
 
     /// Maximum number of steps per seed. Use 1 for a one-step probe.
     #[arg(long, default_value = "120")]
@@ -211,6 +230,24 @@ impl Roster {
 struct Measurement {
     imports: Score,
     steps: Score,
+    pad_inputs: PadInputs,
+}
+
+#[derive(Default)]
+struct PadInputs {
+    recorded_steps: usize,
+    simulated_steps: usize,
+    credits: usize,
+}
+
+impl std::fmt::Display for PadInputs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} steps with recorded pads ({} pickups), {} with simulated pads",
+            self.recorded_steps, self.credits, self.simulated_steps
+        )
+    }
 }
 
 type ProbeVisitor<'a> = &'a mut dyn FnMut(usize, &[PhysState]);
@@ -219,10 +256,12 @@ fn measure(
     plan: &Plan,
     history: &ReplayHistory,
     windows: &[Window],
+    pads: Pads,
     mut probe: Option<ProbeVisitor<'_>>,
     mut replay: impl FnMut(
         &ReplaySeed<'_>,
         &[&TickRecord],
+        Option<&[Vec<PadCredit>]>,
         &mut dyn FnMut(&[PhysState]) -> Result<(), String>,
     ) -> Result<(), String>,
 ) -> Result<Measurement, String> {
@@ -232,6 +271,16 @@ fn measure(
         let seed = history.seed(&plan.ticks, window.seed, window.run_start);
         targets.clear();
         targets.extend(&plan.ticks[window.seed + 1..=window.end]);
+        let credits = match pads {
+            Pads::Recorded => history.recorded_pad_credits(&plan.ticks[window.seed..=window.end]),
+            Pads::Simulated => None,
+        };
+        if let Some(credits) = &credits {
+            result.pad_inputs.recorded_steps += targets.len();
+            result.pad_inputs.credits += credits.iter().map(Vec::len).sum::<usize>();
+        } else {
+            result.pad_inputs.simulated_steps += targets.len();
+        }
         let mut index = window.seed;
         let mut visit = |state: &[PhysState]| {
             if index > window.end {
@@ -250,7 +299,7 @@ fn measure(
             Ok(())
         };
         let seed_row = plan.source_rows[window.seed];
-        replay(&seed, &targets, &mut visit)
+        replay(&seed, &targets, credits.as_deref(), &mut visit)
             .map_err(|error| format!("window seeded at row {seed_row}: {error}"))?;
         if index != window.end + 1 {
             return Err(format!(
@@ -266,14 +315,16 @@ fn exact_v3_step(
     plan: &Plan,
     history: &ReplayHistory,
     step: &Window,
+    pads: Pads,
     backend: &mut v3::V3Backend,
 ) -> bool {
     measure(
         plan,
         history,
         from_ref(step),
+        pads,
         None,
-        |seed, targets, visit| backend.replay_window(seed, targets, visit),
+        |seed, targets, credits, visit| backend.replay_window(seed, targets, credits, visit),
     )
     .is_ok_and(|m| m.imports.frames.exact == 1 && m.steps.frames.exact == 1)
 }
@@ -298,7 +349,7 @@ fn confirm_seed_bumps(
     let mut confirmed = Vec::new();
     for row in candidates {
         if let Ok(step) = plan.select_step_window(plan.source_rows[row])
-            && exact_v3_step(plan, history, &step, &mut backend)
+            && exact_v3_step(plan, history, &step, args.pads, &mut backend)
         {
             confirmed.extend(backend.last_step_bumps(row));
         }
@@ -313,6 +364,7 @@ fn confirm_extra_hit_step(
     plan: &Plan,
     history: &ReplayHistory,
     step: &Window,
+    pads: Pads,
     backend: &mut v3::V3Backend,
 ) -> u8 {
     let mut matched_cars = 0;
@@ -330,8 +382,9 @@ fn confirm_extra_hit_step(
         plan,
         history,
         from_ref(step),
+        pads,
         Some(&mut match_cars),
-        |seed, targets, visit| backend.replay_window(seed, targets, visit),
+        |seed, targets, credits, visit| backend.replay_window(seed, targets, credits, visit),
     )
     .is_ok_and(|m| {
         m.imports.frames.exact == 1 && m.steps.ball.exact == 1 && m.steps.non_finite_bodies == 0
@@ -370,7 +423,7 @@ fn confirm_seed_hits(
             run_start: window.run_start,
         };
         let backend = backend.get_or_insert_with(|| roster.v3_backend(args.dodge_deadzone));
-        let hits = confirm_extra_hit_step(plan, history, &preceding_step, backend);
+        let hits = confirm_extra_hit_step(plan, history, &preceding_step, args.pads, backend);
         if hits != 0 {
             confirmed.push((window.seed, hits));
         }
@@ -397,9 +450,14 @@ fn run_engine(
     match engine {
         Engine::V3 => {
             let mut arena = roster.v3_backend(args.dodge_deadzone);
-            measure(plan, history, windows, probe, |seed, targets, visit| {
-                arena.replay_window(seed, targets, visit)
-            })
+            measure(
+                plan,
+                history,
+                windows,
+                args.pads,
+                probe,
+                |seed, targets, credits, visit| arena.replay_window(seed, targets, credits, visit),
+            )
         }
         Engine::RocketGpu => {
             let mut worker = rocketgpu::Worker::start(
@@ -411,9 +469,14 @@ fn run_engine(
                 &roster.teams,
                 args.dodge_deadzone,
             )?;
-            let result = measure(plan, history, windows, probe, |seed, targets, visit| {
-                worker.replay_window(seed, targets, visit)
-            })?;
+            let result = measure(
+                plan,
+                history,
+                windows,
+                args.pads,
+                probe,
+                |seed, targets, credits, visit| worker.replay_window(seed, targets, credits, visit),
+            )?;
             worker.finish()?;
             Ok(result)
         }
@@ -536,9 +599,10 @@ fn run_step_probe(
     let mut out = String::new();
     writeln!(
         out,
-        "RLPR step probe | {} | --step-row {row} | dodge deadzone: {}",
+        "RLPR step probe | {} | --step-row {row} | dodge deadzone: {} | pads: {}",
         path.display(),
-        args.dodge_deadzone
+        args.dodge_deadzone,
+        args.pads.name()
     )
     .unwrap();
 
@@ -633,6 +697,7 @@ fn run_step_probe(
                 continue;
             }
         };
+        writeln!(out, "    Boost pad input: {}", measurement.pad_inputs).unwrap();
         writeln!(out, "    Seed motion imports: {}", measurement.imports).unwrap();
         let non_finite =
             measurement.imports.non_finite_bodies + measurement.steps.non_finite_bodies;
@@ -790,8 +855,13 @@ fn add_report(output: &mut String, report: Report, totals: &mut [[Count; 3]]) ->
     {
         let name = engine.name();
         match result {
-            Ok(Measurement { imports, steps }) => {
+            Ok(Measurement {
+                imports,
+                steps,
+                pad_inputs,
+            }) => {
                 writeln!(output, "  {name}: {steps}").unwrap();
+                writeln!(output, "    Boost pad input: {pad_inputs}").unwrap();
                 writeln!(
                     output,
                     "    Exact step fields (body-ticks): {}",
@@ -861,10 +931,11 @@ fn run(mut args: Args) -> Result<bool, String> {
         run_recording(path, &args, &mesh_init)
     });
     let mut output = format!(
-        "RLPR v12 exact replay | mesh dir: {} | dodge deadzone: {} | up to {} steps per seed\n",
+        "RLPR v12 exact replay | mesh dir: {} | dodge deadzone: {} | up to {} steps per seed | pads: {}\n",
         args.mesh_dir.display(),
         args.dodge_deadzone,
-        args.segment_ticks
+        args.segment_ticks,
+        args.pads.name()
     );
     let mut totals = vec![[Count::default(); 3]; engines.len()];
     let mut complete = true;
@@ -1051,8 +1122,54 @@ mod tests {
     }
 
     #[test]
+    fn partycannon_replays_recorded_pad_credits() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
+        let mut args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        let mut recording = Recording::from_v12_file(&path).unwrap();
+        recording.ticks.truncate(28851);
+        let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+        let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+        v3::init();
+        let history = ReplayHistory::new(&plan.ticks);
+        for (seed, row) in [
+            (6107, 6131),   // The simulated pickup is late.
+            (28848, 28850), // The simulated pickup is early.
+            (15508, 15509), // An immediate repickup supplies boost before physics.
+        ] {
+            let mut window = plan.select_step_window(row).unwrap();
+            window.seed = plan.source_rows.binary_search(&seed).unwrap();
+            let windows = from_ref(&window);
+            let steps = window.end - window.seed;
+
+            args.pads = Pads::Recorded;
+            let recorded =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(recorded.pad_inputs.recorded_steps, steps);
+            assert!(recorded.pad_inputs.credits > 0);
+            assert_eq!(
+                recorded.steps.frames.exact, steps,
+                "row {row}: {:?}",
+                recorded.steps
+            );
+
+            args.pads = Pads::Simulated;
+            let simulated =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(simulated.pad_inputs.simulated_steps, steps);
+            assert_eq!(
+                simulated.steps.frames.exact,
+                steps - 1,
+                "row {row}: {:?}",
+                simulated.steps
+            );
+        }
+    }
+
+    #[test]
     fn partycannon_replays_world_interactions() {
         let cases = [
+            (12144, 95),  // Two new car-car points update different retained points.
             (15450, 117), // A pad respawns under a car before it applies boost.
             (19872, 118), // A wheel ray hits a slope in the goal floor.
             (25942, 120), // A new empty floor manifold changes island order.
@@ -1061,7 +1178,7 @@ mod tests {
         ];
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("recordings/partycannon_3v3_300s.rlpr.zst");
-        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff", "--pads", "simulated"]);
         let mut recording = Recording::from_v12_file(&path).unwrap();
         let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
         let last_row = cases
@@ -1075,13 +1192,14 @@ mod tests {
         v3::init();
         let mut history = ReplayHistory::new(&plan.ticks);
         for (seed, steps) in cases {
-            let window = plan
+            let mut window = *plan
                 .windows
                 .iter()
                 .find(|window| plan.source_rows[window.seed] == seed)
                 .unwrap();
-            assert_eq!(window.end - window.seed, steps, "seed {seed}");
-            let windows = from_ref(window);
+            assert!(window.end - window.seed >= steps, "seed {seed}");
+            window.end = window.seed + steps;
+            let windows = from_ref(&window);
             confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
             confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
             let result =
@@ -1184,8 +1302,11 @@ mod tests {
                 &plan,
                 &history,
                 from_ref(window),
+                args.pads,
                 (detail == Some(seed)).then_some(&mut probe as ProbeVisitor<'_>),
-                |seed, targets, visit| backend.replay_window(seed, targets, visit),
+                |seed, targets, credits, visit| {
+                    backend.replay_window(seed, targets, credits, visit)
+                },
             )
             .unwrap();
             if detail == Some(seed) {

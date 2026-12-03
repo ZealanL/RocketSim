@@ -46,7 +46,8 @@ use std::{array::from_fn, ops::Range, path::Path};
 
 use glam::Vec3A;
 use rocketsim::{
-    Arena, ArenaConfig, ArenaEvent, BallState, CarBodyConfig, CarState, GameMode, PhysState, Team,
+    Arena, ArenaConfig, ArenaEvent, BallState, CarBodyConfig, CarState, GameMode, MutatorConfig,
+    PhysState, Team,
     consts::{TICK_RATE, TICK_TIME},
 };
 use rocketsim_test::rlpr::{NATIVE_FRAME_UNKNOWN, tick_record::TickRecord};
@@ -58,7 +59,7 @@ use super::{
     replay_collision_state::{
         extract_for_row_with_availability, native_ball_hit_order, native_proxy_order,
     },
-    replay_pad_state::{PadAvailability, PadReplay},
+    replay_pad_state::{PadAvailability, PadCredit, PadReplay},
     v12_activation_state,
 };
 use crate::common::{
@@ -345,6 +346,11 @@ impl ReplayHistory {
         state
     }
 
+    /// Read boost credits for the steps after the first row of a window.
+    pub fn recorded_pad_credits(&self, rows: &[TickRecord]) -> Option<Vec<Vec<PadCredit>>> {
+        self.pad_history.recorded_credits(rows)
+    }
+
     /// Derive pad cooldowns at the seed, keyed by pad position.
     fn seed_pads(&self, ticks: &[TickRecord], seed: usize) -> Vec<(Vec3A, f32)> {
         let states = self.pad_history.state_at(ticks, seed);
@@ -539,7 +545,8 @@ impl V3Backend {
     ///
     /// `visit` sees the seed state, then the state after each target step.
     /// Each slice holds the available cars in recording-slot order, then the
-    /// ball. `targets` holds the recorded step results in order.
+    /// ball. `targets` holds the recorded controls in order. If `credits` is
+    /// present, it replaces simulated pad pickups for the entire window.
     ///
     /// # Errors
     ///
@@ -549,6 +556,7 @@ impl V3Backend {
         &mut self,
         seed: &ReplaySeed<'_>,
         targets: &[&TickRecord],
+        credits: Option<&[Vec<PadCredit>]>,
         mut visit: impl FnMut(&[PhysState]) -> Result<(), String>,
     ) -> Result<(), String> {
         let mask = Self::tick_mask(seed.row);
@@ -560,8 +568,11 @@ impl V3Backend {
             ));
         }
 
+        if credits.is_some_and(|credits| credits.len() != targets.len()) {
+            return Err("pad credit step count does not match the window".to_string());
+        }
         self.restore_counts = super::RestoreCounts::default();
-        self.install_replay_arena(&mask);
+        self.install_replay_arena(&mask, credits.is_none());
 
         if let Some(slots) = native_ball_hit_order(seed.row, &mask) {
             let cars: Vec<_> = slots
@@ -624,7 +635,9 @@ impl V3Backend {
 
         self.arena.set_ball_state(seed.ball);
         ReplayBackend::restore_body_state(self, seed.row);
-        self.apply_seed_pads(seed);
+        if credits.is_none() {
+            self.apply_seed_pads(seed);
+        }
         self.apply_collision_snapshot(seed.row);
 
         for (slot, &car_id) in self.car_ids.iter().enumerate() {
@@ -641,7 +654,7 @@ impl V3Backend {
         let mut states = Vec::with_capacity(seed.cars.len() + 1);
         self.collect_phys_states(&mut states);
         visit(&states)?;
-        for target in targets {
+        for (step, target) in targets.iter().enumerate() {
             for (slot, car_id) in self.car_ids.iter().enumerate() {
                 let Some(car_id) = car_id else {
                     continue;
@@ -654,22 +667,40 @@ impl V3Backend {
                         .set_car_controls(*car_id, car.prev_controls.into());
                 }
             }
+            let step_credits = credits.map_or(&[][..], |credits| credits[step].as_slice());
+            self.apply_pad_credits(step_credits, true);
             self.arena.step_tick();
+            self.apply_pad_credits(step_credits, false);
             self.collect_phys_states(&mut states);
             visit(&states)?;
         }
         Ok(())
     }
 
+    fn apply_pad_credits(&mut self, credits: &[PadCredit], before_step: bool) {
+        for credit in credits
+            .iter()
+            .filter(|credit| credit.before_step == before_step)
+        {
+            let car = self.car_id(usize::from(credit.slot), "recorded pad pickup");
+            let amount = self.arena.get_car_state(car).boost / 100.0;
+            self.arena
+                .set_car_boost(car, (amount + credit.amount).min(1.0) * 100.0);
+        }
+    }
+
     /// Replace the current arena with a fresh Soccar arena for a seed mask.
-    fn install_replay_arena(&mut self, mask: &[bool]) {
+    fn install_replay_arena(&mut self, mask: &[bool], simulate_pads: bool) {
         let configs: Vec<CarBodyConfig> =
             (0..mask.len()).map(|slot| self.car_config(slot)).collect();
         let teams: Vec<Team> = (0..mask.len())
             .map(|slot| self.team_for_slot(slot))
             .collect();
+        let mut mutators = MutatorConfig::new(GameMode::Soccar);
+        mutators.boost_pads_enabled = simulate_pads;
         self.arena = Arena::new_with_config(
             ArenaConfig::new(GameMode::Soccar)
+                .with_mutators(mutators)
                 .with_mem_weight_mode(self.mem_weight_mode)
                 .with_rng_seed(REPLAY_RNG_SEED),
         );
@@ -1186,7 +1217,7 @@ mod tests {
                 Ok(())
             };
             backend
-                .replay_window(&seed, &[&ticks[1]], &mut visitor)
+                .replay_window(&seed, &[&ticks[1]], None, &mut visitor)
                 .expect("window runs");
             visits
         };
@@ -1218,7 +1249,7 @@ mod tests {
             row: &row,
         };
         let mut backend = V3Backend::new();
-        let result = backend.replay_window(&seed, &[], |_| Ok(()));
+        let result = backend.replay_window(&seed, &[], None, |_| Ok(()));
         assert!(result.is_err());
     }
 }
