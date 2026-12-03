@@ -174,11 +174,13 @@ normals for sticky force and auto-roll. New wheel casts still control
 suspension and friction.
 
 The adapters use captured inertia and ball sleep where supported. They infer
-pad cooldowns and car timers. If the first usable pad counter is odd, the
-seed uses an upper bound on the remaining cooldown. This prevents an early
-pickup but can delay a respawn. RLPR does not record the pad sample phase.
-The simulators use the tick midpoint. A pickup near the pad boundary can
-occur a tick earlier or later than in the capture.
+pad cooldowns and car timers. After an observed pickup, the seed counts the
+pickup step toward the cooldown. If the first usable pad counter is odd,
+the seed uses an upper bound instead. This can delay a respawn.
+
+RLPR does not record the pad sample phase. The simulators use the tick
+midpoint. A pickup near the pad boundary can occur a tick earlier or later
+than in the capture.
 
 An observed flip in the prefix can identify a completed flip. An unknown
 prefix cannot always distinguish it from a double jump.

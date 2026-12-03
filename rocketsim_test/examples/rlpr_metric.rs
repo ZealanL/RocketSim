@@ -1051,8 +1051,9 @@ mod tests {
     }
 
     #[test]
-    fn partycannon_replays_world_contacts() {
+    fn partycannon_replays_world_interactions() {
         let cases = [
+            (15450, 117), // A pad respawns under a car before it applies boost.
             (19872, 118), // A wheel ray hits a slope in the goal floor.
             (25942, 120), // A new empty floor manifold changes island order.
             (30819, 120), // A wall manifold holds its seed slot.

@@ -1027,6 +1027,22 @@ impl Arena {
         };
 
         if !self.ball_only {
+            if self.config.mutators.boost_pads_enabled
+                && let Some(grid) = self.boost_pad_grid.as_mut()
+            {
+                grid.give_due_respawn_boosts(
+                    &mut self.cars,
+                    &self.config.mutators,
+                    self.tick_count,
+                    |car_idx, boost_pad_idx| {
+                        self.events.push(CarPickupBoost(CarPickupBoostEvent {
+                            car_idx,
+                            boost_pad_idx,
+                        }));
+                    },
+                );
+            }
+
             // Apply flip damping before another car's wheels read its velocity.
             for car in &mut self.cars {
                 car.apply_flip_zdamp_prepass(&mut self.bullet_world, self.config.mutators.car_mass);

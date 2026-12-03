@@ -49,7 +49,9 @@
 //! A pickup is visible on the first row with the new odd counter. The pickup
 //! occurred after the previous observation and at or before that row. A row
 //! gap increases the age bound but never removes it. The respawn is visible
-//! after the cooldown:
+//! after the cooldown. The simulator has already counted one tick when it
+//! reports a new pickup. Use that tick when the record shows a pickup event.
+//! The observed time from pickup to respawn varies:
 //!
 //! - small pad, 4 s: 478 to 481 ticks in the corpus;
 //! - big pad, 10 s: 1197 to 1201 ticks in the corpus.
@@ -95,10 +97,8 @@
 //! RocketSim pad grid sorts by Y, then X. Match pads by position, never by
 //! array index.
 //!
-//! The native small pads at `|y| = 2302` map to the RocketSim layout at
-//! `|y| = 2300`. The native pad Z value differs from the RocketSim value. The
-//! matcher uses X and Y only. The smallest X and Y separation between two
-//! Soccar pads is 1061 uu.
+//! The native pad Z value differs from the RocketSim layout height. The
+//! matcher uses X and Y only.
 //!
 //! The expected row count is the Arena pad count. A row with a different count
 //! is `RowShapeMismatch`. A short mapping row cannot lower the expected count.
@@ -140,9 +140,7 @@ use rocketsim_test::rlpr::{
 
 /// Maximum X/Y distance between a recorded pad and a RocketSim pad, in uu.
 ///
-/// The four diagonal small pads have a 2 uu Y difference. The closest two
-/// Soccar pads are 1061 uu apart in X and Y, so this tolerance cannot select
-/// the wrong pad.
+/// Keep this tolerance below the distance between Soccar pads.
 pub const PAD_POSITION_XY_TOL_UU: f32 = 4.0;
 
 /// Maximum difference between the recorded respawn delay and the RocketSim
@@ -174,7 +172,8 @@ pub enum PadAvailability {
     Active,
     /// The pad is in a derived cooldown.
     Cooldown {
-        /// Upper bound on the remaining cooldown in seconds.
+        /// Remaining cooldown in simulation seconds. Use the latest possible
+        /// pickup step when the pickup row is not known exactly.
         remaining_s: f32,
     },
     /// The row does not prove the pad state. Do not change the Arena.
@@ -720,9 +719,11 @@ impl PadReplay {
             });
         }
 
-        // Use the latest possible pickup frame. This can delay respawn but
-        // does not make the pad available early.
-        let remaining_ticks = delay_ticks - elapsed_ticks;
+        // A new pickup is visible after its step. That step has already
+        // advanced the simulator's cooldown by one tick. The initial odd
+        // counter does not identify a pickup step, so keep its upper bound.
+        let pickup_step = u64::from(event.kind == PadEventKind::Pickup);
+        let remaining_ticks = delay_ticks - elapsed_ticks - pickup_step;
         PadAvailability::Cooldown {
             remaining_s: remaining_ticks as f32 * TICK_TIME,
         }
@@ -1156,28 +1157,28 @@ mod tests {
         assert_eq!(
             row1[0],
             PadAvailability::Cooldown {
-                remaining_s: 480.0 * TICK_TIME
+                remaining_s: 479.0 * TICK_TIME
             }
         );
         assert_eq!(
             row1[1],
             PadAvailability::Cooldown {
-                remaining_s: 1200.0 * TICK_TIME
+                remaining_s: 1199.0 * TICK_TIME
             }
         );
 
-        // The pickup row is at most one tick before the event.
+        // Count the pickup step and all elapsed frames after it.
         let row2 = replay.state_at(&ticks, 400);
         assert_eq!(
             row2[0],
             PadAvailability::Cooldown {
-                remaining_s: 81.0 * TICK_TIME
+                remaining_s: 80.0 * TICK_TIME
             }
         );
         assert_eq!(
             row2[1],
             PadAvailability::Cooldown {
-                remaining_s: 801.0 * TICK_TIME
+                remaining_s: 800.0 * TICK_TIME
             }
         );
 
@@ -1238,7 +1239,7 @@ mod tests {
         assert_eq!(
             replay.state_at(&ticks, 2)[0],
             PadAvailability::Cooldown {
-                remaining_s: 281.0 * TICK_TIME
+                remaining_s: 280.0 * TICK_TIME
             }
         );
     }
@@ -1260,7 +1261,7 @@ mod tests {
         assert_eq!(
             replay.state_at(&ticks, 3)[0],
             PadAvailability::Cooldown {
-                remaining_s: 478.0 * TICK_TIME
+                remaining_s: 477.0 * TICK_TIME
             }
         );
     }
@@ -1410,7 +1411,7 @@ mod tests {
         assert_eq!(
             replay.state_at(&ticks, 100)[0],
             PadAvailability::Cooldown {
-                remaining_s: 381.0 * TICK_TIME
+                remaining_s: 380.0 * TICK_TIME
             }
         );
     }
@@ -1504,7 +1505,7 @@ mod tests {
         assert_eq!(
             replay.state_at(&ticks, 100)[0],
             PadAvailability::Cooldown {
-                remaining_s: 381.0 * TICK_TIME
+                remaining_s: 380.0 * TICK_TIME
             }
         );
     }

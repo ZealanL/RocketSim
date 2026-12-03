@@ -1,7 +1,7 @@
 use std::sync::Once;
 
 use glam::{Mat3A, Vec3A};
-use rocketsim::{Arena, CarBodyConfig, CarState, GameMode, Team};
+use rocketsim::{Arena, CarBodyConfig, CarControls, CarState, GameMode, Team};
 
 fn ensure_init() {
     static INIT: Once = Once::new();
@@ -27,6 +27,30 @@ fn place_rotated(arena: &mut Arena, car_idx: usize, pos: Vec3A, rot: Mat3A, boos
     state.phys.vel = Vec3A::new(0.0, 24.0, 0.0);
     state.boost = boost;
     arena.seed_car_state(car_idx, state);
+}
+
+#[test]
+fn diagonal_small_pads_award_boost_at_the_outer_edge() {
+    ensure_init();
+    for side in [-1.0, 1.0] {
+        let mut arena = Arena::new(GameMode::Soccar);
+        let car = arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
+        let mut state = CarState::DEFAULT;
+        // The sample crosses the outer edge at |y| = 2478 uu, but stops
+        // before the edge of a pad that is 2 uu closer to midfield.
+        state.phys.pos = Vec3A::new(1788.0, side * 2479.5, 17.01);
+        state.phys.vel = Vec3A::new(0.0, -side * 480.0, 0.0);
+        state.phys.rot_mat = Mat3A::from_rotation_z(-side * std::f32::consts::FRAC_PI_2);
+        state.boost = 0.0;
+        arena.seed_car_state(car, state);
+        assert!(
+            arena.step_tick().iter().any(|event| matches!(event,
+                rocketsim::ArenaEvent::CarPickupBoost(pickup) if pickup.car_idx == car
+            )),
+            "side {side}"
+        );
+        assert_eq!(arena.get_car_state(car).boost, 12.0);
+    }
 }
 
 #[test]
@@ -164,10 +188,12 @@ fn cached_winner_moves_to_next_member_after_owner_leaves() {
             .all(|event| !matches!(event, rocketsim::ArenaEvent::CarPickupBoost(_)))
     );
 
+    arena.set_car_controls(next, CarControls::default().with_boost(true));
     let at_expiry = arena.step_tick();
     assert!(at_expiry.iter().any(|event| matches!(event,
         rocketsim::ArenaEvent::CarPickupBoost(pickup) if pickup.car_idx == next
     )));
+    assert!(arena.get_car_state(next).is_boosting);
 }
 
 #[test]

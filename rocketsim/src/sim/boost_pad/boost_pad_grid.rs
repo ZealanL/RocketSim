@@ -504,6 +504,43 @@ impl BoostPadGrid {
         }
     }
 
+    /// Award due pads to their retained owners before the car force update.
+    /// New contacts still use the post-physics sweep.
+    pub(crate) fn give_due_respawn_boosts(
+        &mut self,
+        cars: &mut [Car],
+        mutator_config: &MutatorConfig,
+        tick_count: u64,
+        mut on_pickup: impl FnMut(usize, usize),
+    ) {
+        for (car_idx, car) in cars.iter_mut().enumerate() {
+            let Some(pad_idx) = self.touching_pad_by_car.get(car_idx).copied().flatten() else {
+                continue;
+            };
+            if self.winners[pad_idx] != car_idx
+                || !can_receive_boost(car, mutator_config.car_max_boost_amount)
+                || !self
+                    .gave_boost_tick_count(pad_idx)
+                    .is_some_and(|last| self.cooldown_has_expired(pad_idx, last, tick_count))
+            {
+                continue;
+            }
+            let pad = &self.geometry.pads()[pad_idx];
+            let pos = position_uu(car.state.pos);
+            if overlaps_values(pad, pos) || hitbox_overlaps_pad_box(pad, pos, car) {
+                self.give_boost(pad_idx, &mut car.state, mutator_config, tick_count);
+                on_pickup(car_idx, pad_idx);
+            }
+        }
+    }
+
+    fn cooldown_has_expired(&self, pad_idx: usize, last_pickup: i64, tick_count: u64) -> bool {
+        // The pad sampler reads one phase point per tick. A pad that reaches
+        // its cooldown at that point stays retired until the next tick.
+        let elapsed = (tick_count as i64 - last_pickup) as f32 * TICK_TIME;
+        elapsed > self.max_cooldown(pad_idx) + 0.5 * TICK_TIME
+    }
+
     /// If boost was collected, returns the pad index
     pub(crate) fn maybe_give_car_boost(
         &mut self,
@@ -524,18 +561,24 @@ impl BoostPadGrid {
             return None;
         }
 
-        let class = self.geometry.pads()[pad_idx].class_index();
-        let last_give_tick_count = self.gave_boost_tick_counts[pad_idx];
-        if last_give_tick_count != NO_PICKUP_TICK {
-            // The pad sampler reads one phase point per tick. A pad that
-            // reaches its cooldown at that point stays retired until the next
-            // tick, so require one extra half tick.
-            let elapsed = (tick_count as i64 - last_give_tick_count) as f32 * TICK_TIME;
-            if elapsed <= self.max_cooldown[class] + 0.5 * TICK_TIME {
-                return None;
-            }
+        if self
+            .gave_boost_tick_count(pad_idx)
+            .is_some_and(|last| !self.cooldown_has_expired(pad_idx, last, tick_count))
+        {
+            return None;
         }
+        self.give_boost(pad_idx, car_state, mutator_config, tick_count);
+        Some(pad_idx)
+    }
 
+    fn give_boost(
+        &mut self,
+        pad_idx: usize,
+        car_state: &mut CarState,
+        mutator_config: &MutatorConfig,
+        tick_count: u64,
+    ) {
+        let class = self.geometry.pads()[pad_idx].class_index();
         // Pad boost uses a `0..1` amount and the tank clamps in the same
         // units. Convert the configured percent amount once.
         let pad_amount = self.boost_amount[class] / 100.0;
@@ -549,7 +592,5 @@ impl BoostPadGrid {
         }
 
         self.gave_boost_tick_counts[pad_idx] = tick_count as i64;
-
-        Some(pad_idx)
     }
 }
