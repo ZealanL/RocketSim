@@ -156,9 +156,10 @@ struct WorldTriangleGate<'a> {
 
 /// Per-triangle sink for one compound box and one triangle mesh.
 ///
-/// The sink keeps the first manifold that receives a contact point.
+/// Each triangle adds its point directly to the retained cache.
 struct ConvexTriangleCallback<'a, T: ContactAddedCallback> {
-    manifold: Option<PersistentManifold>,
+    manifold: &'a mut PersistentManifold,
+    added_contact: bool,
     convex_obj: &'a RigidBody,
     tri_obj: &'a RigidBody,
     local_convex_aabb: Aabb,
@@ -223,27 +224,22 @@ impl<T: ContactAddedCallback> ProcessTriangle for ConvexTriangleCallback<'_, T> 
             self.gjk_bound_squared,
             &mut sink,
         );
-        let Some(contact) = sink
-            .0
-            .filter(|contact| contact.distance < self.maximum_distance)
-        else {
+        let Some(contact) = sink.0.filter(|contact| {
+            contact.distance < self.maximum_distance
+                && contact.distance <= self.manifold.contact_breaking_threshold
+        }) else {
             return;
         };
 
-        let emit_normal = self.tri_trans.matrix3 * triangle.normal;
-        let (convex_obj, tri_obj) = (self.convex_obj, self.tri_obj);
-        let manifold = self
-            .manifold
-            .get_or_insert_with(|| PersistentManifold::new(convex_obj, tri_obj));
-        let callback = &mut *self.contact_added_callback;
-        manifold.add_contact_point(
-            convex_obj,
-            tri_obj,
-            emit_normal,
+        self.added_contact = true;
+        self.manifold.add_contact_point(
+            self.convex_obj,
+            self.tri_obj,
+            self.tri_trans.matrix3 * triangle.normal,
             contact.point_on_b_world,
             contact.distance,
             Some(triangle_idx),
-            callback,
+            self.contact_added_callback,
         );
     }
 }
@@ -264,14 +260,44 @@ pub(super) fn process_box_mesh_collision<T: ContactAddedCallback>(
     tri_mesh: &BvhTriangleMeshShape,
     contact_added_callback: &mut T,
 ) -> Option<PersistentManifold> {
+    let mut manifold = PersistentManifold::new(compound_obj, mesh_obj);
+    process_box_mesh_collision_into(
+        compound_obj,
+        compound_shape,
+        box_world_trans,
+        mesh_obj,
+        tri_mesh,
+        &mut manifold,
+        contact_added_callback,
+    );
+    (!manifold.point_cache.is_empty()).then_some(manifold)
+}
+
+/// Refresh the retained points before and after inserting new contacts.
+///
+/// Insert points in triangle traversal order. A separate cache for new
+/// points can discard a point before it competes with retained points.
+/// Return `true` if a new point entered the cache.
+/// The caller must apply the child AABB gate first.
+pub(super) fn process_box_mesh_collision_into<T: ContactAddedCallback>(
+    compound_obj: &RigidBody,
+    compound_shape: &CompoundShape,
+    box_world_trans: Affine3A,
+    mesh_obj: &RigidBody,
+    tri_mesh: &BvhTriangleMeshShape,
+    manifold: &mut PersistentManifold,
+    contact_added_callback: &mut T,
+) -> bool {
+    debug_assert_eq!(manifold.body0_idx, compound_obj.world_array_idx);
+    debug_assert_eq!(manifold.body1_idx, mesh_obj.world_array_idx);
+    manifold.refresh_contact_points(compound_obj, mesh_obj);
+
     let box_shape = &compound_shape.child_shape;
     let mesh_trans = mesh_obj.get_world_trans();
     let tri_flags = MeshTransformFlags::from_body(mesh_obj);
     let box_in_mesh_space = mesh_pair_transform(mesh_trans, tri_flags, box_world_trans);
     let aabb_in_mesh = box_shape.get_aabb(&box_in_mesh_space);
 
-    // Constant for the whole BVH walk; cache here. Direct threshold fields
-    // avoid constructing a manifold for empty calls.
     let half = box_shape.get_half_extents();
     let margin = box_shape.get_margin();
     let threshold = compound_obj.get_contact_breaking_threshold();
@@ -287,7 +313,8 @@ pub(super) fn process_box_mesh_collision<T: ContactAddedCallback>(
         });
 
     let mut callback = ConvexTriangleCallback {
-        manifold: None,
+        manifold,
+        added_contact: false,
         convex_obj: compound_obj,
         tri_obj: mesh_obj,
         local_convex_aabb: aabb_in_mesh,
@@ -305,12 +332,9 @@ pub(super) fn process_box_mesh_collision<T: ContactAddedCallback>(
     };
 
     tri_mesh.process_all_triangles(&mut callback, &aabb_in_mesh);
-
-    let mut manifold = callback.manifold?;
-    manifold.refresh_contact_points(compound_obj, mesh_obj);
-    if manifold.point_cache.is_empty() {
-        None
-    } else {
-        Some(manifold)
+    let added_contact = callback.added_contact;
+    if added_contact {
+        manifold.refresh_contact_points(compound_obj, mesh_obj);
     }
+    added_contact
 }

@@ -1200,6 +1200,7 @@ mod tests {
     #[test]
     fn partycannon_replays_world_interactions() {
         let cases = [
+            (10535, 120), // Each triangle adds its point to the retained mesh cache.
             (12144, 95),  // Two new car-car points update different retained points.
             (15450, 117), // A pad respawns under a car before it applies boost.
             (19872, 118), // A wheel ray hits a slope in the goal floor.
@@ -1260,8 +1261,10 @@ mod tests {
                 "ripple_3v3_600s_rl278.rlpr.zst",
                 &[
                     (21411, 120), // Remove an unpaired floor slot without losing mesh points.
+                    (41797, 120), // World mesh panels keep their island order.
                     (44383, 120), // A car takes a wheel impulse after its own update.
                     (52089, 120), // Use the native ceiling wheel ray normal.
+                    (62624, 120), // Keep island order at a seam between world meshes.
                     (65935, 120), // A wheel reads the other car's updated velocity.
                     (66175, 120), // The solver orders ramp contacts by the native body layout.
                 ],
@@ -1272,6 +1275,7 @@ mod tests {
                     (6692, 120),  // Reserve a slot when the local AABBs overlap.
                     (8616, 51),   // Wheels read a later car's jump impulse.
                     (17146, 120), // A world-AABB overlap alone does not reserve a slot.
+                    (20308, 120), // Two new chassis manifolds keep their island order.
                     (29931, 120), // Wheels use the velocity after earlier wheel impulses.
                 ],
             ),

@@ -98,12 +98,11 @@ impl SimulationIslandManager {
             },
         );
 
-        // Keep dispatch order across adjacent world-space mesh contacts for
-        // the same car. Static components that share one transform are one
-        // group. Unrelated manifolds keep their island order.
+        // Order adjacent translated mesh contacts for the same car and
+        // translation. World-space mesh contacts keep the island sort order.
         sort_mesh_contact_runs(active_manifold_indices, |index| {
             let manifold = &manifolds[index];
-            same_car_mesh_contact(bodies, manifold.body0_idx, manifold.body1_idx, index)
+            same_car_mesh_contact(bodies, manifold.body0_idx, manifold.body1_idx)
         });
     }
 
@@ -159,16 +158,8 @@ impl MeshContact {
     }
 }
 
-/// Build the group data for a compound-mesh contact.
-///
-/// Returns `None` for other shape pairs. Returns `None` for a mesh body that
-/// is not static and translation-only.
-fn same_car_mesh_contact(
-    bodies: &[RigidBody],
-    body0: usize,
-    body1: usize,
-    manifold_index: usize,
-) -> Option<MeshContact> {
+/// Build the group data for a compound body against a translated static mesh.
+fn same_car_mesh_contact(bodies: &[RigidBody], body0: usize, body1: usize) -> Option<MeshContact> {
     let (car, mesh) = match (
         bodies[body0].get_collision_shape(),
         bodies[body1].get_collision_shape(),
@@ -178,25 +169,16 @@ fn same_car_mesh_contact(
         _ => return None,
     };
     let translation = translation_only_mesh(&bodies[mesh])?;
-    let order = if translation == Vec3A::ZERO {
-        // Keep the existing zero-translation order.
-        manifold_index
-    } else {
-        // A translated group keeps the mesh component order reversed.
-        // Use the highest mesh body index first.
-        usize::MAX - mesh
-    };
-    Some(MeshContact {
+    // Another sort here can undo Bullet's swaps between equal island keys.
+    (translation != Vec3A::ZERO).then_some(MeshContact {
         car,
         translation,
-        order,
+        // Use the highest mesh body index first in a translated group.
+        order: usize::MAX - mesh,
     })
 }
 
-/// World translation of a mesh body that keeps an identity basis.
-///
-/// An `IdentityTransform` mesh also qualifies. This preserves the existing
-/// zero-translation rule and adds static components that carry a translation.
+/// World translation of a static mesh body with an identity basis.
 fn translation_only_mesh(body: &RigidBody) -> Option<Vec3A> {
     let world_trans = body.get_world_trans();
     let identity = body.collision_flags & CollisionFlags::IdentityTransform != 0;

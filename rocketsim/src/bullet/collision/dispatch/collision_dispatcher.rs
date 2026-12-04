@@ -1,6 +1,7 @@
 use glam::Affine3A;
 
 use super::{
+    box_mesh_collision_alg,
     collision_obj_wrapper::RigidBodyWrapper,
     compound_collision_alg, convex_concave_collision_alg, convex_plane_collision_alg,
     obb_obb_collision_alg, sphere_concave_collision_alg,
@@ -864,6 +865,42 @@ impl CollisionDispatcher {
                 } else {
                     compound_collision_alg::child_world_trans(compound_obj, compound_shape)
                 };
+
+                // A seed can store the mesh first. Direct insertion expects the car first.
+                if let CollisionShapes::TriangleMesh(tri_mesh) = other_obj.get_collision_shape()
+                    && cached_idx.is_none_or(|index| {
+                        self.persistent_manifolds[index].body0_idx == compound_obj.world_array_idx
+                    })
+                {
+                    let index = cached_idx.unwrap_or_else(|| {
+                        self.insert_persistent_manifold(
+                            pair_key(rb0_idx, rb1_idx),
+                            PersistentManifold::new(compound_obj, other_obj),
+                        )
+                    });
+                    let manifold = &mut self.persistent_manifolds[index];
+                    let added = box_mesh_collision_alg::process_box_mesh_collision_into(
+                        compound_obj,
+                        compound_shape,
+                        new_child_world_trans,
+                        other_obj,
+                        tri_mesh,
+                        manifold,
+                        contact_added_callback,
+                    );
+                    if !added {
+                        for point in &manifold.point_cache {
+                            contact_added_callback.contact_processed(
+                                point,
+                                compound_obj,
+                                other_obj,
+                            );
+                        }
+                    }
+                    contact_added_callback.manifold_processed(manifold, compound_obj, other_obj);
+                    self.active_manifolds.push(index);
+                    return;
+                }
 
                 compound_collision_alg::process_collision_after_child_gate(
                     compound_obj,
