@@ -235,13 +235,7 @@ impl<T: QuadRayResultCallback> BridgeTriQuadRayCallback<'_, T> {
         self.internal_report_hit(hit_normal_local, hit_fraction, ray_idx);
     }
 
-    fn process_triangle(
-        &mut self,
-        triangle: &TriangleShape,
-        plane: TrianglePlane,
-        lambda_max: &mut f32,
-        ray_idx: usize,
-    ) {
+    fn process_triangle(&mut self, triangle: &TriangleShape, plane: TrianglePlane, ray_idx: usize) {
         let face = plane.face;
         let dist_a = face.dot(self.from[ray_idx]) - plane.dist;
         let dist_b = face.dot(self.to[ray_idx]) - plane.dist;
@@ -251,9 +245,7 @@ impl<T: QuadRayResultCallback> BridgeTriQuadRayCallback<'_, T> {
 
         let proj_length = dist_a - dist_b;
         let distance = dist_a / proj_length;
-        let hit_fraction = self.hit_fraction[ray_idx];
-        if distance >= hit_fraction {
-            *lambda_max = (*lambda_max).min(hit_fraction);
+        if distance >= self.result_callback.get_base().closest_hit_fraction[ray_idx] {
             return;
         }
 
@@ -278,27 +270,22 @@ impl<T: QuadRayResultCallback> BridgeTriQuadRayCallback<'_, T> {
             return;
         }
 
-        let prev_fraction = self.result_callback.get_base().closest_hit_fraction[ray_idx];
         if dist_a <= 0.0 {
             self.internal_report_hit(-triangle.normal, distance, ray_idx);
         } else {
             self.internal_report_hit(triangle.normal, distance, ray_idx);
         }
-
-        if self.result_callback.get_base().closest_hit_fraction[ray_idx] < prev_fraction {
-            *lambda_max = self.result_callback.get_base().closest_hit_fraction[ray_idx];
-        }
     }
 }
 
 impl<T: QuadRayResultCallback> ProcessQuadRayTriangle for BridgeTriQuadRayCallback<'_, T> {
-    fn process_node(&mut self, triangle: &TriangleShape, active_mask: u8, lambda_max: &mut Vec4) {
+    fn process_node(&mut self, triangle: &TriangleShape, active_mask: u8) {
         // The plane work does not depend on the ray. Compute it once, then test
         // each active ray.
         let plane = TrianglePlane::new(triangle);
         for i in 0..4 {
             if (active_mask & (1 << i)) != 0 {
-                self.process_triangle(triangle, plane, &mut lambda_max[i], i);
+                self.process_triangle(triangle, plane, i);
             }
         }
     }

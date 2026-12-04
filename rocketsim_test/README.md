@@ -233,16 +233,16 @@ A verified Soccar seed can also restore manifold slots for the main floor,
 ceiling, side walls, and uniquely matched meshes. RocketSim v3 keeps those
 slots in the captured dispatcher order. The solver keeps the island sort
 order for these seeds. It skips the extra mesh ordering pass used without
-restored world slots. RocketSim v3 does not import plane points. The first
-bounds update removes a restored plane slot if the pair's bounds do not
-overlap. RocketSim v3 restores car and ball contacts against a mesh only if
-the mesh local anchors rebuild the captured world points. The next dispatch
-checks the points against the current body poses. With the captured body
-layout and a verified pair array, v3 restores the relative order of existing
-ball–car and car–car pairs. Otherwise, it can restore the ball–car order alone.
-This controls the order of new manifolds for those pairs. It does not add
-pairs or reorder manifolds already restored. RocketGPU does not restore these
-contact or interpolation fields.
+restored world slots. RocketSim v3 restores plane and mesh points only if
+the static local anchors rebuild the captured world points. The first bounds
+update removes a restored plane slot if the pair's bounds do not overlap.
+The next dispatch checks the points against the current body poses.
+
+With the captured body layout and a verified pair array, v3 restores the
+relative order of existing ball–car and car–car pairs. Otherwise, it can
+restore the ball–car order alone. This controls the order of new manifolds
+for those pairs. It does not add pairs or reorder manifolds already restored.
+RocketGPU does not restore these contact or interpolation fields.
 
 An extra hit can be hard to identify when the ball touches the world or more
 than one car. For a seed with a recent touch and an unknown hit gate,

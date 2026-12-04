@@ -119,7 +119,7 @@ impl CollisionShapes {
     pub fn perform_quad_raycast<T: QuadRayResultCallback>(
         &self,
         result_callback: &mut BridgeTriQuadRayCallback<T>,
-        ray_info: &mut QuadRayInfo,
+        ray_info: &QuadRayInfo,
     ) {
         match self {
             Self::Compound(compound) => {

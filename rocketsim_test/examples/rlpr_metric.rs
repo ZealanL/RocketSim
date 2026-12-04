@@ -1262,14 +1262,18 @@ mod tests {
                     (35283, 120), // Two retained ball pairs create new manifolds in native order.
                 ],
             ),
+            // The restored floor points change the first two friction solves.
+            ("partycannon_3v3_300s.rlpr.zst", &[(27883, 2)]),
             (
                 "ripple_3v3_600s_rl278.rlpr.zst",
                 &[
+                    (17793, 120), // Keep the nearer hit at a triangle edge.
                     (19771, 120), // Sample capped steering speed after a wheel hit.
                     (21411, 120), // Remove an unpaired floor slot without losing mesh points.
                     (41797, 120), // World mesh panels keep their island order.
                     (44383, 120), // A car takes a wheel impulse after its own update.
                     (52089, 120), // Use the native ceiling wheel ray normal.
+                    (53889, 120), // Do not clip the ray before testing the ramp seam.
                     (62624, 120), // Keep island order at a seam between world meshes.
                     (65935, 120), // A wheel reads the other car's updated velocity.
                     (66175, 120), // The solver orders ramp contacts by the native body layout.
@@ -1281,6 +1285,7 @@ mod tests {
                     (6692, 120),  // Reserve a slot when the local AABBs overlap.
                     (8616, 51),   // Wheels read a later car's jump impulse.
                     (17146, 120), // A world-AABB overlap alone does not reserve a slot.
+                    (19306, 120), // A dodge impulse samples the reference sine-table entry.
                     (20308, 120), // Two new chassis manifolds keep their island order.
                     (29931, 120), // Wheels use the velocity after earlier wheel impulses.
                 ],

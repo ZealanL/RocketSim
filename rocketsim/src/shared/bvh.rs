@@ -12,7 +12,7 @@ pub trait ProcessNode {
 }
 
 pub trait ProcessQuadRayNode {
-    fn process_node(&mut self, leaf_idx: usize, active_mask: u8, lambda_max: &mut Vec4);
+    fn process_node(&mut self, leaf_idx: usize, active_mask: u8);
 }
 
 #[derive(Debug, Default, Clone)]
@@ -288,7 +288,7 @@ impl Tree {
     pub fn report_quad_ray_overlapping_node<T: ProcessQuadRayNode>(
         &self,
         node_callback: &mut T,
-        ray_info: &mut QuadRayInfo,
+        ray_info: &QuadRayInfo,
     ) {
         if !ray_info.aabb.intersects(&self.aabb) {
             return;
@@ -307,6 +307,8 @@ impl Tree {
                 let leaf = &self.leaves[storage_idx];
                 let (origins, inv_dirs) =
                     origins_inv_dirs.get_or_insert_with(|| ray_info.calc_pos_dir());
+                // Keep the original ray limit. The triangle edge test can
+                // accept a hit before the ray enters the leaf bounds.
                 let mask = QuadRayInfo::intersect_quad_ray_aabb(
                     origins,
                     inv_dirs,
@@ -315,7 +317,7 @@ impl Tree {
                 );
 
                 if mask != 0 {
-                    node_callback.process_node(leaf.leaf_idx, mask, &mut ray_info.lambda_max);
+                    node_callback.process_node(leaf.leaf_idx, mask);
                 }
 
                 continue;

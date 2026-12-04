@@ -100,7 +100,7 @@ impl BvhTriangleMeshShape {
     pub fn perform_quad_raycast<T: ProcessQuadRayTriangle>(
         &self,
         callback: &mut T,
-        ray_info: &mut QuadRayInfo,
+        ray_info: &QuadRayInfo,
     ) {
         let mut my_node_callback =
             QuadRayNodeOverlapCallback::new(self.get_mesh_interface(), callback);

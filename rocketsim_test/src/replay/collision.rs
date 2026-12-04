@@ -326,12 +326,18 @@ pub enum SeedWorldPair {
     ///
     /// `dynamic` is the ball or the car on the other side. The static body is
     /// found by the exact face and axis. The call skips the slot when the
-    /// match is not unique. The slot has no imported point.
+    /// match is not unique.
     HalfSpace {
         /// The ball or the car body of the pair.
         dynamic: ReplayBodyRef,
         /// Captured half-space signature.
         half_space: SoccarHalfSpace,
+        /// Captured points in `(dynamic, half-space)` order.
+        ///
+        /// The list is empty for a pair without a verified point mask. The
+        /// restore writes a point only when its static local anchor rebuilds
+        /// the captured world witness.
+        points: Vec<CollisionReplayPoint>,
     },
     /// A Soccar static mesh body.
     ///
@@ -399,14 +405,14 @@ pub struct CollisionReplayReport {
     pub manifolds_installed: usize,
     /// Number of contact points written.
     pub points_installed: usize,
-    /// Number of seeded static mesh manifolds that received validated points.
+    /// Number of seeded static manifolds that received validated points.
     pub static_manifolds_installed: usize,
-    /// Number of validated static mesh points written.
+    /// Number of validated static points written.
     pub static_points_installed: usize,
-    /// Number of captured static mesh points that the seed did not write.
+    /// Number of captured static points that the seed did not write.
     ///
-    /// The count includes a mesh slot without a unique arena match and a
-    /// point whose static local anchor does not rebuild its captured witness.
+    /// The count includes all points from a slot with no unique arena match
+    /// or with an unsupported point.
     pub static_points_skipped: usize,
     /// Number of existing owned manifolds that the restore replaced or
     /// emptied.
@@ -805,11 +811,11 @@ fn empty_world_manifold(
     })
 }
 
-/// Build a world mesh manifold from validated seed points.
+/// Build a static world manifold from validated seed points.
 ///
 /// Returns `Ok(None)` when the slot has no points or any point is
 /// unsupported. The caller then keeps the empty slot.
-fn static_mesh_manifold(
+fn static_world_manifold(
     arena: &Arena,
     dynamic: BodyId,
     world: BodyId,
@@ -1165,11 +1171,11 @@ pub fn apply(
 ///
 /// Pass slots from a verified capture only. The arena must be Soccar and have
 /// no retained manifolds to use the slots. Skip a slot without a unique match.
-/// Keep input order for slots with the same insertion index. A half-space slot
-/// writes an empty manifold. A mesh slot can also write validated points for
-/// a car or ball. The restore writes a point only when its static local anchor
-/// rebuilds the captured world witness. The report counts the static mesh
-/// points separately from the covered dynamic manifolds.
+/// Keep input order for slots with the same insertion index. A half-space or
+/// mesh slot can write validated points for a car or ball. The restore writes a
+/// point only when its static local anchor rebuilds the captured world witness.
+/// The report counts the static points separately from the covered dynamic
+/// manifolds.
 ///
 /// # Errors
 ///
@@ -1231,10 +1237,11 @@ pub fn apply_seed(
                 SeedWorldPair::HalfSpace {
                     dynamic,
                     half_space,
+                    points,
                 } => (
                     universe.body_id(*dynamic),
                     unique_soccar_half_space(arena, *half_space)?,
-                    &[],
+                    points.as_slice(),
                 ),
                 SeedWorldPair::Mesh {
                     dynamic,
@@ -1254,7 +1261,7 @@ pub fn apply_seed(
             let manifold = if points.is_empty() {
                 empty_world_manifold(arena, dynamic, world)?
             } else {
-                match static_mesh_manifold(arena, dynamic, world, points)? {
+                match static_world_manifold(arena, dynamic, world, points)? {
                     Some(manifold) => {
                         report.static_manifolds_installed += 1;
                         report.static_points_installed += manifold.points.len();
@@ -2155,6 +2162,7 @@ mod tests {
                             face: HalfSpaceFace::Max,
                             coordinate: 0.0,
                         },
+                        points: Vec::new(),
                     },
                 }]
             ),
@@ -2178,6 +2186,7 @@ mod tests {
                         face: HalfSpaceFace::Max,
                         coordinate: 0.0,
                     },
+                    points: Vec::new(),
                 },
             }],
         )

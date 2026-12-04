@@ -1,5 +1,3 @@
-use glam::Vec4;
-
 use crate::{
     bullet::collision::shapes::{
         triangle_callback::{ProcessQuadRayTriangle, ProcessTriangle},
@@ -45,8 +43,8 @@ impl<'a, T: ProcessQuadRayTriangle> QuadRayNodeOverlapCallback<'a, T> {
 }
 
 impl<T: ProcessQuadRayTriangle> ProcessQuadRayNode for QuadRayNodeOverlapCallback<'_, T> {
-    fn process_node(&mut self, triangle_idx: usize, active_mask: u8, lambda_max: &mut Vec4) {
+    fn process_node(&mut self, triangle_idx: usize, active_mask: u8) {
         self.callback
-            .process_node(&self.tris[triangle_idx], active_mask, lambda_max);
+            .process_node(&self.tris[triangle_idx], active_mask);
     }
 }

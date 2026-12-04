@@ -263,7 +263,7 @@ impl CollisionWorld {
     }
 
     fn quad_ray_test_local<T: QuadRayResultCallback>(
-        mut rays: QuadRayInfo<'_>,
+        rays: QuadRayInfo<'_>,
         co: &RigidBody,
         obj_idx: usize,
         result_callback: &mut T,
@@ -277,8 +277,7 @@ impl CollisionWorld {
             result_callback,
         };
 
-        rays.lambda_max = rcb.hit_fraction;
         co.get_collision_shape()
-            .perform_quad_raycast(&mut rcb, &mut rays);
+            .perform_quad_raycast(&mut rcb, &rays);
     }
 }

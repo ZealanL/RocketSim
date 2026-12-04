@@ -580,6 +580,7 @@ fn seed_world_pair(
         return (!duplicate).then_some(SeedWorldPair::HalfSpace {
             dynamic,
             half_space,
+            points: static_points(record, manifold_index, dynamic_is_body0),
         });
     }
     if !is_soccar_world_mesh_aabb(aabb_min, aabb_max)
@@ -594,14 +595,14 @@ fn seed_world_pair(
         dynamic,
         aabb_min,
         aabb_max,
-        points: mesh_points(record, manifold_index, dynamic_is_body0),
+        points: static_points(record, manifold_index, dynamic_is_body0),
     })
 }
 
-/// Read captured static mesh points in `(dynamic, mesh)` order.
+/// Read captured static contact points in `(dynamic, static)` order.
 ///
 /// Return an empty list when a point field is missing or not verified.
-fn mesh_points(
+fn static_points(
     record: &CollisionManifold,
     manifold_index: usize,
     dynamic_is_body0: bool,
@@ -1379,6 +1380,14 @@ mod tests {
                         face: HalfSpaceFace::Max,
                         coordinate: 0.0,
                     },
+                    points: vec![CollisionReplayPoint {
+                        local_point_a: Vec3A::new(0.0, 0.0, 0.0),
+                        local_point_b: Vec3A::new(0.0, 0.0, 0.0),
+                        position_world_on_a: Vec3A::new(0.0, 0.0, 0.9),
+                        position_world_on_b: Vec3A::new(0.0, 0.0, 1.0),
+                        normal_world_on_b: Vec3A::new(-0.0, -0.0, -1.0),
+                        distance: -0.1,
+                    }],
                 },
             }]
         );
@@ -1408,6 +1417,7 @@ mod tests {
                         face: HalfSpaceFace::Min,
                         coordinate: 81.91999,
                     },
+                    points: Vec::new(),
                 },
             }]
         );

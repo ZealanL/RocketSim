@@ -42,13 +42,14 @@ pub(crate) struct Rotator {
 /// One entry of the UE3 16384-entry sine table.
 ///
 /// Form the argument in `f32` as `((j + j) * pi) * 2^-14`.
-/// Evaluate its sine in `f64`, then convert the result to `f32`.
+/// Use UCRT `sinf` rounding. A wider sine calculation changes the bits of
+/// some entries.
 #[inline]
 #[must_use]
 pub(crate) fn sin_tab(j: i32) -> f32 {
     let j = j as f32;
     let angle = ((j + j) * PI) * (1.0 / 16384.0);
-    f64::from(angle).sin() as f32
+    crate::shared::ucrt_math::ucrt_sinf(angle)
 }
 
 /// Sine-table value for an angle in 65536 units per turn.
