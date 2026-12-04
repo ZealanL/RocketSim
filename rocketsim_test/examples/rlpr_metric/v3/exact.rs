@@ -50,7 +50,10 @@ use rocketsim::{
     PhysState, Team,
     consts::{TICK_RATE, TICK_TIME},
 };
-use rocketsim_test::rlpr::{NATIVE_FRAME_UNKNOWN, tick_record::TickRecord};
+use rocketsim_test::{
+    replay::collision::ReplayBodyRef,
+    rlpr::{NATIVE_FRAME_UNKNOWN, tick_record::TickRecord},
+};
 
 use super::{
     V3Backend, apply_v12_car_state,
@@ -590,20 +593,22 @@ impl V3Backend {
             return Err("pad credit step count does not match the window".to_string());
         }
         self.restore_counts = super::RestoreCounts::default();
-        self.install_replay_arena(&mask, credits.is_none());
+        let body_order = native_car_body_order(seed.row, &mask);
+        // The arena puts the ball before the cars. Rebuild the captured layout
+        // only when it has that shape. Keep inputs in recording-slot order.
+        let insertion_order = body_order
+            .as_ref()
+            .filter(|order| order.ball_first)
+            .map(|order| order.car_slots.as_slice());
+        self.install_replay_arena(&mask, credits.is_none(), insertion_order);
 
-        if let Some(order) = native_car_body_order(seed.row, &mask) {
+        if let Some(order) = body_order.as_ref().filter(|order| !order.ball_first) {
             let cars: Vec<_> = order
                 .car_slots
-                .into_iter()
-                .map(|slot| self.car_id(slot, "car body order"))
+                .iter()
+                .map(|&slot| self.car_id(slot, "ball extra hit order"))
                 .collect();
-            // The native world and vehicle arrays append new cars and
-            // swap-remove demolished cars. Use the car order for both arrays
-            // only when the ball precedes the cars in the world array.
-            if !self.arena.restore_ball_extra_hit_order(&cars)
-                || (order.ball_first && !self.arena.restore_car_update_order(&cars))
-            {
+            if !self.arena.restore_ball_extra_hit_order(&cars) {
                 return Err(format!(
                     "seed row {}: verified body order does not match the replay arena",
                     seed.row.level_tick
@@ -662,7 +667,7 @@ impl V3Backend {
         if credits.is_none() {
             self.apply_seed_pads(seed);
         }
-        self.apply_collision_snapshot(seed.row);
+        self.apply_collision_snapshot(seed.row, insertion_order.is_some());
 
         for (slot, &car_id) in self.car_ids.iter().enumerate() {
             let Some(car_id) = car_id else {
@@ -714,7 +719,12 @@ impl V3Backend {
     }
 
     /// Replace the current arena with a fresh Soccar arena for a seed mask.
-    fn install_replay_arena(&mut self, mask: &[bool], simulate_pads: bool) {
+    fn install_replay_arena(
+        &mut self,
+        mask: &[bool],
+        simulate_pads: bool,
+        insertion_order: Option<&[usize]>,
+    ) {
         let configs: Vec<CarBodyConfig> =
             (0..mask.len()).map(|slot| self.car_config(slot)).collect();
         let teams: Vec<Team> = (0..mask.len())
@@ -728,13 +738,16 @@ impl V3Backend {
                 .with_mem_weight_mode(self.mem_weight_mode)
                 .with_rng_seed(REPLAY_RNG_SEED),
         );
-        self.car_ids = mask
-            .iter()
-            .enumerate()
-            .map(|(slot, &available)| {
-                available.then(|| self.arena.add_car(teams[slot], configs[slot]))
-            })
-            .collect();
+        self.car_ids.clear();
+        self.car_ids.resize(mask.len(), None);
+        let add_car = |slot: usize| {
+            self.car_ids[slot] = Some(self.arena.add_car(teams[slot], configs[slot]));
+        };
+        if let Some(order) = insertion_order {
+            order.iter().copied().for_each(add_car);
+        } else {
+            (0..mask.len()).filter(|&slot| mask[slot]).for_each(add_car);
+        }
         self.arena_body = Some(configs);
         self.arena_teams = Some(teams);
         self.arena_mask = Some(mask.to_vec());
@@ -760,7 +773,7 @@ impl V3Backend {
     }
 
     /// Restore the retained collision snapshot at one row, when present.
-    fn apply_collision_snapshot(&mut self, row: &TickRecord) {
+    fn apply_collision_snapshot(&mut self, row: &TickRecord, native_body_layout: bool) {
         if row
             .replay_state
             .as_ref()
@@ -772,7 +785,23 @@ impl V3Backend {
         let Ok(extract) = extract_for_row_with_availability(row, &available) else {
             return;
         };
-        let restore_pairs = extract.ball_pair_order.len() > 1;
+        let ball = self.arena.ball_body_id();
+        let resolve = |body: ReplayBodyRef| match body {
+            ReplayBodyRef::Ball => ball,
+            ReplayBodyRef::Car { slot } => {
+                let car = self.car_id(usize::from(slot), "pair order");
+                self.arena.car_body_id(car).expect("current car index")
+            }
+        };
+        let mut pairs: Vec<_> = extract
+            .pair_order
+            .into_iter()
+            .filter(|&(a, b)| {
+                native_body_layout || a == ReplayBodyRef::Ball || b == ReplayBodyRef::Ball
+            })
+            .map(|(a, b)| (resolve(a), resolve(b)))
+            .collect();
+        let restore_pairs = pairs.len() > 1;
         if restore_pairs || !extract.state.is_empty() || !extract.world_slots.is_empty() {
             // A stale spawn bound can remove a pair during the first step and
             // discard its restored manifold. Update the bounds before restoring.
@@ -789,19 +818,14 @@ impl V3Backend {
         {
             return;
         }
-        let ball = self.arena.ball_body_id();
-        let pairs: Vec<_> = extract
-            .ball_pair_order
-            .into_iter()
-            .map(|slot| {
-                let car = self.car_id(usize::from(slot), "ball pair order");
-                (
-                    ball,
-                    self.arena.car_body_id(car).expect("current car index"),
-                )
-            })
-            .collect();
-        self.arena.restore_retained_pair_order(&pairs);
+        if !self.arena.restore_retained_pair_order(&pairs) && native_body_layout {
+            // A car pair can leave the broadphase during the bounds refresh.
+            // If it does, still restore the ball pairs when they are present.
+            pairs.retain(|&(a, b)| a == ball || b == ball);
+            if pairs.len() > 1 {
+                self.arena.restore_retained_pair_order(&pairs);
+            }
+        }
     }
 
     /// Each bit gives the recording slot of a car that added an extra hit.

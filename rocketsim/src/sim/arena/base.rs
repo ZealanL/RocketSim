@@ -47,7 +47,10 @@ use crate::{
     shared::{Aabb, QuadRayInfo},
     sim::{
         ArenaEvent, Ball, BallState, BoostPad, CarHitBallEvent, CarHitWorldEvent, CarLandedEvent,
-        UserInfoType, arena::ArenaEventList, car::CarTickConfig, quantize,
+        UserInfoType,
+        arena::ArenaEventList,
+        car::{CarPreTick, CarTickConfig},
+        quantize,
     },
 };
 
@@ -81,6 +84,7 @@ impl<'a> ArenaBuffersGuard<'a> {
     fn swap_in(arena: &'a mut Arena, buffers: &'a mut ArenaStepBuffers) -> Self {
         arena.bullet_world.swap_solver(&mut buffers.solver);
         swap(&mut arena.contact_tracker, &mut buffers.contact_tracker);
+        swap(&mut arena.car_pre_ticks, &mut buffers.car_pre_ticks);
         Self { arena, buffers }
     }
 }
@@ -95,6 +99,10 @@ impl Drop for ArenaBuffersGuard<'_> {
         swap(
             &mut self.arena.contact_tracker,
             &mut self.buffers.contact_tracker,
+        );
+        swap(
+            &mut self.arena.car_pre_ticks,
+            &mut self.buffers.car_pre_ticks,
         );
         self.buffers.reset();
     }
@@ -143,6 +151,7 @@ pub struct Arena {
     pub(crate) events: ArenaEventList,
     ball_extra_hit_ranks: Vec<usize>,
     car_update_order: Vec<usize>,
+    car_pre_ticks: Vec<(usize, bool, CarPreTick)>,
     ball_only: bool,
 
     pub rng: Rng,
@@ -173,6 +182,7 @@ impl Clone for Arena {
             events: self.events.clone(),
             ball_extra_hit_ranks: self.ball_extra_hit_ranks.clone(),
             car_update_order: self.car_update_order.clone(),
+            car_pre_ticks: Vec::new(),
             ball_only: self.ball_only,
             rng: self.rng.clone(),
             vis: None,
@@ -453,6 +463,7 @@ impl Arena {
             events: ArenaEventList::new(),
             ball_extra_hit_ranks: Vec::new(),
             car_update_order: Vec::new(),
+            car_pre_ticks: Vec::new(),
             ball_only,
 
             vis: None,
@@ -1054,16 +1065,25 @@ impl Arena {
                 car.apply_flip_zdamp_prepass(&mut self.bullet_world, self.config.mutators.car_mass);
             }
 
+            // Start every jump and flip before the first wheel can hit another car.
             let car_config = CarTickConfig::new(&self.config.mutators);
+            self.car_pre_ticks.clear();
             for index in 0..self.cars.len() {
                 let car_idx = self.car_update_order.get(index).copied().unwrap_or(index);
-                let was_on_ground = self.cars[car_idx].state.cache.is_on_ground;
-                self.cars[car_idx].pre_tick_update(
+                let car = &mut self.cars[car_idx];
+                let was_on_ground = car.state.cache.is_on_ground;
+                if let Some(pre) = car.pre_tick_begin(
                     &mut self.bullet_world,
                     &mut self.rng,
                     self.config.game_mode,
                     &car_config,
-                );
+                ) {
+                    self.car_pre_ticks.push((car_idx, was_on_ground, pre));
+                }
+            }
+
+            for (car_idx, was_on_ground, pre) in self.car_pre_ticks.drain(..) {
+                self.cars[car_idx].pre_tick_finish(&mut self.bullet_world, &car_config, pre);
                 if !was_on_ground && self.cars[car_idx].state.cache.is_on_ground {
                     self.events.push(ArenaEvent::CarLanded(CarLandedEvent {
                         car_idx,
@@ -1741,10 +1761,10 @@ impl Arena {
         self.bullet_world.restore_dynamic_proxy_order(&order)
     }
 
-    /// Restore the car order for the pre-physics update.
+    /// Restore the car order for the pre-physics and wheel updates.
     ///
     /// List each arena car index once. Wheel impulses can change the velocity
-    /// of another car before its update, so the result can depend on this order.
+    /// of another car before its wheel update, so the result can depend on this order.
     /// This does not change indices, collision dispatch, or pad award order.
     ///
     /// The default is arena car index order. Adding or removing a car restores

@@ -447,10 +447,17 @@ impl AxisSweep3 {
                 };
                 let present = self.pair_cache.pair_index_is_set(pair_index);
 
-                if overlap && !present {
-                    self.add_pair(dynamic_handle as u16, plane.handle as u16);
-                } else if !overlap && present {
+                if overlap {
+                    if !present {
+                        self.add_pair(dynamic_handle as u16, plane.handle as u16);
+                    }
+                } else if present {
                     self.remove_pair_stable(dynamic_handle as u16, plane.handle as u16, dispatcher);
+                } else {
+                    // A seed can restore a manifold without its broadphase pair.
+                    let dynamic_obj = self.handles[dynamic_handle].client_obj_idx as usize;
+                    let plane_obj = self.handles[plane.handle].client_obj_idx as usize;
+                    dispatcher.release_manifold(dynamic_obj, plane_obj);
                 }
             }
         }

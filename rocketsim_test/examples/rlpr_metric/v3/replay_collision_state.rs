@@ -155,8 +155,8 @@ pub struct CollisionReplayExtract {
     pub summary: CollisionReplaySummary,
     /// Slots for verified world pairs, in dispatcher order.
     pub world_slots: Vec<SeedWorldSlot>,
-    /// Car slots of dispatched ball–car pairs in captured broadphase order.
-    pub ball_pair_order: Vec<u8>,
+    /// Dispatched dynamic pairs in captured broadphase order.
+    pub pair_order: Vec<(ReplayBodyRef, ReplayBodyRef)>,
 }
 
 fn verified_seed_snapshot(tick: &TickRecord, sections: u16) -> Option<&CollisionSnapshot> {
@@ -817,7 +817,7 @@ pub fn extract(
         });
     }
 
-    let mut ball_pair_order = Vec::new();
+    let mut pair_order = Vec::new();
     if snapshot.verified_sections & SECTION_PAIRS != 0
         && let Some(pairs) = snapshot
             .pairs
@@ -834,26 +834,23 @@ pub fn extract(
             ) else {
                 continue;
             };
-            let slot = match (
+            let (MapResult::Mapped(body0), MapResult::Mapped(body1)) = (
                 map_body(client0, car_available),
                 map_body(client1, car_available),
-            ) {
-                (
-                    MapResult::Mapped(ReplayBodyRef::Car { slot }),
-                    MapResult::Mapped(ReplayBodyRef::Ball),
-                )
-                | (
-                    MapResult::Mapped(ReplayBodyRef::Ball),
-                    MapResult::Mapped(ReplayBodyRef::Car { slot }),
-                ) => slot,
-                _ => continue,
+            ) else {
+                continue;
             };
-            if ball_pair_order.contains(&slot) {
-                // A duplicate leaves no unique relative order to restore.
-                ball_pair_order.clear();
+            let pair = if pair_key(body0) <= pair_key(body1) {
+                (body0, body1)
+            } else {
+                (body1, body0)
+            };
+            if body0 == body1 || pair_order.contains(&pair) {
+                // An invalid pair leaves no verified order to restore.
+                pair_order.clear();
                 break;
             }
-            ball_pair_order.push(slot);
+            pair_order.push(pair);
         }
     }
 
@@ -864,7 +861,7 @@ pub fn extract(
             .into_iter()
             .filter_map(|(_, _, slot)| slot)
             .collect(),
-        ball_pair_order,
+        pair_order,
     })
 }
 

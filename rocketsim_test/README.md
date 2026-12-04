@@ -222,21 +222,23 @@ pair. It updates the broadphase bounds at the seed poses before it restores
 manifolds. This prevents stale spawn bounds from removing restored contacts
 on the first step.
 
-When more than one car hits the ball in a tick, v3 adds their extra impulses
-in the verified seed body order. If the ball precedes all cars in that array,
-v3 also uses the order for the pre-physics car update. A wheel on another car
-can change its velocity before its update. The restore does not change car
-indices or boost-pad award order. Without verified order, v3 uses arena car
-index order.
+If the verified seed body array has the ball before all cars, v3 adds the cars
+in that order. Collision bounds and wheel updates then use the captured order.
+Inputs and scores still use recording slots. A car applies its jump or flip
+impulse before any wheel update. A wheel on another car can change its velocity
+before its wheel update. When more than one car hits the ball in a tick,
+v3 adds their extra impulses in the verified body order.
 
 A verified Soccar seed can also restore manifold slots for the main floor,
 ceiling, side walls, and uniquely matched meshes. RocketSim v3 keeps those
 slots in the captured dispatcher order. It does not import plane points.
-It restores car and ball contacts against a mesh only if the mesh local
-anchors rebuild the captured world points. The next dispatch checks the
-points against the current body poses. When a verified pair array is present,
-v3 restores the relative order of existing ball–car pairs. This controls the
-order of new manifolds for those pairs. It does not add pairs or reorder
+The first bounds update removes a restored plane slot if the pair's bounds do
+not overlap. RocketSim v3 restores car and ball contacts against a mesh only
+if the mesh local anchors rebuild the captured world points. The next dispatch checks the
+points against the current body poses. With the captured body layout and a
+verified pair array, v3 restores the relative order of existing ball–car and
+car–car pairs. Otherwise, it can restore the ball–car order alone. This controls
+the order of new manifolds for those pairs. It does not add pairs or reorder
 manifolds already restored. RocketGPU does not restore these contact or
 interpolation fields.
 

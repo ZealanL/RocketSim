@@ -74,6 +74,17 @@ pub(super) struct FlipPhase {
     ended: bool,
 }
 
+/// Pre-physics outputs carried to the vehicle phase.
+///
+/// The vehicle phase recomputes its own inputs from the current body. These
+/// values are the jump and flip results that the vehicle phase cannot rebuild.
+pub(crate) struct CarPreTick {
+    flip: FlipPhase,
+    jump_force: Vec3A,
+    forward_speed_uu: f32,
+    lin_vel_before_jump: Vec3A,
+}
+
 impl Car {
     /// Prepare an active car before any wheel can apply an impulse to it.
     /// Keep a demolished car's exported state frozen.
@@ -169,13 +180,13 @@ impl Car {
         }
     }
 
-    pub(crate) fn pre_tick_update(
+    pub(crate) fn pre_tick_begin(
         &mut self,
         collision_world: &mut DiscreteDynamicsWorld,
         rng: &mut Rng,
         game_mode: GameMode,
         config: &CarTickConfig<'_>,
-    ) {
+    ) -> Option<CarPreTick> {
         debug_assert!(
             self.bullet_vehicle.get_num_wheels() == 4 || self.bullet_vehicle.get_num_wheels() == 3
         );
@@ -183,10 +194,8 @@ impl Car {
         let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
 
         if !self.activate_for_tick(rb, rng, game_mode, config.mutators) {
-            return;
+            return None;
         }
-
-        let (quant_throttle, quant_steer) = self.quantized_axes();
 
         // A landing edge releases the jump block at once. Use the previous
         // tick's contacts and the previous tick-start ground state.
@@ -222,13 +231,37 @@ impl Car {
             self.state.cache.jump_inactive += TICK_TIME;
         }
 
-        // A jump or flip can change the velocity before the wheel pass.
+        Some(CarPreTick {
+            flip,
+            jump_force,
+            forward_speed_uu,
+            lin_vel_before_jump,
+        })
+    }
+
+    /// Finish the car after every car has applied its pre-physics.
+    pub(crate) fn pre_tick_finish(
+        &mut self,
+        collision_world: &mut DiscreteDynamicsWorld,
+        config: &CarTickConfig<'_>,
+        pre: CarPreTick,
+    ) {
+        let CarPreTick {
+            flip,
+            jump_force,
+            forward_speed_uu,
+            lin_vel_before_jump,
+        } = pre;
+        let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
+        // Rebuild the vehicle-phase inputs now. An earlier car's wheel can
+        // change this car's velocity after the pre-physics phase.
+        let (quant_throttle, quant_steer) = self.quantized_axes();
+        let mut rotation = TickRotation::new(rb.get_world_rot());
         let wheel_forward_speed_uu = if rb.lin_vel == lin_vel_before_jump {
             forward_speed_uu
         } else {
             rotation.forward.dot(velocity_uu(rb.lin_vel * BT_TO_UU))
         };
-
         self.update_wheel_controls(wheel_forward_speed_uu, quant_throttle, quant_steer);
 
         let refresh_sticky = take(&mut self.refresh_sticky_on_step);

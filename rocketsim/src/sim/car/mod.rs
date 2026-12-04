@@ -17,4 +17,4 @@ pub use car_body_config::*;
 pub use car_controls::*;
 pub use car_info::*;
 pub use car_state::*;
-pub(crate) use tick::CarTickConfig;
+pub(crate) use tick::{CarPreTick, CarTickConfig};

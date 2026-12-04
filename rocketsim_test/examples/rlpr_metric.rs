@@ -1246,24 +1246,33 @@ mod tests {
     #[test]
     fn replays_contact_windows() {
         let cases: &[(_, &[_])] = &[
-            // A car-car manifold survives the move from the spawn poses.
-            ("daizen_2v2_300s.rlpr.zst", &[(31388, 120)]),
+            (
+                "daizen_2v2_300s.rlpr.zst",
+                &[
+                    (15690, 120), // Seed pair slots control the order after a removal.
+                    (26221, 61),  // New ball–car pairs use the native body update order.
+                    (31388, 120), // A car–car manifold survives the move from the spawn poses.
+                ],
+            ),
             // Two retained ball pairs create new manifolds in native order.
             ("nexto_1v1_300s.rlpr.zst", &[(35283, 120)]),
             (
                 "ripple_3v3_600s_rl278.rlpr.zst",
                 &[
-                    (21411, 17),  // Retain the ball's mesh points at the seed.
+                    (21411, 120), // Remove an unpaired floor slot without losing mesh points.
                     (44383, 120), // A car takes a wheel impulse after its own update.
                     (52089, 120), // Use the native ceiling wheel ray normal.
                     (65935, 120), // A wheel reads the other car's updated velocity.
+                    (66175, 120), // The solver orders ramp contacts by the native body layout.
                 ],
             ),
             (
                 "veai_3v3_320s_rl278.rlpr.zst",
                 &[
                     (6692, 120),  // Reserve a slot when the local AABBs overlap.
+                    (8616, 51),   // Wheels read a later car's jump impulse.
                     (17146, 120), // A world-AABB overlap alone does not reserve a slot.
+                    (29931, 120), // Wheels use the velocity after earlier wheel impulses.
                 ],
             ),
             // The car update order differs from the capture's slot order.

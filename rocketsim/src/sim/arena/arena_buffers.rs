@@ -1,5 +1,5 @@
 use super::ArenaContactTracker;
-use crate::bullet::dynamics::SeqImpulseConstraintSolver;
+use crate::{bullet::dynamics::SeqImpulseConstraintSolver, sim::car::CarPreTick};
 
 /// Reusable temporary storage for one arena step.
 ///
@@ -50,6 +50,7 @@ use crate::bullet::dynamics::SeqImpulseConstraintSolver;
 pub struct ArenaStepBuffers {
     pub(super) solver: SeqImpulseConstraintSolver,
     pub(super) contact_tracker: ArenaContactTracker,
+    pub(super) car_pre_ticks: Vec<(usize, bool, CarPreTick)>,
 }
 
 impl ArenaStepBuffers {
@@ -62,6 +63,7 @@ impl ArenaStepBuffers {
         Self {
             solver: SeqImpulseConstraintSolver::default(),
             contact_tracker: ArenaContactTracker::new_empty(),
+            car_pre_ticks: Vec::new(),
         }
     }
 
@@ -69,6 +71,7 @@ impl ArenaStepBuffers {
     pub(super) fn reset(&mut self) {
         self.solver.reset_transient();
         self.contact_tracker.reset_transient();
+        self.car_pre_ticks.clear();
     }
 }
 
