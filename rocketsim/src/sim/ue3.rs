@@ -145,17 +145,11 @@ pub(crate) fn spawn_basis(yaw: f32, orange: bool) -> Mat3A {
     basis_columns_from_quat(q)
 }
 
-/// Forward direction from a direction vector.
-///
-/// Round the supplied direction to rotator pitch and yaw with
-/// [`rotator_units`]. Then construct the forward direction from the sine
-/// table. Preserve the single-precision angle conversions.
+/// Forward direction of a unit quaternion after rotator rounding.
 #[inline]
 #[must_use]
-pub(crate) fn rotator_forward(forward: Vec3A) -> Vec3A {
-    let yaw = rotator_units(forward.y, forward.x);
-    let xy = f64::from(forward.y * forward.y + forward.x * forward.x).sqrt() as f32;
-    let pitch = rotator_units(forward.z, xy);
+pub(crate) fn rotator_forward(q: Quat) -> Vec3A {
+    let Rotator { pitch, yaw, .. } = quat_to_rotator(q);
     let cos_pitch = rotator_sin(pitch + QUARTER_TURN);
     Vec3A::new(
         cos_pitch * rotator_sin(yaw + QUARTER_TURN),

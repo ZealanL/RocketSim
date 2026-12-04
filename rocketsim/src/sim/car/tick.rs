@@ -109,10 +109,6 @@ impl Car {
         // Keep the quantized motion for force calculations before correcting
         // speed overshoot in the physics body.
         self.copy_tick_start_motion(rb);
-
-        if !self.state.is_auto_flipping && !self.flip_zdamp_active() {
-            reproject_car_velocities(rb);
-        }
     }
 
     fn prepare_respawned_tick_start(&mut self, rb: &mut RigidBody) {
@@ -191,6 +187,8 @@ impl Car {
             self.bullet_vehicle.get_num_wheels() == 4 || self.bullet_vehicle.get_num_wheels() == 3
         );
 
+        let reproject =
+            !self.state.is_demoed && !self.state.is_auto_flipping && !self.flip_zdamp_active();
         let rb = &mut collision_world.bodies_mut()[self.rigid_body_idx];
 
         if !self.activate_for_tick(rb, rng, game_mode, config.mutators) {
@@ -214,14 +212,40 @@ impl Car {
             self.state.cache.jump_blocked = false;
         }
 
-        let mut rotation = TickRotation::new(rb.get_world_rot());
-        let lin_vel_before_jump = rb.lin_vel;
-        let vel_uu = self.quantized_drive_velocity(lin_vel_before_jump);
-        let forward_speed_uu = rotation.forward.dot(vel_uu);
-
         let jump_pressed = self.state.controls.jump && !self.state.cache.prev_controls.jump;
-        let (flip, jump_force) =
-            self.update_jump_and_flip(rb, config, &mut rotation, jump_pressed, forward_speed_uu);
+        // Auto-flip can take the press instead of a jump or dodge.
+        let (auto_flip_starts, auto_flip_takes_press) =
+            self.resolve_auto_flip_press(rb, jump_pressed, self.state.is_flipping);
+        let jump_press = jump_pressed && !auto_flip_takes_press;
+
+        // An airborne jump or dodge caps the velocity after its impulse. Use
+        // the snapped velocity for that impulse, not the result of a second cap.
+        let defer_reproject = reproject && jump_press && !jump_grounded;
+        if reproject && !defer_reproject {
+            reproject_car_velocities(rb);
+        }
+
+        let mut rotation = TickRotation::new(rb.get_world_rot());
+        let mut lin_vel_before_jump = rb.lin_vel;
+        let mut forward_speed_uu = rotation
+            .forward
+            .dot(self.quantized_drive_velocity(lin_vel_before_jump));
+        let (flip, jump_force) = self.update_jump_and_flip(
+            rb,
+            config,
+            &mut rotation,
+            jump_press,
+            auto_flip_starts,
+            forward_speed_uu,
+        );
+        if defer_reproject && rb.lin_vel == lin_vel_before_jump {
+            // No impulse capped the body. Keep the capped sample for the wheel update.
+            reproject_car_velocities(rb);
+            lin_vel_before_jump = rb.lin_vel;
+            forward_speed_uu = rotation
+                .forward
+                .dot(self.quantized_drive_velocity(lin_vel_before_jump));
+        }
 
         // Track how long the jump has been inactive. A double jump or flip
         // sets the jump block when it starts, in the flip update.
@@ -414,7 +438,8 @@ impl Car {
         rb: &mut RigidBody,
         config: &CarTickConfig<'_>,
         rotation: &mut TickRotation,
-        jump_pressed: bool,
+        jump_press: bool,
+        auto_flip_starts: bool,
         forward_speed_uu: f32,
     ) -> (FlipPhase, Vec3A) {
         // The auto-flip and auto-roll gates need the state before landing
@@ -428,12 +453,6 @@ impl Car {
 
             self.state.is_flipping = false;
         }
-
-        // A press that starts or continues auto-flip recovery belongs to it.
-        // The press must not also start a jump or a double jump.
-        let (auto_flip_starts, auto_flip_takes_press) =
-            self.resolve_auto_flip_press(rb, jump_pressed, tick_start_is_flipping);
-        let jump_press = jump_pressed && !auto_flip_takes_press;
 
         let was_is_jumping = self.state.is_jumping;
         let jump_force = self.update_jump(rb, config, rotation, jump_press);

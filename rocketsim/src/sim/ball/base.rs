@@ -26,7 +26,7 @@ use crate::{
     shared::{Angle, math::powf},
     sim::{
         UserInfoType, consts,
-        quantize::{position_uu, velocity_uu},
+        quantize::{position_uu, tick_start_quat, velocity_uu},
         ue3,
     },
 };
@@ -331,7 +331,6 @@ impl Ball {
         });
 
         if can_accel {
-            let car_forward = ue3::rotator_forward(car.state.phys.rot_mat.x_axis);
             let rel_pos = position_uu(self.state.phys.pos) - position_uu(car.state.phys.pos);
             let rel_vel = ball_tick_start_vel - car.state.cache.tick_start_vel;
 
@@ -340,6 +339,9 @@ impl Ball {
                 .min(consts::ball::car_hit_impulse::MAX_DELTA_VEL_UU);
 
             if rel_speed > 0.0 {
+                // The rounded body matrix can move the yaw to another sine-table entry.
+                let car_forward =
+                    ue3::rotator_forward(tick_start_quat(car.state.cache.tick_start_basis));
                 let extra_z_scale = game_mode == GameMode::Hoops
                     && car.state.cache.is_on_ground
                     && car.state.phys.rot_mat.z_axis.z

@@ -943,24 +943,27 @@ impl CollisionDispatcher {
             }
         }
 
-        // Share the persistent manifold with the solver by index instead
-        // of pushing a per-tick clone. Merge and refresh order is
-        // unchanged from the clone path above.
+        // Share the persistent manifold with the solver by index.
         let active_idx = match (cached_idx, fresh.as_ref()) {
             (Some(cached_idx), Some(fresh_manifold)) => {
-                let (body0_idx, body1_idx) = {
-                    let manifold = &self.persistent_manifolds[cached_idx];
-                    (manifold.body0_idx, manifold.body1_idx)
-                };
+                let manifold = &mut self.persistent_manifolds[cached_idx];
+                let body0 = &collision_objs[manifold.body0_idx];
+                let body1 = &collision_objs[manifold.body1_idx];
+                let sphere_plane =
+                    matches!(body0.get_collision_shape(), CollisionShapes::Sphere(_))
+                        && matches!(body1.get_collision_shape(), CollisionShapes::StaticPlane(_));
 
-                if !self.persistent_manifolds[cached_idx].point_cache.is_empty() {
-                    self.persistent_manifolds[cached_idx].refresh_contact_points(
-                        &collision_objs[body0_idx],
-                        &collision_objs[body1_idx],
-                    );
+                // The plane algorithm adds the point before it refreshes the
+                // cache. Removing a stale point can move the new point into its slot.
+                if sphere_plane {
+                    manifold.merge_contact_points(fresh_manifold);
                 }
-
-                self.persistent_manifolds[cached_idx].merge_contact_points(fresh_manifold);
+                if !manifold.point_cache.is_empty() {
+                    manifold.refresh_contact_points(body0, body1);
+                }
+                if !sphere_plane {
+                    manifold.merge_contact_points(fresh_manifold);
+                }
                 cached_idx
             }
             (Some(cached_idx), None) => {

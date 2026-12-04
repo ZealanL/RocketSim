@@ -192,7 +192,8 @@ pub(super) fn tick_start_up_axis(tick_start_basis: Mat3A) -> Vec3A {
     auto_flip_up(tick_start_quat(tick_start_basis))
 }
 
-fn tick_start_quat(tick_start_basis: Mat3A) -> Quat {
+/// Quantize the quaternion from the basis before the tick-start snap.
+pub(super) fn tick_start_quat(tick_start_basis: Mat3A) -> Quat {
     quantize_quat(quat_from_basis_columns(
         tick_start_basis.x_axis,
         tick_start_basis.y_axis,
@@ -246,12 +247,7 @@ fn quantize_motion(body: &mut RigidBody, snapped_pos: Vec3A, vel_uu: Vec3A) -> V
     }
 
     let mut trans = *body.get_world_trans();
-    let basis = trans.matrix3;
-    let rot = quantize_quat(quat_from_basis_columns(
-        basis.x_axis,
-        basis.y_axis,
-        basis.z_axis,
-    ));
+    let rot = tick_start_quat(trans.matrix3);
 
     trans.matrix3 = basis_columns_from_quat(rot);
     body.set_world_trans_and_rot(trans, rot);

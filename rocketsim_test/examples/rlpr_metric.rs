@@ -1251,7 +1251,7 @@ mod tests {
                 "daizen_2v2_300s.rlpr.zst",
                 &[
                     (15690, 120), // Seed pair slots control the order after a removal.
-                    (26221, 61),  // New ball–car pairs use the native body update order.
+                    (26221, 120), // Keep body order and use the post-dodge speed cap.
                     (31388, 120), // A car–car manifold survives the move from the spawn poses.
                 ],
             ),
@@ -1259,11 +1259,12 @@ mod tests {
                 "nexto_1v1_300s.rlpr.zst",
                 &[
                     (7383, 120),  // Goal mesh contacts keep the island order.
+                    (16969, 120), // The extra ball hit uses the tick-start quaternion.
                     (35283, 120), // Two retained ball pairs create new manifolds in native order.
                 ],
             ),
-            // The restored floor points change the first two friction solves.
-            ("partycannon_3v3_300s.rlpr.zst", &[(27883, 2)]),
+            // Add the new ball-floor point before removing stale points.
+            ("partycannon_3v3_300s.rlpr.zst", &[(27883, 120)]),
             (
                 "ripple_3v3_600s_rl278.rlpr.zst",
                 &[
