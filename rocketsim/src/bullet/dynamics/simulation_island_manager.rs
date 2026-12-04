@@ -31,6 +31,7 @@ impl SimulationIslandManager {
         overlapping_dynamic_pairs: &[(usize, usize)],
         manifolds: &[PersistentManifold],
         active_manifold_indices: &mut [usize],
+        supplied_manifold_order: bool,
     ) {
         self.update_body_mapping(bodies.len(), dynamic_body_indices);
         for (dynamic_index, parent) in self.parents.iter_mut().enumerate() {
@@ -98,12 +99,14 @@ impl SimulationIslandManager {
             },
         );
 
-        // Order adjacent translated mesh contacts for the same car and
-        // translation. World-space mesh contacts keep the island sort order.
-        sort_mesh_contact_runs(active_manifold_indices, |index| {
-            let manifold = &manifolds[index];
-            same_car_mesh_contact(bodies, manifold.body0_idx, manifold.body1_idx)
-        });
+        // Correct mesh runs for the default broadphase order. A seed can
+        // supply the original dispatcher order. Keep the island order then.
+        if !supplied_manifold_order {
+            sort_mesh_contact_runs(active_manifold_indices, |index| {
+                let manifold = &manifolds[index];
+                same_car_mesh_contact(bodies, manifold.body0_idx, manifold.body1_idx, index)
+            });
+        }
     }
 
     fn update_body_mapping(&mut self, body_count: usize, dynamic_body_indices: &[usize]) {
@@ -158,8 +161,13 @@ impl MeshContact {
     }
 }
 
-/// Build the group data for a compound body against a translated static mesh.
-fn same_car_mesh_contact(bodies: &[RigidBody], body0: usize, body1: usize) -> Option<MeshContact> {
+/// Build the group data for a compound body against a translation-only mesh.
+fn same_car_mesh_contact(
+    bodies: &[RigidBody],
+    body0: usize,
+    body1: usize,
+    manifold_index: usize,
+) -> Option<MeshContact> {
     let (car, mesh) = match (
         bodies[body0].get_collision_shape(),
         bodies[body1].get_collision_shape(),
@@ -169,12 +177,16 @@ fn same_car_mesh_contact(bodies: &[RigidBody], body0: usize, body1: usize) -> Op
         _ => return None,
     };
     let translation = translation_only_mesh(&bodies[mesh])?;
-    // Another sort here can undo Bullet's swaps between equal island keys.
-    (translation != Vec3A::ZERO).then_some(MeshContact {
+    let order = if translation == Vec3A::ZERO {
+        manifold_index
+    } else {
+        // Use the highest mesh body index first in a translated group.
+        usize::MAX - mesh
+    };
+    Some(MeshContact {
         car,
         translation,
-        // Use the highest mesh body index first in a translated group.
-        order: usize::MAX - mesh,
+        order,
     })
 }
 

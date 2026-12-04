@@ -438,12 +438,14 @@ impl DiscreteDynamicsWorld {
             .collision_world
             .broadphase_pair_cache
             .overlapping_dynamic_body_pairs();
+        let dispatcher = &mut self.collision_world.dispatcher1;
         self.island_manager.sort_manifolds(
             &mut self.collision_world.collision_objs,
             &self.dynamic_body_idcs,
             dynamic_pairs,
-            &self.collision_world.dispatcher1.persistent_manifolds,
-            &mut self.collision_world.dispatcher1.active_manifolds,
+            &dispatcher.persistent_manifolds,
+            &mut dispatcher.active_manifolds,
+            dispatcher.supplied_manifold_order,
         );
 
         // The fast solver processes one synthetic velocity row. A puck can

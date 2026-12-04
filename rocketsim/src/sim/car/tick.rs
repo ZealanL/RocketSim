@@ -260,7 +260,10 @@ impl Car {
         let wheel_forward_speed_uu = if rb.lin_vel == lin_vel_before_jump {
             forward_speed_uu
         } else {
-            rotation.forward.dot(velocity_uu(rb.lin_vel * BT_TO_UU))
+            // Cap the speed sample after a jump or wheel impulse. Keep the
+            // live body velocity for suspension and friction.
+            let limited_uu = limit_length(rb.lin_vel * BT_TO_UU, car_consts::MAX_SPEED);
+            rotation.forward.dot(velocity_uu(limited_uu))
         };
         self.update_wheel_controls(wheel_forward_speed_uu, quant_throttle, quant_steer);
 

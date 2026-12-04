@@ -1255,11 +1255,17 @@ mod tests {
                     (31388, 120), // A car–car manifold survives the move from the spawn poses.
                 ],
             ),
-            // Two retained ball pairs create new manifolds in native order.
-            ("nexto_1v1_300s.rlpr.zst", &[(35283, 120)]),
+            (
+                "nexto_1v1_300s.rlpr.zst",
+                &[
+                    (7383, 120),  // Goal mesh contacts keep the island order.
+                    (35283, 120), // Two retained ball pairs create new manifolds in native order.
+                ],
+            ),
             (
                 "ripple_3v3_600s_rl278.rlpr.zst",
                 &[
+                    (19771, 120), // Sample capped steering speed after a wheel hit.
                     (21411, 120), // Remove an unpaired floor slot without losing mesh points.
                     (41797, 120), // World mesh panels keep their island order.
                     (44383, 120), // A car takes a wheel impulse after its own update.

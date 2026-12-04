@@ -540,6 +540,9 @@ impl Arena {
     ///
     /// The method uses the supplied thresholds and every supplied point value.
     /// `applied_impulse` is the solver warm-start value on the next step.
+    /// If there are no stored manifolds and the input includes a static pair,
+    /// the solver skips the extra mesh ordering pass after its island sort.
+    /// [`Arena::clear_persistent_manifolds`] restores the default order rule.
     ///
     /// This method changes only the retained contact cache. It does not add a
     /// broadphase pair or activate a body. Collision dispatch can refresh or
@@ -578,13 +581,20 @@ impl Arena {
         &mut self,
         manifolds: &[ContactManifold],
     ) -> Result<(), StateError> {
-        validate_contact_manifolds(manifolds, self.bullet_world.bodies().len())?;
+        let bodies = self.bullet_world.bodies();
+        validate_contact_manifolds(manifolds, bodies.len())?;
+        let supplied_world_order = self.bullet_world.num_persistent_manifolds() == 0
+            && manifolds.iter().any(|manifold| {
+                bodies[manifold.body0.index()].is_static_obj()
+                    || bodies[manifold.body1.index()].is_static_obj()
+            });
 
         let dispatcher = self.bullet_world.collision_dispatcher_mut();
         debug_assert!(
             dispatcher.active_manifolds.is_empty(),
             "set_contact_manifolds must run between steps"
         );
+        dispatcher.supplied_manifold_order |= supplied_world_order;
 
         for manifold in manifolds {
             let body0 = manifold.body0.index();

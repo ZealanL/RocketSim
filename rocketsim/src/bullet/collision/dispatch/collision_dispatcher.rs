@@ -31,6 +31,8 @@ pub struct CollisionDispatcher {
     /// Indices into `persistent_manifolds` visited during this dispatch.
     /// Empty manifolds affect the island sort but add no solver rows.
     pub active_manifolds: Vec<usize>,
+    /// The caller supplied the initial world manifold slots for this cache.
+    pub(crate) supplied_manifold_order: bool,
     /// Dense index from ordered body pair to manifold index plus one.
     /// Zero means that the pair has no retained manifold.
     manifold_table: Vec<u32>,
@@ -124,6 +126,7 @@ impl Default for CollisionDispatcher {
         Self {
             persistent_manifolds: Vec::with_capacity(8),
             active_manifolds: Vec::with_capacity(8),
+            supplied_manifold_order: false,
             manifold_table: Vec::new(),
             manifold_stride: 0,
             raw_body_aabbs: Vec::new(),
@@ -186,6 +189,7 @@ impl CollisionDispatcher {
     pub fn clear_persistent_manifolds(&mut self) {
         self.persistent_manifolds.clear();
         self.active_manifolds.clear();
+        self.supplied_manifold_order = false;
         self.manifold_table.clear();
         self.manifold_stride = 0;
     }
