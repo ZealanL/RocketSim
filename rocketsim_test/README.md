@@ -236,9 +236,10 @@ an active jump hold starts with zero inactive jump time.
 RocketSim v3 restores supported dynamic contact geometry and ball interpolation
 state. It uses verified seed handles to order the two bodies of a dynamic
 pair. Before restoring manifolds, it can restore the stored broadphase
-bounds from a verified body array. The first sweep then adds and removes
-pairs from the seed state. If the stored bounds are not usable, it refreshes
-the bounds from the seed poses. This removes stale spawn bounds.
+bounds from a verified body array, even if the dispatcher has no manifolds.
+The first sweep then adds and removes pairs from the seed state. If a contact
+seed has no usable stored bounds, it refreshes the bounds from the seed poses.
+This removes stale spawn bounds.
 
 If the verified seed body array has the ball before all cars, v3 adds the cars
 in that order. Collision bounds and wheel updates then use the captured order.
@@ -269,10 +270,12 @@ removes a restored plane slot if the pair's bounds do not overlap. The next
 dispatch checks the points against the current body poses.
 
 With the captured body layout and a verified pair array, v3 restores the
-relative order of existing ball–car and car–car pairs. Otherwise, it can
-restore the ball–car order alone. This controls the order of new manifolds
-for those pairs. It does not add pairs or reorder manifolds already restored.
-RocketGPU does not restore these contact or interpolation fields.
+relative order of existing pairs. This includes world pairs when the static
+body matches one Soccar plane or mesh. If a pair is missing, v3 can still
+restore the ball–car and car–car order, or the ball–car order alone. Pair
+order affects which manifold slots move when a pair leaves the broadphase.
+The restore does not add pairs or reorder existing manifolds. RocketGPU does
+not restore these contact or interpolation fields.
 
 The metric can read the extra-hit gate from a run of same-frame touch stamps.
 The first touch after a gap spends the gate. The next consecutive touch is

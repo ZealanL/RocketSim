@@ -53,7 +53,7 @@ use rocketsim::{
     physics::BroadphaseBounds,
 };
 use rocketsim_test::{
-    replay::collision::ReplayBodyRef,
+    replay::collision::{self, ReplayBodyRef},
     rlpr::{NATIVE_FRAME_UNKNOWN, tick_record::TickRecord},
 };
 
@@ -62,8 +62,8 @@ use super::{
     replay_car_history::{CarHistoryTable, apply_car_replay_history},
     replay_car_state::apply_car_replay_state,
     replay_collision_state::{
-        extract_for_row_with_availability, native_car_body_order, native_proxy_bounds,
-        native_proxy_order,
+        CapturedPairBody, extract_for_row_with_availability, native_car_body_order,
+        native_proxy_bounds, native_proxy_order,
     },
     replay_pad_state::{PadAvailability, PadCredit, PadReplay},
     v12_activation_state,
@@ -830,6 +830,8 @@ impl V3Backend {
 
     /// Restore the retained collision snapshot at one row, when present.
     fn apply_collision_snapshot(&mut self, row: &TickRecord, native_body_layout: bool) {
+        use CapturedPairBody::{Dynamic, World};
+
         if row
             .replay_state
             .as_ref()
@@ -849,22 +851,37 @@ impl V3Backend {
                 self.arena.car_body_id(car).expect("current car index")
             }
         };
-        let mut pairs: Vec<_> = extract
-            .pair_order
-            .into_iter()
-            .filter(|&(a, b)| {
-                native_body_layout || a == ReplayBodyRef::Ball || b == ReplayBodyRef::Ball
-            })
-            .map(|(a, b)| (resolve(a), resolve(b)))
-            .collect();
-        let restore_pairs = pairs.len() > 1;
-        if restore_pairs || !extract.state.is_empty() || !extract.world_slots.is_empty() {
-            let bounds = if native_body_layout {
-                native_proxy_bounds(row, &available)
-            } else {
-                None
-            };
-            let bounds = bounds.map(|bounds| {
+        let mut pairs = Vec::with_capacity(extract.pair_order.len());
+        let mut dynamic_pairs = Vec::new();
+        for (a, b) in extract.pair_order {
+            match (a, b) {
+                (Dynamic(a), Dynamic(b))
+                    if native_body_layout
+                        || a == ReplayBodyRef::Ball
+                        || b == ReplayBodyRef::Ball =>
+                {
+                    let pair = (resolve(a), resolve(b));
+                    pairs.push(pair);
+                    dynamic_pairs.push(pair);
+                }
+                (Dynamic(body), World { min, max }) | (World { min, max }, Dynamic(body))
+                    if native_body_layout =>
+                {
+                    if let Some(world) =
+                        collision::resolve_captured_world_body(&self.arena, min, max)
+                    {
+                        pairs.push((resolve(body), world));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // An empty dispatcher can still have stored bounds. Restore them so
+        // the next sweep starts from the checkpoint, not the spawn bounds.
+        let bounds = native_body_layout
+            .then(|| native_proxy_bounds(row, &available))
+            .flatten()
+            .map(|bounds| {
                 bounds
                     .into_iter()
                     .map(|(body, min, max)| BroadphaseBounds {
@@ -874,11 +891,12 @@ impl V3Backend {
                     })
                     .collect::<Vec<_>>()
             });
-            if !bounds.is_some_and(|bounds| self.arena.restore_broadphase_bounds(&bounds)) {
-                self.arena.refresh_collision_bounds();
-            }
+        if !bounds.is_some_and(|bounds| self.arena.restore_broadphase_bounds(&bounds))
+            && (pairs.len() > 1 || !extract.state.is_empty() || !extract.world_slots.is_empty())
+        {
+            self.arena.refresh_collision_bounds();
         }
-        if rocketsim_test::replay::collision::apply_seed(
+        if collision::apply_seed(
             &mut self.arena,
             &self.car_ids,
             &extract.state,
@@ -892,16 +910,22 @@ impl V3Backend {
         if extract.summary.native_manifolds == 0 {
             self.arena.preserve_checkpoint_contact_order();
         }
-        if !restore_pairs {
+        if pairs.len() < 2 || self.arena.restore_retained_pair_order(&pairs) || !native_body_layout
+        {
             return;
         }
-        if !self.arena.restore_retained_pair_order(&pairs) && native_body_layout {
-            // A car pair can leave the broadphase during the bounds refresh.
-            // If it does, still restore the ball pairs when they are present.
-            pairs.retain(|&(a, b)| a == ball || b == ball);
-            if pairs.len() > 1 {
-                self.arena.restore_retained_pair_order(&pairs);
-            }
+        // A captured pair can be absent after the bounds update. Keep the
+        // dynamic pair order if a world pair is absent. If a car pair is
+        // absent, keep the ball–car pair order when possible.
+        if dynamic_pairs.len() < 2
+            || (dynamic_pairs.len() < pairs.len()
+                && self.arena.restore_retained_pair_order(&dynamic_pairs))
+        {
+            return;
+        }
+        dynamic_pairs.retain(|&(a, b)| a == ball || b == ball);
+        if dynamic_pairs.len() > 1 {
+            self.arena.restore_retained_pair_order(&dynamic_pairs);
         }
     }
 

@@ -1499,6 +1499,9 @@ mod tests {
             ("veai_3v3_320s_rl278.rlpr.zst", 17186), // The ceiling point uses a different local frame.
             ("wisp_3v3_300s.rlpr.zst", 23323), // An empty goal-floor manifold affects island order.
             ("ripple_3v3_600s_rl278.rlpr.zst", 40773), // A jump that ends on the ground stays blocked.
+            ("ripple_3v3_600s_rl278.rlpr.zst", 41857), // An empty checkpoint still has stored bounds.
+            ("partycannon_3v3_300s.rlpr.zst", 21691), // Two retiring world pairs change manifold order.
+            ("ripple_3v3_600s_rl278.rlpr.zst", 35693), // Ball contacts depend on the retained pair order.
         ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("recordings")

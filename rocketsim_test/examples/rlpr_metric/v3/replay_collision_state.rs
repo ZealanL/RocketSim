@@ -19,8 +19,9 @@
 //!   not contain them.
 //! - Contact friction and restitution. RocketSim rebuilds them from the
 //!   coefficients for each pair of bodies.
-//! - Broadphase edges and pairs. The RocketSim broadphase keeps its own edge
-//!   order and pair array.
+//! - Broadphase edges and pair membership. The RocketSim broadphase keeps its
+//!   own edges and pairs. The restore can order existing pairs from a verified
+//!   seed without adding pairs.
 //!
 //! A verified handles section can restore relative dynamic proxy order. The
 //! restore uses the recorded IDs as sort keys only. It does not write them into
@@ -154,8 +155,22 @@ pub struct CollisionReplayExtract {
     pub summary: CollisionReplaySummary,
     /// Slots for verified world pairs, in dispatcher order.
     pub world_slots: Vec<SeedWorldSlot>,
-    /// Dispatched dynamic pairs in captured broadphase order.
-    pub pair_order: Vec<(ReplayBodyRef, ReplayBodyRef)>,
+    /// Dispatched pairs in captured broadphase order. Each has a dynamic body.
+    pub pair_order: Vec<(CapturedPairBody, CapturedPairBody)>,
+}
+
+/// One side of a captured broadphase pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CapturedPairBody {
+    /// The ball or an available car.
+    Dynamic(ReplayBodyRef),
+    /// A Soccar static body with unique captured bounds.
+    World {
+        /// Captured AABB minimum, in Bullet units.
+        min: Vec3A,
+        /// Captured AABB maximum, in Bullet units.
+        max: Vec3A,
+    },
 }
 
 fn verified_seed_snapshot(tick: &TickRecord, sections: u16) -> Option<&CollisionSnapshot> {
@@ -585,6 +600,38 @@ fn world_pair<'a>(
     }
 }
 
+/// Read bounds that identify one Soccar static body in the capture.
+fn unique_captured_world_bounds(
+    world: &CollisionBody,
+    bodies: &[CollisionBody],
+) -> Option<(Vec3A, Vec3A, Option<SoccarPlane>)> {
+    if world.role != CollisionBodyRole::WorldStatic {
+        return None;
+    }
+    let min = Vec3A::from_array(world.stored_aabb_min);
+    let max = Vec3A::from_array(world.stored_aabb_max);
+    let plane = SoccarPlane::from_captured_bounds(min, max);
+    if plane.is_none() && !is_soccar_world_mesh_aabb(min, max) {
+        return None;
+    }
+    let duplicate = bodies.iter().any(|other| {
+        other.role == CollisionBodyRole::WorldStatic
+            && !std::ptr::eq(other, world)
+            && match plane {
+                Some(plane) => SoccarPlane::from_captured_bounds(
+                    other.stored_aabb_min.into(),
+                    other.stored_aabb_max.into(),
+                )
+                .is_some_and(|other| other.matches(plane)),
+                None => {
+                    other.stored_aabb_min == world.stored_aabb_min
+                        && other.stored_aabb_max == world.stored_aabb_max
+                }
+            }
+    });
+    (!duplicate).then_some((min, max, plane))
+}
+
 /// Map a verified world pair with a unique mesh bound or plane face.
 fn seed_world_pair(
     (dynamic, world, dynamic_is_body0): (ReplayBodyRef, &CollisionBody, bool),
@@ -592,38 +639,20 @@ fn seed_world_pair(
     record: &CollisionManifold,
     manifold_index: usize,
 ) -> Option<SeedWorldPair> {
-    let aabb_min = Vec3A::from_array(world.stored_aabb_min);
-    let aabb_max = Vec3A::from_array(world.stored_aabb_max);
-    let mut other_bodies = bodies.iter().filter(|&other| {
-        other.role == CollisionBodyRole::WorldStatic && !std::ptr::eq(other, world)
-    });
-    if let Some(plane) = SoccarPlane::from_captured_bounds(aabb_min, aabb_max) {
-        let duplicate = other_bodies.any(|other| {
-            SoccarPlane::from_captured_bounds(
-                Vec3A::from_array(other.stored_aabb_min),
-                Vec3A::from_array(other.stored_aabb_max),
-            )
-            .is_some_and(|other_plane| other_plane.matches(plane))
-        });
-        return (!duplicate).then_some(SeedWorldPair::Plane {
+    let (aabb_min, aabb_max, plane) = unique_captured_world_bounds(world, bodies)?;
+    let points = static_points(record, manifold_index, dynamic_is_body0);
+    Some(match plane {
+        Some(plane) => SeedWorldPair::Plane {
             dynamic,
             plane,
-            points: static_points(record, manifold_index, dynamic_is_body0),
-        });
-    }
-    if !is_soccar_world_mesh_aabb(aabb_min, aabb_max)
-        || other_bodies.any(|other| {
-            other.stored_aabb_min == world.stored_aabb_min
-                && other.stored_aabb_max == world.stored_aabb_max
-        })
-    {
-        return None;
-    }
-    Some(SeedWorldPair::Mesh {
-        dynamic,
-        aabb_min,
-        aabb_max,
-        points: static_points(record, manifold_index, dynamic_is_body0),
+            points,
+        },
+        None => SeedWorldPair::Mesh {
+            dynamic,
+            aabb_min,
+            aabb_max,
+            points,
+        },
     })
 }
 
@@ -853,33 +882,34 @@ pub fn extract(
             .as_ref()
             .filter(|section| section_ok(&section.report))
     {
+        let client = |proxy, index| {
+            captured_pair_body(&entries, car_available, &bodies.records, proxy, index)
+        };
         for record in &pairs.records {
             if !record.algorithm_present {
                 continue;
             }
-            let (Ok(client0), Ok(client1)) = (
-                lookup(&entries, record.client0_catalog_index),
-                lookup(&entries, record.client1_catalog_index),
+            let (Some(a), Some(b)) = (
+                client(record.proxy0_unique_id, record.client0_catalog_index),
+                client(record.proxy1_unique_id, record.client1_catalog_index),
             ) else {
                 continue;
             };
-            let (MapResult::Mapped(body0), MapResult::Mapped(body1)) = (
-                map_body(client0, car_available),
-                map_body(client1, car_available),
-            ) else {
+            if matches!(
+                (a, b),
+                (
+                    CapturedPairBody::World { .. },
+                    CapturedPairBody::World { .. }
+                )
+            ) {
                 continue;
-            };
-            let pair = if pair_key(body0) <= pair_key(body1) {
-                (body0, body1)
-            } else {
-                (body1, body0)
-            };
-            if body0 == body1 || pair_order.contains(&pair) {
+            }
+            if a == b || pair_order.contains(&(a, b)) || pair_order.contains(&(b, a)) {
                 // An invalid pair leaves no verified order to restore.
                 pair_order.clear();
                 break;
             }
-            pair_order.push(pair);
+            pair_order.push((a, b));
         }
     }
 
@@ -892,6 +922,34 @@ pub fn extract(
             .collect(),
         pair_order,
     })
+}
+
+/// Resolve a proxy ID only when it names one body and its catalog index agrees.
+fn captured_pair_body(
+    entries: &[(i32, CatalogBody)],
+    car_available: &[bool],
+    bodies: &[CollisionBody],
+    proxy_id: i32,
+    index: i32,
+) -> Option<CapturedPairBody> {
+    if proxy_id <= 0 {
+        return None;
+    }
+    let mut matching = bodies
+        .iter()
+        .filter(|body| body.has_broadphase_handle && body.broadphase_unique_id == proxy_id);
+    let body = matching.next()?;
+    if body.catalog_index != index || matching.next().is_some() {
+        return None;
+    }
+    match map_body(lookup(entries, index).ok()?, car_available) {
+        MapResult::Mapped(dynamic) => Some(CapturedPairBody::Dynamic(dynamic)),
+        MapResult::Unmappable => {
+            let (min, max, _) = unique_captured_world_bounds(body, bodies)?;
+            Some(CapturedPairBody::World { min, max })
+        }
+        MapResult::Unavailable => None,
+    }
 }
 
 /// Read the car availability flags of one row.

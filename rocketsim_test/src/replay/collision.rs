@@ -964,6 +964,22 @@ fn unique_world_mesh(
     Ok(found)
 }
 
+/// Resolve a captured static AABB to one Soccar arena body.
+///
+/// `min` and `max` use Bullet units. Returns `None` when the arena is not
+/// Soccar or the plane or mesh match is missing or ambiguous.
+#[must_use]
+pub fn resolve_captured_world_body(arena: &Arena, min: Vec3A, max: Vec3A) -> Option<BodyId> {
+    if arena.game_mode() != rocketsim::GameMode::Soccar {
+        return None;
+    }
+    if let Some(plane) = SoccarPlane::from_captured_bounds(min, max) {
+        unique_soccar_plane(arena, plane).ok().flatten()
+    } else {
+        unique_world_mesh(arena, min, max).ok().flatten()
+    }
+}
+
 /// Order a body pair for lookup and comparison.
 fn ordered_pair(body0: BodyId, body1: BodyId) -> (BodyId, BodyId) {
     if body0 <= body1 {
