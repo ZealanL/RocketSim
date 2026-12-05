@@ -28,10 +28,10 @@
 //!
 //! - broadphase handles, edge arrays, and the pair array. The RocketSim
 //!   broadphase has its own handle allocator and its own pair order.
-//! - points on static world bodies outside verified Soccar mesh slots.
-//!   [`apply_seed`] can restore points for a car or ball against a mesh when
-//!   the mesh local frame rebuilds every captured witness. A half-space slot
-//!   has no imported point.
+//! - points on static world bodies outside verified Soccar plane and mesh
+//!   slots. [`apply_seed`] keeps a static anchor when it rebuilds the captured
+//!   world point. On a matched plane, the restore can instead convert a
+//!   captured point on the plane face to the RocketSim body frame.
 //! - the solver warm-start impulse of each point. A replay does not store it.
 //!   A restored point starts at zero, the value that RocketSim also gives to
 //!   a new point.
@@ -57,9 +57,9 @@
 //! A new pair is appended. An empty replay clears all owned contact points.
 //!
 //! World contacts are not owned. A seed can reserve an empty world slot so the
-//! first dispatch keeps the native order. A mesh slot can also hold validated
-//! points for a car or ball. A half-space slot has no imported point. The
-//! solver uses the indices to order contacts in the same island.
+//! first dispatch keeps the native order. A plane or mesh slot can also hold
+//! validated points. The solver uses the indices to order contacts in the
+//! same island.
 //!
 //! A fresh dispatch fixes the order of the two bodies. A ball and car
 //! manifold is `(car, ball)`. A car and car manifold follows the broadphase
@@ -92,16 +92,11 @@
 //!
 //! # Seed order
 //!
-//! Native can keep a world half-space manifold even while a body sleeps. A
-//! fresh arena has no such manifold. [`apply_seed`] can insert an empty slot
-//! in dispatcher order. Collision detection can fill it in place without
-//! changing the solve order. The half-space slot has no recorded contact
-//! points.
-//!
-//! The same rule applies to a Soccar mesh body with one unique AABB. Skip an
-//! slot if it does not match exactly one arena body. A mesh slot can restore
-//! its captured points when every static local anchor rebuilds the captured
-//! world witness. The restore keeps the empty slot when a point is unsupported.
+//! The game can keep a world manifold even while a body sleeps. A fresh
+//! arena has no such manifold. [`apply_seed`] can insert the slot in
+//! dispatcher order. Collision detection can fill it without changing the
+//! solve order. Skip a slot if it does not match exactly one arena body.
+//! Keep the slot empty when a point is unsupported.
 //!
 //! Use [`CollisionReplayReport`] to read the cleared and written counts.
 
@@ -121,8 +116,8 @@ const THRESHOLD_TOLERANCE_BT: f32 = 1.0e-6;
 /// the same witness rebuilt from the static local anchor, in Bullet units.
 ///
 /// A static body does not move, so this difference measures the local frame
-/// match. A goal mesh uses its restored local frame. Other meshes use the
-/// identity frame.
+/// match. The same tolerance checks whether a captured point is on a plane
+/// face before conversion to the RocketSim body frame.
 const STATIC_POINT_WITNESS_TOL_BT: f32 = 1.0e-3;
 
 /// Extra margin for the local-anchor containment check, in Bullet units.
@@ -233,11 +228,11 @@ impl CollisionReplayState {
 pub struct SeedWorldSlot {
     /// Number of covered dynamic manifolds that precede this slot.
     pub before: usize,
-    /// The qualifying world pair. A mesh pair can carry validated points.
+    /// The qualifying world pair, with points when available.
     pub pair: SeedWorldPair,
 }
 
-/// The finite face of one Soccar world half-space.
+/// The finite face of one Soccar world plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HalfSpaceFace {
     /// The captured minimum bound holds the exact face.
@@ -246,27 +241,28 @@ pub enum HalfSpaceFace {
     Max,
 }
 
-/// One axis-aligned Soccar world half-space from captured bounds.
+/// One axis-aligned Soccar world plane from captured bounds.
 ///
-/// The exact face comes from the finite bound. An open bound uses the native
-/// half-space extent. The two tangential bounds must cross the arena center.
-/// That condition excludes the bounded goal floors.
+/// The finite bound gives the exact face. The opposite bound is open.
+/// A bounded goal floor also uses its center along the two remaining axes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SoccarHalfSpace {
+pub struct SoccarPlane {
     /// Axis index. `0` is X, `1` is Y, and `2` is Z.
     pub axis: u8,
     /// Bound that holds the exact face.
     pub face: HalfSpaceFace,
     /// Exact face coordinate, in Bullet units.
     pub coordinate: f32,
+    /// Center of the bounded plane in Bullet units, in cyclic axis order.
+    /// For a Z plane the order is X, then Y. A main arena plane has no center.
+    pub bounded_center: Option<[f32; 2]>,
 }
 
-impl SoccarHalfSpace {
-    /// Read the half-space signature of one captured world static.
+impl SoccarPlane {
+    /// Read the plane signature of one captured world static.
     ///
-    /// Returns `None` when the bounds are not one Soccar half-space. A mesh
-    /// panel has no open bound. A bounded goal floor has a tangential bound
-    /// that misses the arena center. Two possible axes are also refused.
+    /// Returns `None` unless one axis has an open bound and a finite face.
+    /// A bounded plane also needs finite bounds along the other two axes.
     #[must_use]
     pub fn from_captured_bounds(min: Vec3A, max: Vec3A) -> Option<Self> {
         if !min.is_finite() || !max.is_finite() || !min.cmple(max).all() {
@@ -290,13 +286,20 @@ impl SoccarHalfSpace {
                 continue;
             }
 
-            let tangent = [(axis + 1) % 3, (axis + 2) % 3];
-            if !tangent
+            let tangents = [(axis + 1) % 3, (axis + 2) % 3];
+            let bounded_center = if tangents
                 .iter()
                 .all(|&other| min[other] < 0.0 && max[other] > 0.0)
             {
-                continue;
-            }
+                None
+            } else {
+                if tangents.iter().any(|&other| {
+                    min[other].abs().max(max[other].abs()) > SOCCAR_WORLD_MESH_MAX_ABS_BT
+                }) {
+                    continue;
+                }
+                Some(tangents.map(|other| min[other].midpoint(max[other])))
+            };
 
             if found.is_some() {
                 return None;
@@ -305,38 +308,45 @@ impl SoccarHalfSpace {
                 axis: u8::try_from(axis).ok()?,
                 face,
                 coordinate,
+                bounded_center,
             });
         }
         found
     }
 
-    /// True when two signatures name the same face within float tolerance.
+    /// True when the face and, if bounded, the center match within tolerance.
     #[must_use]
     pub fn matches(self, other: Self) -> bool {
         self.axis == other.axis
             && self.face == other.face
             && (self.coordinate - other.coordinate).abs() <= SOCCAR_WORLD_MATCH_TOL_BT
+            && match (self.bounded_center, other.bounded_center) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a
+                    .into_iter()
+                    .zip(b)
+                    .all(|(x, y)| (x - y).abs() <= SOCCAR_WORLD_MATCH_TOL_BT),
+                _ => false,
+            }
     }
 }
 
 /// A world pair that can reserve a manifold slot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SeedWorldPair {
-    /// A Soccar world half-space.
+    /// A Soccar world plane, including a bounded goal floor.
     ///
-    /// `dynamic` is the ball or the car on the other side. The static body is
-    /// found by the exact face and axis. The call skips the slot when the
-    /// match is not unique.
-    HalfSpace {
+    /// The restore skips the slot when the plane signature is not unique.
+    Plane {
         /// The ball or the car body of the pair.
         dynamic: ReplayBodyRef,
-        /// Captured half-space signature.
-        half_space: SoccarHalfSpace,
-        /// Captured points in `(dynamic, half-space)` order.
+        /// Captured plane signature.
+        plane: SoccarPlane,
+        /// Captured points in `(dynamic, plane)` order.
         ///
         /// The list is empty for a pair without a verified point mask. The
-        /// restore writes a point only when its static local anchor rebuilds
-        /// the captured world witness.
+        /// restore can convert a captured world point on the plane face when
+        /// its local anchor uses a different frame.
         points: Vec<CollisionReplayPoint>,
     },
     /// A Soccar static mesh body.
@@ -756,12 +766,12 @@ fn fresh_thresholds(body0: &BodyInfo, body1: &BodyInfo) -> (f32, f32) {
     )
 }
 
-/// Read the arena half-space that one body presents, if any.
-fn arena_half_space(info: &BodyInfo) -> Option<SoccarHalfSpace> {
+/// Read the Soccar plane signature of one arena body, if any.
+fn arena_plane(info: &BodyInfo) -> Option<SoccarPlane> {
     if info.kind != UserInfoType::None {
         return None;
     }
-    let mut signature = SoccarHalfSpace::from_captured_bounds(info.aabb.min, info.aabb.max)?;
+    let mut signature = SoccarPlane::from_captured_bounds(info.aabb.min, info.aabb.max)?;
     let axis = usize::from(signature.axis);
     let open = match signature.face {
         HalfSpaceFace::Min => info.aabb.max[axis] == f32::MAX,
@@ -773,14 +783,14 @@ fn arena_half_space(info: &BodyInfo) -> Option<SoccarHalfSpace> {
     open.then_some(signature)
 }
 
-/// The unique arena half-space body for one captured signature.
-fn unique_soccar_half_space(
+/// The unique arena plane body for one captured signature.
+fn unique_soccar_plane(
     arena: &Arena,
-    wanted: SoccarHalfSpace,
+    wanted: SoccarPlane,
 ) -> Result<Option<BodyId>, CollisionReplayError> {
     let mut found = None;
     for body in arena.physics_body_ids() {
-        let Some(candidate) = arena_half_space(&body_info(arena, body)?) else {
+        let Some(candidate) = arena_plane(&body_info(arena, body)?) else {
             continue;
         };
         if !candidate.matches(wanted) {
@@ -820,6 +830,7 @@ fn static_world_manifold(
     dynamic: BodyId,
     world: BodyId,
     points: &[CollisionReplayPoint],
+    plane: Option<SoccarPlane>,
 ) -> Result<Option<ContactManifold>, CollisionReplayError> {
     if points.is_empty() || points.len() > MAX_CONTACT_POINTS {
         return Ok(None);
@@ -847,21 +858,36 @@ fn static_world_manifold(
         if !point.is_finite() || !point.normal_world_on_b.is_normalized() {
             return Ok(None);
         }
-        // A static body does not move. Its local anchor must rebuild the
-        // captured witness. Reject a local frame that does not match.
-        if world_info
+        let witness = point.position_world_on_b;
+        let local_b = if world_info
             .world_point(point.local_point_b)
-            .distance(point.position_world_on_b)
-            > STATIC_POINT_WITNESS_TOL_BT
+            .distance(witness)
+            <= STATIC_POINT_WITNESS_TOL_BT
         {
-            return Ok(None);
-        }
-        if local_point_overshoot(&world_info, point.local_point_b, margin) > 0.0 {
+            point.local_point_b
+        } else {
+            // A static witness does not become stale. A plane can use it even
+            // when the native local frame differs. An AABB alone does not
+            // verify the mesh surface, so keep the local-frame check for meshes.
+            let Some(plane) = plane else { return Ok(None) };
+            let axis = usize::from(plane.axis);
+            let origin = world_info.world_transform.translation;
+            if (witness[axis] - origin[axis]).abs() > STATIC_POINT_WITNESS_TOL_BT {
+                return Ok(None);
+            }
+            // Soccar planes use an identity body basis, including the ceiling.
+            let local_b = witness - origin;
+            if world_info.world_point(local_b).distance(witness) > STATIC_POINT_WITNESS_TOL_BT {
+                return Ok(None);
+            }
+            local_b
+        };
+        if local_point_overshoot(&world_info, local_b, margin) > 0.0 {
             return Ok(None);
         }
         built.push(ContactPoint {
             local_point_a: point.local_point_a,
-            local_point_b: point.local_point_b,
+            local_point_b: local_b,
             pos_world_on_a: point.position_world_on_a,
             pos_world_on_b: point.position_world_on_b,
             normal_world_on_b: point.normal_world_on_b,
@@ -1171,8 +1197,8 @@ pub fn apply(
 ///
 /// Pass slots from a verified capture only. The arena must be Soccar and have
 /// no retained manifolds to use the slots. Skip a slot without a unique match.
-/// Keep input order for slots with the same insertion index. A half-space or
-/// mesh slot can write validated points for a car or ball. The restore writes a
+/// Keep input order for slots with the same insertion index. A plane or mesh
+/// slot can write validated points for a car or ball. The restore writes a
 /// point only when its static local anchor rebuilds the captured world witness.
 /// The report counts the static points separately from the covered dynamic
 /// manifolds.
@@ -1233,15 +1259,16 @@ pub fn apply_seed(
         slots.sort_by_key(|slot| slot.before);
         for slot in slots {
             let before = slot.before;
-            let (dynamic, world, points): (_, _, &[CollisionReplayPoint]) = match &slot.pair {
-                SeedWorldPair::HalfSpace {
+            let (dynamic, world, points, plane) = match &slot.pair {
+                SeedWorldPair::Plane {
                     dynamic,
-                    half_space,
+                    plane,
                     points,
                 } => (
                     universe.body_id(*dynamic),
-                    unique_soccar_half_space(arena, *half_space)?,
+                    unique_soccar_plane(arena, *plane)?,
                     points.as_slice(),
+                    Some(*plane),
                 ),
                 SeedWorldPair::Mesh {
                     dynamic,
@@ -1252,6 +1279,7 @@ pub fn apply_seed(
                     universe.body_id(*dynamic),
                     unique_world_mesh(arena, *aabb_min, *aabb_max)?,
                     points.as_slice(),
+                    None,
                 ),
             };
             let (Some(dynamic), Some(world)) = (dynamic, world) else {
@@ -1261,7 +1289,7 @@ pub fn apply_seed(
             let manifold = if points.is_empty() {
                 empty_world_manifold(arena, dynamic, world)?
             } else {
-                match static_world_manifold(arena, dynamic, world, points)? {
+                match static_world_manifold(arena, dynamic, world, points, plane)? {
                     Some(manifold) => {
                         report.static_manifolds_installed += 1;
                         report.static_points_installed += manifold.points.len();
@@ -2155,12 +2183,13 @@ mod tests {
                 &state,
                 &[SeedWorldSlot {
                     before: 2,
-                    pair: SeedWorldPair::HalfSpace {
+                    pair: SeedWorldPair::Plane {
                         dynamic: ReplayBodyRef::Ball,
-                        half_space: SoccarHalfSpace {
+                        plane: SoccarPlane {
                             axis: 2,
                             face: HalfSpaceFace::Max,
                             coordinate: 0.0,
+                            bounded_center: None,
                         },
                         points: Vec::new(),
                     },
@@ -2179,12 +2208,13 @@ mod tests {
             &state,
             &[SeedWorldSlot {
                 before: 0,
-                pair: SeedWorldPair::HalfSpace {
+                pair: SeedWorldPair::Plane {
                     dynamic: ReplayBodyRef::Ball,
-                    half_space: SoccarHalfSpace {
+                    plane: SoccarPlane {
                         axis: 2,
                         face: HalfSpaceFace::Max,
                         coordinate: 0.0,
+                        bounded_center: None,
                     },
                     points: Vec::new(),
                 },
@@ -2198,25 +2228,27 @@ mod tests {
     }
 
     #[test]
-    fn half_space_signature_uses_finite_face_and_midfield_spans() {
+    fn plane_signature_uses_the_finite_face_and_separates_the_goal_floors() {
         let signature = |min: [f32; 3], max: [f32; 3]| {
-            SoccarHalfSpace::from_captured_bounds(Vec3A::from(min), Vec3A::from(max))
+            SoccarPlane::from_captured_bounds(Vec3A::from(min), Vec3A::from(max))
         };
 
         assert_eq!(
             signature([-87.0, -124.0, -1.0e18], [87.0, 124.0, 0.0]),
-            Some(SoccarHalfSpace {
+            Some(SoccarPlane {
                 axis: 2,
                 face: HalfSpaceFace::Max,
                 coordinate: 0.0,
+                bounded_center: None,
             })
         );
         assert_eq!(
             signature([-87.0, -124.0, 40.959988], [87.0, 124.0, 1.0e18]),
-            Some(SoccarHalfSpace {
+            Some(SoccarPlane {
                 axis: 2,
                 face: HalfSpaceFace::Min,
                 coordinate: 40.959988,
+                bounded_center: None,
             })
         );
         assert_eq!(
@@ -2224,10 +2256,11 @@ mod tests {
                 [81.91999, -124.518394, -1.7881393e11],
                 [9.999999e17, 124.518394, 44.743675]
             ),
-            Some(SoccarHalfSpace {
+            Some(SoccarPlane {
                 axis: 0,
                 face: HalfSpaceFace::Min,
                 coordinate: 81.91999,
+                bounded_center: None,
             })
         );
         assert_eq!(
@@ -2235,18 +2268,20 @@ mod tests {
                 [-1.0e18, -124.518394, -5.0636787],
                 [-81.92, 124.518394, 44.74368]
             ),
-            Some(SoccarHalfSpace {
+            Some(SoccarPlane {
                 axis: 0,
                 face: HalfSpaceFace::Max,
                 coordinate: -81.92,
+                bounded_center: None,
             })
         );
 
-        // A goal floor misses the arena center on its bounded Y axis.
-        assert_eq!(
-            signature([-18.0, -121.0, -1.0e18], [18.0, -102.0, 0.0]),
-            None
-        );
+        let main = signature([-87.0, -124.0, -1.0e18], [87.0, 124.0, 0.0]).unwrap();
+        let negative_goal = signature([-18.0, -121.0, -1.0e18], [18.0, -102.0, 0.0]).unwrap();
+        let positive_goal = signature([-18.0, 102.0, -1.0e18], [18.0, 121.0, 0.0]).unwrap();
+        assert!(!main.matches(negative_goal));
+        assert!(!main.matches(positive_goal));
+        assert!(!negative_goal.matches(positive_goal));
         // A finite mesh panel has no open bound.
         assert_eq!(signature([48.0, 66.0, -0.2], [82.0, 102.0, 41.0]), None);
         // Two possible half-space axes are ambiguous.

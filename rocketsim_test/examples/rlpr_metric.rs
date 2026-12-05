@@ -1427,6 +1427,55 @@ mod tests {
     }
 
     #[test]
+    fn replays_120_ticks_from_contact_and_jump_seeds() {
+        const STEPS: usize = 120;
+        let args = Args::parse_from([
+            "rlpr_metric",
+            "--from-first-kickoff",
+            "--segment-ticks",
+            "120",
+        ]);
+        v3::init();
+        for (filename, seed) in [
+            ("veai_3v3_320s_rl278.rlpr.zst", 17186), // The ceiling point uses a different local frame.
+            ("wisp_3v3_300s.rlpr.zst", 23323), // An empty goal-floor manifold affects island order.
+            ("ripple_3v3_600s_rl278.rlpr.zst", 40773), // A jump that ends on the ground stays blocked.
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("recordings")
+                .join(filename);
+            let mut recording = Recording::from_v12_file(&path).unwrap();
+            let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
+            recording.ticks.truncate(seed + STEPS + 1);
+            let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
+
+            // Start at the checkpoint under test, not at a corpus window boundary.
+            let into_seed = plan.select_step_window(seed).unwrap();
+            let into_end = plan.select_step_window(seed + STEPS).unwrap();
+            assert_eq!(into_seed.run_start, into_end.run_start, "{filename}");
+            assert_eq!(into_end.end - into_seed.end, STEPS, "{filename}");
+            let window = Window {
+                run_start: into_seed.run_start,
+                seed: into_seed.end,
+                end: into_end.end,
+            };
+
+            let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
+            let windows = from_ref(&window);
+            confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
+            confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
+            confirm_contact_bumps(&args, &roster, &plan, windows, &mut history);
+            let result =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(
+                result.steps.frames.exact, STEPS,
+                "{filename} seed {seed}: {:?}",
+                result.steps
+            );
+        }
+    }
+
+    #[test]
     fn replays_simultaneous_and_recent_ball_hits() {
         let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
         v3::init();

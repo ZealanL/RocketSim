@@ -279,9 +279,8 @@ impl Car {
         self.state = *state;
         self.seeded_world_wheels = None;
 
-        // A state set starts a fresh jump timer and block from the supplied
-        // jump flags, as an imported state does.
-        self.state.cache.jump_inactive = if state.is_jumping || state.has_jumped {
+        // Held ticks are not inactive time. Count only ticks after jump hold.
+        self.state.cache.jump_inactive = if state.has_jumped && !state.is_jumping {
             state.jump_ticks as f32 * TICK_TIME
         } else {
             0.0

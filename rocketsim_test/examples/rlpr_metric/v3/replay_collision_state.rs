@@ -8,11 +8,10 @@
 //! - the retained points of that manifold, in stored dispatcher order.
 //!
 //! A capture does not identify most static shapes or their triangles. The
-//! extractor keeps a Soccar half-space with one exact face and a Soccar mesh
-//! with one unique AABB as world slots. A mesh slot can carry captured points
-//! for the car or ball in `(dynamic, mesh)` order. The seed writes a point only
-//! when the static local anchor rebuilds the captured world witness. Other
-//! static points stay out of the restore.
+//! extractor keeps world slots for uniquely matched Soccar planes and meshes.
+//! A slot can carry captured points in `(dynamic, static)` order. The seed
+//! checks each static anchor against the captured world point. If a plane
+//! uses a different local frame, the restore can convert the world point.
 //!
 //! # Fields that the restore does not carry
 //!
@@ -68,7 +67,7 @@ use glam::Vec3A;
 use rocketsim_test::{
     replay::collision::{
         CollisionReplayManifold, CollisionReplayPoint, CollisionReplayState, ReplayBodyRef,
-        SeedWorldPair, SeedWorldSlot, SoccarHalfSpace, is_soccar_world_mesh_aabb,
+        SeedWorldPair, SeedWorldSlot, SoccarPlane, is_soccar_world_mesh_aabb,
     },
     rlpr::{
         CollisionBody, CollisionBodyRole, CollisionLayoutId, CollisionManifold,
@@ -598,17 +597,17 @@ fn seed_world_pair(
     let mut other_bodies = bodies.iter().filter(|&other| {
         other.role == CollisionBodyRole::WorldStatic && !std::ptr::eq(other, world)
     });
-    if let Some(half_space) = SoccarHalfSpace::from_captured_bounds(aabb_min, aabb_max) {
+    if let Some(plane) = SoccarPlane::from_captured_bounds(aabb_min, aabb_max) {
         let duplicate = other_bodies.any(|other| {
-            SoccarHalfSpace::from_captured_bounds(
+            SoccarPlane::from_captured_bounds(
                 Vec3A::from_array(other.stored_aabb_min),
                 Vec3A::from_array(other.stored_aabb_max),
             )
-            .is_some_and(|other_half| other_half.matches(half_space))
+            .is_some_and(|other_plane| other_plane.matches(plane))
         });
-        return (!duplicate).then_some(SeedWorldPair::HalfSpace {
+        return (!duplicate).then_some(SeedWorldPair::Plane {
             dynamic,
-            half_space,
+            plane,
             points: static_points(record, manifold_index, dynamic_is_body0),
         });
     }
@@ -1378,8 +1377,8 @@ mod tests {
     }
 
     #[test]
-    fn ball_floor_slot_uses_snapshot_index_and_stored_order() {
-        // Both floors share catalog index -1. Only the main floor reserves a slot.
+    fn ball_floor_slots_use_snapshot_index_and_stored_order() {
+        // The goal floor and main floor share catalog index -1.
         let capture = snapshot(
             vec![
                 body(1, CollisionBodyRole::Car, 0),
@@ -1389,7 +1388,7 @@ mod tests {
                 body(2, CollisionBodyRole::Car, 1),
             ],
             vec![
-                manifold_at(0, -1, 3, 1, vec![point(0.0)]),
+                manifold_at(0, -1, 3, 1, vec![]),
                 manifold_at(1, 2, 0, 4, vec![point(0.0)]),
                 manifold_at(-1, 0, 2, 3, vec![point(0.0)]),
                 manifold_at(2, 0, 4, 3, vec![point(0.0)]),
@@ -1400,30 +1399,46 @@ mod tests {
         assert_eq!(extract.state.manifolds.len(), 2);
         assert_eq!(
             extract.world_slots,
-            [SeedWorldSlot {
-                before: 1,
-                pair: SeedWorldPair::HalfSpace {
-                    dynamic: ReplayBodyRef::Ball,
-                    half_space: SoccarHalfSpace {
-                        axis: 2,
-                        face: HalfSpaceFace::Max,
-                        coordinate: 0.0,
+            [
+                SeedWorldSlot {
+                    before: 0,
+                    pair: SeedWorldPair::Plane {
+                        dynamic: ReplayBodyRef::Ball,
+                        plane: SoccarPlane {
+                            axis: 2,
+                            face: HalfSpaceFace::Max,
+                            coordinate: 0.0,
+                            bounded_center: Some([0.0, -111.5]),
+                        },
+                        points: Vec::new(),
                     },
-                    points: vec![CollisionReplayPoint {
-                        local_point_a: Vec3A::new(0.0, 0.0, 0.0),
-                        local_point_b: Vec3A::new(0.0, 0.0, 0.0),
-                        position_world_on_a: Vec3A::new(0.0, 0.0, 0.9),
-                        position_world_on_b: Vec3A::new(0.0, 0.0, 1.0),
-                        normal_world_on_b: Vec3A::new(-0.0, -0.0, -1.0),
-                        distance: -0.1,
-                    }],
                 },
-            }]
+                SeedWorldSlot {
+                    before: 1,
+                    pair: SeedWorldPair::Plane {
+                        dynamic: ReplayBodyRef::Ball,
+                        plane: SoccarPlane {
+                            axis: 2,
+                            face: HalfSpaceFace::Max,
+                            coordinate: 0.0,
+                            bounded_center: None,
+                        },
+                        points: vec![CollisionReplayPoint {
+                            local_point_a: Vec3A::ZERO,
+                            local_point_b: Vec3A::ZERO,
+                            position_world_on_a: Vec3A::new(0.0, 0.0, 0.9),
+                            position_world_on_b: Vec3A::new(0.0, 0.0, 1.0),
+                            normal_world_on_b: Vec3A::new(-0.0, -0.0, -1.0),
+                            distance: -0.1,
+                        }],
+                    },
+                },
+            ]
         );
     }
 
     #[test]
-    fn seed_half_space_uses_the_exact_face_and_skips_ambiguity() {
+    fn seed_plane_uses_the_exact_face_and_skips_ambiguity() {
         const WALL_MIN: [f32; 3] = [81.91999, -124.518394, -1.7881393e11];
         const WALL_MAX: [f32; 3] = [9.999999e17, 124.518394, 44.743675];
 
@@ -1439,12 +1454,13 @@ mod tests {
             extract(Some(&capture)).unwrap().world_slots,
             [SeedWorldSlot {
                 before: 0,
-                pair: SeedWorldPair::HalfSpace {
+                pair: SeedWorldPair::Plane {
                     dynamic: ReplayBodyRef::Car { slot: 0 },
-                    half_space: SoccarHalfSpace {
+                    plane: SoccarPlane {
                         axis: 0,
                         face: HalfSpaceFace::Min,
                         coordinate: 81.91999,
+                        bounded_center: None,
                     },
                     points: Vec::new(),
                 },
@@ -1452,27 +1468,18 @@ mod tests {
         );
 
         // A second world static with the same signature is ambiguous.
-        let duplicate = snapshot(
-            vec![
-                body(0, CollisionBodyRole::Car, 0),
-                static_body(WALL_MIN, WALL_MAX),
-                static_body(WALL_MIN, WALL_MAX),
-            ],
-            vec![manifold_at(0, -1, 0, 1, vec![])],
-            CollisionManifoldOrder::DispatcherStored,
-        );
-        assert!(extract(Some(&duplicate)).unwrap().world_slots.is_empty());
-
-        // A car and goal floor has no midfield tangential span.
-        let goal = snapshot(
-            vec![
-                body(0, CollisionBodyRole::Car, 0),
-                static_body(GOAL_FLOOR_MIN, GOAL_FLOOR_MAX),
-            ],
-            vec![manifold_at(0, -1, 0, 1, vec![])],
-            CollisionManifoldOrder::DispatcherStored,
-        );
-        assert!(extract(Some(&goal)).unwrap().world_slots.is_empty());
+        for (min, max) in [(WALL_MIN, WALL_MAX), (GOAL_FLOOR_MIN, GOAL_FLOOR_MAX)] {
+            let duplicate = snapshot(
+                vec![
+                    body(0, CollisionBodyRole::Car, 0),
+                    static_body(min, max),
+                    static_body(min, max),
+                ],
+                vec![manifold_at(0, -1, 0, 1, vec![])],
+                CollisionManifoldOrder::DispatcherStored,
+            );
+            assert!(extract(Some(&duplicate)).unwrap().world_slots.is_empty());
+        }
     }
 
     #[test]
@@ -1606,13 +1613,11 @@ mod tests {
     fn ball_floor_slot_needs_an_unambiguous_pair() {
         let ball = body(0, CollisionBodyRole::Ball, 0xFF);
         let floor = static_body(MAIN_FLOOR_MIN, MAIN_FLOOR_MAX);
-        let goal = static_body(GOAL_FLOOR_MIN, GOAL_FLOOR_MAX);
         let pair = manifold_at(0, -1, 0, 1, vec![]);
         let with_floor = || vec![ball.clone(), floor.clone()];
         let mut two_floors = with_floor();
         two_floors.push(floor.clone());
         for (label, bodies, manifolds) in [
-            ("goal only", vec![ball.clone(), goal], vec![pair.clone()]),
             ("two main floors", two_floors, vec![pair.clone()]),
             ("no manifold", with_floor(), vec![]),
             (

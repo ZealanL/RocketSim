@@ -1647,7 +1647,8 @@ impl Arena {
     /// velocity go through the physics units before the arena reports them.
     /// Resets the interpolation pose and clears cached impulses and
     /// accumulated velocities. Keeps the internal wheel contacts, the prior
-    /// sticky-force gate, and retained collision manifolds.
+    /// sticky-force gate, and retained collision manifolds. The inactive jump
+    /// timer starts at zero if jump hold is active.
     ///
     /// For replay corrections, use [`Arena::refresh_car_sticky_gate`] when
     /// the prior wheel-contact gate is unknown. For a far teleport, also

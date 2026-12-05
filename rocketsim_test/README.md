@@ -215,7 +215,8 @@ pickup near a pad boundary can occur a tick earlier or later than in the
 capture.
 
 An observed flip in the prefix can identify a completed flip. An unknown
-prefix cannot always distinguish it from a double jump.
+prefix cannot always distinguish it from a double jump. In v3, a seed with
+an active jump hold starts with zero inactive jump time.
 
 RocketSim v3 restores supported dynamic contact geometry and ball interpolation
 state. It uses verified seed handles to order the two bodies of a dynamic
@@ -240,13 +241,16 @@ seed body order when available. This does not change the contact solver or
 wheel update order.
 
 A verified Soccar seed can also restore manifold slots for the main floor,
-ceiling, side walls, and uniquely matched meshes. RocketSim v3 keeps those
-slots in the captured dispatcher order. The solver keeps the island sort
-order for these seeds. It skips the extra mesh ordering pass used without
-restored world slots. RocketSim v3 restores plane and mesh points only if
-the static local anchors rebuild the captured world points. The first bounds
-update removes a restored plane slot if the pair's bounds do not overlap.
-The next dispatch checks the points against the current body poses.
+goal floors, ceiling, side walls, and uniquely matched meshes. RocketSim v3
+keeps those slots in the captured dispatcher order. The solver keeps the
+island sort order for these seeds. It skips the extra mesh ordering pass
+used without restored world slots.
+
+A mesh point needs a local anchor that rebuilds the captured world point.
+If a plane uses a different local frame, v3 can convert a captured point on
+the verified plane face to the RocketSim body frame. The first bounds update
+removes a restored plane slot if the pair's bounds do not overlap. The next
+dispatch checks the points against the current body poses.
 
 With the captured body layout and a verified pair array, v3 restores the
 relative order of existing ball–car and car–car pairs. Otherwise, it can
