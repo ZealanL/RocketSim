@@ -19,9 +19,12 @@ use crate::{
             },
         },
         dynamics::rigid_body::RigidBody,
-        linear_math::{AffineExt, QuatExt},
+        linear_math::{AffineExt, QuatExt, basis_columns_from_quat},
     },
-    shared::bvh::Tree,
+    shared::{
+        bvh::Tree,
+        math::{cosf, sinf},
+    },
 };
 
 fn get_angle(edge_a: Vec3A, normal_a: Vec3A, normal_b: Vec3A) -> f32 {
@@ -226,9 +229,12 @@ fn clamp_normal(
     if (corrected_edge_angle < 0.0 && cur_angle < corrected_edge_angle)
         || (corrected_edge_angle >= 0.0 && cur_angle > corrected_edge_angle)
     {
-        let diff_angle = corrected_edge_angle - cur_angle;
-        let rotation = Quat::from_axis_angle_simd(edge.normalize(), diff_angle);
-        Some(rotation * local_contact_normal_on_b)
+        let half_angle = (corrected_edge_angle - cur_angle) * 0.5;
+        let scale = sinf(half_angle) / edge.length();
+        let rotation = Quat::from_vec4((edge * scale).extend(cosf(half_angle)));
+
+        // Bullet uses the quaternion basis here. Direct quaternion rotation rounds differently.
+        Some(basis_columns_from_quat(rotation) * local_contact_normal_on_b)
     } else {
         None
     }

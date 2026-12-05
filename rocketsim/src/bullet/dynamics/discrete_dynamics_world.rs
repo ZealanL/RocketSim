@@ -307,7 +307,12 @@ impl DiscreteDynamicsWorld {
         rb_idx
     }
 
-    fn predict_unconstraint_motion(&mut self, time_step: f32) {
+    /// Predict car bounds after jump and dodge impulses, but before wheel impulses.
+    pub(crate) fn predict_car_motion_before_wheels(&mut self, time_step: f32) {
+        self.predict_unconstrained_motion::<true>(time_step);
+    }
+
+    fn predict_unconstrained_motion<const CARS: bool>(&mut self, time_step: f32) {
         let gravity = Impulse::Linear(self.gravity * time_step);
         let ball_drag_pre_applied = self.ball_drag_pre_applied;
         let bodies = &mut self.collision_world.collision_objs;
@@ -322,8 +327,12 @@ impl DiscreteDynamicsWorld {
             let body = &mut bodies[body_idx];
             debug_assert!(!body.is_static_obj());
 
+            if (body.user_idx == UserInfoType::Car) != CARS {
+                continue;
+            }
+
             // Cars include gravity in their central force sum.
-            if body.user_idx != UserInfoType::Car && body.is_active() {
+            if !CARS && body.is_active() {
                 body.add_impulse(gravity, false, true);
             }
 
@@ -408,13 +417,15 @@ impl DiscreteDynamicsWorld {
         self.collision_world.dispatcher1.persistent_manifolds.len()
     }
 
+    /// Predict non-car bodies, then detect and solve contacts.
+    /// The caller must predict the cars before the wheel update.
     pub fn step_simulation<T: ContactAddedCallback>(
         &mut self,
         time_step: f32,
         ball_idx: usize,
         contact_added_callback: &mut T,
     ) {
-        self.predict_unconstraint_motion(time_step);
+        self.predict_unconstrained_motion::<false>(time_step);
 
         let ball_woke = self.collision_world.perform_discrete_collision_detection(
             contact_added_callback,

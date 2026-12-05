@@ -227,7 +227,9 @@ in that order. Collision bounds and wheel updates then use the captured order.
 Inputs and scores still use recording slots. A car applies its jump or flip
 impulse before any wheel update. A wheel on another car can change its velocity
 before its wheel update. When more than one car hits the ball in a tick,
-v3 adds their extra impulses in the verified body order.
+v3 adds their extra impulses in the verified body order. RLPR does not
+record the game's car notification order. If the orders differ, the sum
+can round differently.
 
 A verified Soccar seed can also restore manifold slots for the main floor,
 ceiling, side walls, and uniquely matched meshes. RocketSim v3 keeps those

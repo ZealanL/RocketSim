@@ -192,7 +192,7 @@ pub(super) fn tick_start_up_axis(tick_start_basis: Mat3A) -> Vec3A {
     auto_flip_up(tick_start_quat(tick_start_basis))
 }
 
-/// Quantize the quaternion from the basis before the tick-start snap.
+/// Read the quaternion from the supplied basis columns and quantize it.
 pub(super) fn tick_start_quat(tick_start_basis: Mat3A) -> Quat {
     quantize_quat(quat_from_basis_columns(
         tick_start_basis.x_axis,

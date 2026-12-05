@@ -1082,6 +1082,8 @@ impl Arena {
                 }
             }
 
+            self.bullet_world
+                .predict_car_motion_before_wheels(TICK_TIME);
             for (car_idx, was_on_ground, pre) in self.car_pre_ticks.drain(..) {
                 self.cars[car_idx].pre_tick_finish(&mut self.bullet_world, &car_config, pre);
                 if !was_on_ground && self.cars[car_idx].state.cache.is_on_ground {

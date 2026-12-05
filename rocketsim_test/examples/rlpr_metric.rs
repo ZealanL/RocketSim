@@ -1263,11 +1263,18 @@ mod tests {
                     (35283, 120), // Two retained ball pairs create new manifolds in native order.
                 ],
             ),
-            // Add the new ball-floor point before removing stale points.
-            ("partycannon_3v3_300s.rlpr.zst", &[(27883, 120)]),
+            (
+                "partycannon_3v3_300s.rlpr.zst",
+                &[
+                    (14372, 120), // Clamp the ball contact normal with the Bullet basis.
+                    (17429, 120), // Check clamping on the opposite wall.
+                    (27883, 120), // Add the new ball-floor point before removing stale points.
+                ],
+            ),
             (
                 "ripple_3v3_600s_rl278.rlpr.zst",
                 &[
+                    (16473, 120), // Wheel drive samples speed from the snapped basis.
                     (17793, 120), // Keep the nearer hit at a triangle edge.
                     (19771, 120), // Sample capped steering speed after a wheel hit.
                     (21411, 120), // Remove an unpaired floor slot without losing mesh points.
@@ -1284,10 +1291,11 @@ mod tests {
                 "veai_3v3_320s_rl278.rlpr.zst",
                 &[
                     (6692, 120),  // Reserve a slot when the local AABBs overlap.
-                    (8616, 51),   // Wheels read a later car's jump impulse.
+                    (8616, 120),  // Predict the chassis bounds before wheel impulses.
                     (17146, 120), // A world-AABB overlap alone does not reserve a slot.
                     (19306, 120), // A dodge impulse samples the reference sine-table entry.
                     (20308, 120), // Two new chassis manifolds keep their island order.
+                    (29451, 120), // Wheel steering uses the resampled forward axis.
                     (29931, 120), // Wheels use the velocity after earlier wheel impulses.
                 ],
             ),

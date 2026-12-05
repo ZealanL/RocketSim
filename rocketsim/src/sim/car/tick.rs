@@ -16,7 +16,7 @@ use crate::{
     sim::{
         quantize::{
             limit_and_quantize_car, limit_length, position_uu, quantize, reproject_car_velocities,
-            velocity_uu,
+            tick_start_quat, velocity_uu,
         },
         ue3::{quat_axes, quat_rotate},
     },
@@ -281,14 +281,18 @@ impl Car {
         // change this car's velocity after the pre-physics phase.
         let (quant_throttle, quant_steer) = self.quantized_axes();
         let mut rotation = TickRotation::new(rb.get_world_rot());
-        let wheel_forward_speed_uu = if rb.lin_vel == lin_vel_before_jump {
-            forward_speed_uu
+        // The wheel step quantizes a quaternion from the snapped basis.
+        // This can round differently from the cached quaternion.
+        let wheel_quat = tick_start_quat(rb.get_world_trans().matrix3);
+        let wheel_vel_uu = if rb.lin_vel == lin_vel_before_jump {
+            self.quantized_drive_velocity(lin_vel_before_jump)
         } else {
             // Cap the speed sample after a jump or wheel impulse. Keep the
             // live body velocity for suspension and friction.
             let limited_uu = limit_length(rb.lin_vel * BT_TO_UU, car_consts::MAX_SPEED);
-            rotation.forward.dot(velocity_uu(limited_uu))
+            velocity_uu(limited_uu)
         };
+        let wheel_forward_speed_uu = quat_rotate(wheel_quat, Vec3A::X).dot(wheel_vel_uu);
         self.update_wheel_controls(wheel_forward_speed_uu, quant_throttle, quant_steer);
 
         let refresh_sticky = take(&mut self.refresh_sticky_on_step);
