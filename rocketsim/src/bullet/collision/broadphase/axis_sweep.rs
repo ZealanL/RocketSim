@@ -398,8 +398,12 @@ impl AxisSweep3 {
     }
 
     /// Keep the plane's contact threshold for sweep edge events. Use its exact
-    /// bounds to retire the pair. Preserve the order of surviving pairs so
-    /// retirement does not move an unrelated constraint ahead of another.
+    /// bounds to retire the pair.
+    ///
+    /// Retire a pair with a manifold by swapping in the last pair, as in the
+    /// native cache. The padded sweep can also add a provisional pair that the
+    /// exact bounds reject before dispatch. Removing that pair must not change
+    /// the relative order of the surviving pairs.
     pub(super) fn reconcile_plane_pairs(
         &mut self,
         dynamics: impl Iterator<Item = usize>,
@@ -451,37 +455,21 @@ impl AxisSweep3 {
                     if !present {
                         self.add_pair(dynamic_handle as u16, plane.handle as u16);
                     }
-                } else if present {
-                    self.remove_pair_stable(dynamic_handle as u16, plane.handle as u16, dispatcher);
-                } else {
+                    continue;
+                }
+
+                let dynamic_obj = self.handles[dynamic_handle].client_obj_idx as usize;
+                let plane_obj = self.handles[plane.handle].client_obj_idx as usize;
+                if !present {
                     // A seed can restore a manifold without its broadphase pair.
-                    let dynamic_obj = self.handles[dynamic_handle].client_obj_idx as usize;
-                    let plane_obj = self.handles[plane.handle].client_obj_idx as usize;
                     dispatcher.release_manifold(dynamic_obj, plane_obj);
+                } else if dispatcher.has_persistent_manifold(dynamic_obj, plane_obj) {
+                    self.remove_pair(dynamic_handle as u16, plane.handle as u16, dispatcher);
+                } else {
+                    self.pair_cache
+                        .remove_provisional_pair(&self.handles, pair_index);
                 }
             }
-        }
-    }
-
-    fn remove_pair_stable(
-        &mut self,
-        handle_a: u16,
-        handle_b: u16,
-        dispatcher: &mut CollisionDispatcher,
-    ) {
-        let a = self.handles[handle_a as usize];
-        let b = self.handles[handle_b as usize];
-        let (id0, id1) = (a.unique_id.min(b.unique_id), a.unique_id.max(b.unique_id));
-
-        let handles = &self.handles;
-        if let Some(pair) = self
-            .pair_cache
-            .remove_overlapping_pair_stable(handles, id0, id1)
-        {
-            dispatcher.release_manifold(
-                handles[pair.proxy0].client_obj_idx as usize,
-                handles[pair.proxy1].client_obj_idx as usize,
-            );
         }
     }
 

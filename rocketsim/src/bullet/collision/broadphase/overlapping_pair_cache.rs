@@ -117,31 +117,16 @@ impl OverlappingPairCache {
         Some(removed)
     }
 
-    /// Remove a pair and keep the order of the surviving pairs.
-    ///
-    /// Use this when a retained order must survive the removal. The caller
-    /// must release the manifold at the removal site.
-    pub fn remove_overlapping_pair_stable(
+    /// Remove a pair with no manifold without changing the order of other pairs.
+    /// The caller must first verify that `table_idx` names a retained pair.
+    pub(super) fn remove_provisional_pair(
         &mut self,
         handles: &[BroadphaseProxy],
-        proxy0_id: u32,
-        proxy1_id: u32,
-    ) -> Option<BroadphasePair> {
-        let table_idx = Self::table_index(proxy0_id, proxy1_id);
-        if table_idx >= self.pair_indices.len() {
-            return None;
-        }
-
-        let entry = self.pair_indices[table_idx];
-        if entry == 0 {
-            return None;
-        }
-
+        table_idx: usize,
+    ) {
+        let entry = std::mem::take(&mut self.pair_indices[table_idx]);
         let index = entry as usize - 1;
-        let removed = self.overlapping_pair_array.remove(index);
-        self.pair_indices[table_idx] = 0;
-        // Only the pairs after the removed index moved. Update their keys and
-        // leave the unchanged prefix alone.
+        self.overlapping_pair_array.remove(index);
         for (offset, pair) in self.overlapping_pair_array[index..].iter().enumerate() {
             let key = Self::table_index(
                 handles[pair.proxy0].unique_id,
@@ -150,8 +135,6 @@ impl OverlappingPairCache {
             self.pair_indices[key] =
                 u32::try_from(index + offset + 1).expect("pair index overflow");
         }
-
-        Some(removed)
     }
 
     /// True when the pair-array index holds a retained pair.

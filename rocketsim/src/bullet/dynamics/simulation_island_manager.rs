@@ -99,8 +99,8 @@ impl SimulationIslandManager {
             },
         );
 
-        // Correct mesh runs for the default broadphase order. A seed can
-        // supply the original dispatcher order. Keep the island order then.
+        // Correct mesh runs for the default broadphase order. Keep the island
+        // order when the caller restores a verified dispatcher checkpoint.
         if !supplied_manifold_order {
             sort_mesh_contact_runs(active_manifold_indices, |index| {
                 let manifold = &manifolds[index];

@@ -564,6 +564,18 @@ impl Arena {
             })
     }
 
+    /// Keep the island sort order when continuing from a contact checkpoint.
+    ///
+    /// Call this after you restore a checkpoint with verified dispatcher order.
+    /// This also applies to a checkpoint with no manifolds. The solver skips
+    /// the world's extra mesh ordering pass. This method does not insert or
+    /// reorder manifolds. Clearing the contact cache restores the default rule.
+    pub fn preserve_checkpoint_contact_order(&mut self) {
+        self.bullet_world
+            .collision_dispatcher_mut()
+            .supplied_manifold_order = true;
+    }
+
     /// Replace or add retained contact manifolds.
     ///
     /// Use this method to change the stored contacts of a simulation branch.
@@ -591,7 +603,9 @@ impl Arena {
     /// `applied_impulse` is the solver warm-start value on the next step.
     /// If there are no stored manifolds and the input includes a static pair,
     /// the solver skips the extra mesh ordering pass after its island sort.
-    /// [`Arena::clear_persistent_manifolds`] restores the default order rule.
+    /// For a verified checkpoint with no contacts, use
+    /// [`Arena::preserve_checkpoint_contact_order`]. Clearing the contact cache
+    /// restores the default order rule.
     ///
     /// This method changes only the retained contact cache. It does not add a
     /// broadphase pair or activate a body. Collision dispatch can refresh or

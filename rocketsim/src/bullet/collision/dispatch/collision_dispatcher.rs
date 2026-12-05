@@ -31,7 +31,7 @@ pub struct CollisionDispatcher {
     /// Indices into `persistent_manifolds` visited during this dispatch.
     /// Empty manifolds affect the island sort but add no solver rows.
     pub active_manifolds: Vec<usize>,
-    /// The caller supplied the initial world manifold slots for this cache.
+    /// The caller supplied world slots or verified an empty dispatcher cache.
     pub(crate) supplied_manifold_order: bool,
     /// Dense index from ordered body pair to manifold index plus one.
     /// Zero means that the pair has no retained manifold.
@@ -219,6 +219,12 @@ impl CollisionDispatcher {
         debug_assert_eq!(self.manifold_table[table_idx], 0);
         self.manifold_table[table_idx] = u32::try_from(idx + 1).expect("manifold index overflow");
         idx
+    }
+
+    /// True when the pair has a retained manifold, even if it has no points.
+    pub(crate) fn has_persistent_manifold(&self, body0_idx: usize, body1_idx: usize) -> bool {
+        self.lookup_persistent_manifold(body0_idx, body1_idx)
+            .is_some()
     }
 
     fn lookup_persistent_manifold(&self, body0_idx: usize, body1_idx: usize) -> Option<usize> {
