@@ -993,6 +993,7 @@ mod tests {
             cars: vec![seed_car(tick, prior_jump)],
             ball: BallState::DEFAULT,
             pads: Vec::new(),
+            kickoff_car_order: None,
             row: tick,
         }
     }

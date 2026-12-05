@@ -609,7 +609,7 @@ fn run_recording(
         raw_rows,
         plan,
     } = prepare(path, args, mesh_init)?;
-    let mut history = ReplayHistory::new(&plan.ticks);
+    let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
     let bumps = confirm_seed_bumps(args, &roster, &plan, &plan.windows, &mut history);
     let confirmed = confirm_seed_hits(args, &roster, &plan, &plan.windows, &mut history);
     let contact_bumps = confirm_contact_bumps(args, &roster, &plan, &plan.windows, &mut history);
@@ -663,7 +663,7 @@ fn run_step_probe(
 ) -> Result<(String, bool), String> {
     let Prepared { roster, plan, .. } = prepare(path, args, mesh_init)?;
     let window = plan.select_step_window(row)?;
-    let mut history = ReplayHistory::new(&plan.ticks);
+    let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
     let bumps = confirm_seed_bumps(args, &roster, &plan, from_ref(&window), &mut history);
     let confirmed = confirm_seed_hits(args, &roster, &plan, from_ref(&window), &mut history);
     let contact_bumps =
@@ -1080,7 +1080,7 @@ mod tests {
         recording.ticks.truncate(AIR_AND_AUTO_ROLL_ROW + 1);
         let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
         v3::init();
-        let mut history = ReplayHistory::new(&plan.ticks);
+        let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
         let open_loop = run_engine(
             Engine::V3,
             &args,
@@ -1165,7 +1165,7 @@ mod tests {
                     probe
                 })
                 .collect();
-            let mut history = ReplayHistory::new(&plan.ticks);
+            let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
             confirm_seed_bumps(&args, &roster, &plan, &windows, &mut history);
             confirm_seed_hits(&args, &roster, &plan, &windows, &mut history);
             confirm_contact_bumps(&args, &roster, &plan, &windows, &mut history);
@@ -1200,7 +1200,7 @@ mod tests {
         assert_eq!(window.end - window.seed, length);
 
         v3::init();
-        let mut history = ReplayHistory::new(&plan.ticks);
+        let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
         let windows = from_ref(window);
         confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
         let seed = history.seed(&plan.ticks, window.seed, window.run_start);
@@ -1229,7 +1229,7 @@ mod tests {
         assert_eq!(window.end - window.seed, length);
 
         v3::init();
-        let mut history = ReplayHistory::new(&plan.ticks);
+        let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
         let windows = from_ref(window);
         confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
         confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
@@ -1248,7 +1248,7 @@ mod tests {
         let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
         let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
         v3::init();
-        let history = ReplayHistory::new(&plan.ticks);
+        let history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
         for (seed, row) in [
             (6107, 6131),   // The simulated pickup is late.
             (28848, 28850), // The simulated pickup is early.
@@ -1308,7 +1308,7 @@ mod tests {
         let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
 
         v3::init();
-        let mut history = ReplayHistory::new(&plan.ticks);
+        let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
         for (seed, steps) in cases {
             let mut window = *plan
                 .windows
@@ -1403,7 +1403,7 @@ mod tests {
                 .unwrap();
             recording.ticks.truncate(last_row + 1);
             let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
-            let mut history = ReplayHistory::new(&plan.ticks);
+            let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
             for &(seed, steps) in windows {
                 let mut window = *plan
                     .windows
@@ -1433,9 +1433,11 @@ mod tests {
         let partycannon = "partycannon_3v3_300s.rlpr.zst";
         let cases = [
             ("nexto_1v1_300s.rlpr.zst", 5223, 120, 1), // The preceding touch also needs confirmation.
-            (partycannon, 8754, 84, 0),                // Sum two extra hits in body order.
+            (partycannon, 8754, 84, 0),                // Sum two extra hits in order.
             (partycannon, 27717, 48, 1), // The ball matches despite unrelated car differences.
+            ("daizen_2v2_300s.rlpr.zst", 30298, 120, 0), // The hit order differs from roster order.
             ("daizen_2v2_300s.rlpr.zst", 30418, 120, 0), // Touch stamps prove both gates.
+            ("ripple_3v3_600s_rl278.rlpr.zst", 33559, 120, 0), // The hit order differs from seed body order.
         ];
         for (filename, seed, steps, hits) in cases {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1452,7 +1454,7 @@ mod tests {
                 .unwrap();
             assert_eq!(window.end - window.seed, steps, "{filename} seed {seed}");
 
-            let mut history = ReplayHistory::new(&plan.ticks);
+            let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
             let windows = from_ref(window);
             confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
             assert_eq!(
@@ -1489,7 +1491,7 @@ mod tests {
             concat!(env!("CARGO_MANIFEST_DIR"), "/../collision_meshes"),
         ]);
         let Prepared { roster, plan, .. } = prepare(&path, &args, &OnceLock::new()).unwrap();
-        let mut history = ReplayHistory::new(&plan.ticks);
+        let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
         confirm_seed_bumps(&args, &roster, &plan, &plan.windows, &mut history);
         confirm_seed_hits(&args, &roster, &plan, &plan.windows, &mut history);
         confirm_contact_bumps(&args, &roster, &plan, &plan.windows, &mut history);

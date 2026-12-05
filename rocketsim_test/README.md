@@ -228,10 +228,16 @@ If the verified seed body array has the ball before all cars, v3 adds the cars
 in that order. Collision bounds and wheel updates then use the captured order.
 Inputs and scores still use recording slots. A car applies its jump or flip
 impulse before any wheel update. A wheel on another car can change its velocity
-before its wheel update. When more than one car hits the ball in a tick,
-v3 adds their extra impulses in the verified body order. RLPR does not
-record the game's car notification order. If the orders differ, the sum
-can round differently.
+before its wheel update.
+
+When multiple cars hit the ball in one tick, the order of their extra
+impulses can change how the sum rounds. RLPR does not record the game's car
+notification order. At a checkpoint, v3 uses the verified car order from the
+last observed kickoff at or before the seed. This order matches the hits in
+the bundled captures even when a demolition moves a car in the body array.
+If that kickoff has no verified order for the seed roster, v3 keeps the
+seed body order when available. This does not change the contact solver or
+wheel update order.
 
 A verified Soccar seed can also restore manifold slots for the main floor,
 ceiling, side walls, and uniquely matched meshes. RocketSim v3 keeps those

@@ -113,7 +113,8 @@ impl Plan {
         ticks: Vec<TickRecord>,
         window_ticks: NonZeroUsize,
     ) -> Result<Self, String> {
-        let first_row = first_kickoff_row(&ticks)
+        let first_row = observed_kickoff_rows(&ticks)
+            .next()
             .ok_or("no observed kickoff with a complete live row before the first ball touch")?;
         Ok(Self::from_source_row(ticks, window_ticks, first_row))
     }
@@ -221,6 +222,15 @@ impl Plan {
             .copied()
             .zip(self.exclusion_counts)
             .filter(|(_, count)| *count > 0)
+    }
+
+    /// Logical rows that start a fresh kickoff, including the retained opening
+    /// kickoff when the plan dropped the prefix.
+    pub fn kickoff_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        (self.exclusion_counts[BEFORE_FIRST_KICKOFF] != 0)
+            .then_some(0)
+            .into_iter()
+            .chain(observed_kickoff_rows(&self.ticks))
     }
 
     /// Number of incoming plan transitions that are scored.
@@ -385,12 +395,10 @@ fn round_active(row: &TickRecord) -> Option<bool> {
     global_state(row)?.round_active
 }
 
-fn first_kickoff_row(ticks: &[TickRecord]) -> Option<usize> {
+fn observed_kickoff_rows(ticks: &[TickRecord]) -> impl Iterator<Item = usize> + '_ {
     let mut after_inactive_round = false;
-    for (index, row) in ticks.iter().enumerate() {
-        let Some(global) = global_state(row) else {
-            continue;
-        };
+    ticks.iter().enumerate().filter_map(move |(index, row)| {
+        let global = global_state(row)?;
         match (global.round_active, global.ball_has_been_hit) {
             (Some(false), _) => after_inactive_round = true,
             (Some(true), Some(false)) if after_inactive_round => {
@@ -401,14 +409,15 @@ fn first_kickoff_row(ticks: &[TickRecord]) -> Option<usize> {
                         .iter()
                         .all(|car| car.phys.physics_frame != NATIVE_FRAME_UNKNOWN)
                 {
+                    after_inactive_round = false;
                     return Some(index);
                 }
             }
             (Some(true), _) => after_inactive_round = false,
             (None, _) => {}
         }
-    }
-    None
+        None
+    })
 }
 
 fn frames_advance_by_one(from: &TickRecord, to: &TickRecord) -> bool {
@@ -898,10 +907,14 @@ mod tests {
             seed,
             kickoff_row(6, true, false, 0b11),
             kickoff_row(7, true, true, 0b11),
+            kickoff_row(8, false, true, 0b11),
+            kickoff_row(9, true, false, 0b11),
+            kickoff_row(10, true, false, 0b11),
         ];
         let plan = Plan::from_first_kickoff(ticks, window_ticks(10)).unwrap();
 
-        assert_eq!(plan.source_rows, [5, 7, 8]);
+        assert_eq!(plan.source_rows, [5, 7, 8, 9, 10, 11]);
+        assert!(plan.kickoff_rows().eq([0, 4]));
         assert_eq!(count(&plan, "before_first_kickoff"), 5);
         assert_eq!(count(&plan, "duplicate"), 1);
         assert_eq!(
@@ -917,7 +930,7 @@ mod tests {
                 .unwrap_err()
                 .contains("before the first kickoff")
         );
-        assert_invariant(&plan, 9);
+        assert_invariant(&plan, 12);
         assert_window_coverage(&plan);
     }
 

@@ -13,7 +13,8 @@
 //! - the prefix-derived completed-flip latch, which separates a finished
 //!   flip from a finished double jump;
 //! - the derived pad cooldowns, keyed by pad position;
-//! - the inferred extra-hit and bump-cooldown gates at or before the seed row.
+//! - the inferred extra-hit and bump-cooldown gates at or before the seed row;
+//! - the extra-hit order from the verified kickoff body array.
 //!
 //! Seed restoration uses only recording rows at or before the seed. The
 //! caller can confirm an ambiguous extra hit by replaying the step into the
@@ -88,6 +89,8 @@ pub struct ReplaySeed<'a> {
     /// An active pad has a zero cooldown. A positive value is an upper bound.
     /// A pad with unknown availability is absent.
     pub pads: Vec<(Vec3A, f32)>,
+    /// Car slots in the last kickoff's verified body order, if it fits the seed.
+    pub kickoff_car_order: Option<&'a [usize]>,
     /// Logical seed row.
     pub row: &'a TickRecord,
 }
@@ -105,18 +108,22 @@ pub struct ReplayHistory {
     bumps: Vec<BumpEvent>,
     contact_bumps: Vec<BumpEvent>,
     confirmed_bumps: Vec<BumpEvent>,
+    kickoff_car_orders: Vec<(usize, Option<Vec<usize>>)>,
     notes: Vec<String>,
 }
 
 impl ReplayHistory {
     /// Build prefix history for one deduplicated recording.
     ///
+    /// `kickoff_rows` lists the logical indices of complete kickoff rows in
+    /// ascending order.
+    ///
     /// # Panics
     ///
-    /// Panics when RocketSim collision meshes are not initialized. Call
-    /// [`init_at`] first.
+    /// Panics when a kickoff index is outside `ticks` or RocketSim collision
+    /// meshes are not initialized. Call [`init_at`] first.
     #[must_use]
-    pub fn new(ticks: &[TickRecord]) -> Self {
+    pub fn new(ticks: &[TickRecord], kickoff_rows: impl IntoIterator<Item = usize>) -> Self {
         let num_cars = ticks.first().map_or(0, |tick| tick.car_records.len());
         let car_history = if ticks.iter().any(|tick| tick.replay_state.is_some()) {
             (0..num_cars)
@@ -130,6 +137,15 @@ impl ReplayHistory {
         let pad_history = PadReplay::build(ticks, &pad_configs);
         let firings = compute_extra_firings(ticks, true);
         let bumps = compute_bump_events(ticks);
+        let kickoff_car_orders = kickoff_rows
+            .into_iter()
+            .map(|index| {
+                let row = &ticks[index];
+                let all_slots = vec![true; row.car_records.len()];
+                let slots = native_car_body_order(row, &all_slots).map(|order| order.car_slots);
+                (index, slots)
+            })
+            .collect();
 
         let mut notes = Vec::new();
         if car_history.is_empty() && num_cars > 0 {
@@ -157,6 +173,7 @@ impl ReplayHistory {
             bumps,
             contact_bumps: Vec::new(),
             confirmed_bumps: Vec::new(),
+            kickoff_car_orders,
             notes,
         }
     }
@@ -256,7 +273,7 @@ impl ReplayHistory {
     /// Panics when `seed` is outside `ticks`.
     #[must_use]
     pub fn seed<'a>(
-        &self,
+        &'a self,
         ticks: &'a [TickRecord],
         seed: usize,
         run_start: usize,
@@ -287,10 +304,17 @@ impl ReplayHistory {
             }
             cars.push(car);
         }
+        let kickoffs = &self.kickoff_car_orders;
+        let prior_kickoffs = kickoffs.partition_point(|(index, _)| *index <= seed);
+        let kickoff_car_order = kickoffs[..prior_kickoffs]
+            .last()
+            .and_then(|(_, slots)| slots.as_deref())
+            .filter(|slots| slots.len() == row.car_records.len() && row.all_cars_available());
         ReplaySeed {
             cars,
             ball: build_ball(row),
             pads: self.seed_pads(ticks, seed),
+            kickoff_car_order,
             row,
         }
     }
@@ -627,15 +651,22 @@ impl V3Backend {
             .map(|order| order.car_slots.as_slice());
         self.install_replay_arena(&mask, credits.is_none(), insertion_order);
 
-        if let Some(order) = body_order.as_ref().filter(|order| !order.ball_first) {
-            let cars: Vec<_> = order
-                .car_slots
+        // A demolition can move a body without changing its extra-hit order.
+        // Prefer the kickoff order here, not when installing the car bodies.
+        let hit_order = seed.kickoff_car_order.or_else(|| {
+            body_order
+                .as_ref()
+                .filter(|order| !order.ball_first)
+                .map(|order| order.car_slots.as_slice())
+        });
+        if let Some(slots) = hit_order {
+            let cars: Vec<_> = slots
                 .iter()
                 .map(|&slot| self.car_id(slot, "ball extra hit order"))
                 .collect();
             if !self.arena.restore_ball_extra_hit_order(&cars) {
                 return Err(format!(
-                    "seed row {}: verified body order does not match the replay arena",
+                    "seed row {}: extra-hit order does not match the replay arena",
                     seed.row.level_tick
                 ));
             }
@@ -1078,7 +1109,7 @@ mod tests {
             ..RowExt::default()
         });
 
-        let history = ReplayHistory::new(&ticks);
+        let history = ReplayHistory::new(&ticks, []);
         let seed = history.seed(&ticks, 0, 0);
 
         assert_eq!(seed.cars.len(), 1);
@@ -1114,7 +1145,7 @@ mod tests {
             ticks.push(row);
         }
 
-        let history = ReplayHistory::new(&ticks);
+        let history = ReplayHistory::new(&ticks, []);
         let seed = history.seed(&ticks, 2, 0);
 
         assert_eq!(seed.cars[0].air_time, TICK_TIME);
@@ -1131,7 +1162,7 @@ mod tests {
             flip_tick(2, false, false, true, true),
             flip_tick(3, false, false, false, true),
         ];
-        let history = ReplayHistory::new(&completed_flip);
+        let history = ReplayHistory::new(&completed_flip, []);
         let seed = history.seed(&completed_flip, 3, 0);
         assert!(
             seed.cars[0].has_flipped,
@@ -1149,7 +1180,7 @@ mod tests {
             flip_tick(2, false, false, false, true),
             flip_tick(3, false, false, false, true),
         ];
-        let history = ReplayHistory::new(&double_jump);
+        let history = ReplayHistory::new(&double_jump, []);
         let seed = history.seed(&double_jump, 3, 0);
         assert!(
             !seed.cars[0].has_flipped,
@@ -1164,7 +1195,7 @@ mod tests {
             flip_tick(1, false, false, true, true),
             flip_tick(5, false, false, false, true),
         ];
-        let history = ReplayHistory::new(&frame_gap);
+        let history = ReplayHistory::new(&frame_gap, []);
         let seed = history.seed(&frame_gap, 2, 0);
         assert!(
             !seed.cars[0].has_flipped,
@@ -1184,7 +1215,7 @@ mod tests {
             unavailable,
             flip_tick(3, false, false, false, true),
         ];
-        let history = ReplayHistory::new(&availability_gap);
+        let history = ReplayHistory::new(&availability_gap, []);
         let seed = history.seed(&availability_gap, 3, 0);
         assert!(
             !seed.cars[0].has_flipped,
@@ -1205,7 +1236,7 @@ mod tests {
         let ball_cur = blank_phys(1, ball_pos, Vec3A::X * 200.0);
         let ticks = vec![tick(0, vec![prev], ball_prev), tick(1, vec![cur], ball_cur)];
 
-        let history = ReplayHistory::new(&ticks);
+        let history = ReplayHistory::new(&ticks, []);
         let unknown = history.seed(&ticks, 0, 0);
         let fired = history.seed(&ticks, 1, 0);
 
@@ -1235,7 +1266,7 @@ mod tests {
             tick(1, vec![attacker_cur, victim_cur], ball_cur),
         ];
 
-        let history = ReplayHistory::new(&ticks);
+        let history = ReplayHistory::new(&ticks, []);
         let seed = history.seed(&ticks, 1, 0);
 
         assert_eq!(seed.cars[0].bump_cooldown_victim, Some(1));
@@ -1311,7 +1342,7 @@ mod tests {
         let ball = blank_phys(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
         let ticks = vec![tick(0, vec![car], ball)];
 
-        let history = ReplayHistory::new(&ticks);
+        let history = ReplayHistory::new(&ticks, []);
         let seed = history.seed(&ticks, 0, 0);
 
         assert!(seed.pads.is_empty());
@@ -1338,7 +1369,7 @@ mod tests {
             tick(0, vec![first], ball_first),
             tick(1, vec![second], ball_second),
         ];
-        let history = ReplayHistory::new(&ticks);
+        let history = ReplayHistory::new(&ticks, []);
         let seed = history.seed(&ticks, 0, 0);
 
         let run = || {
@@ -1378,6 +1409,7 @@ mod tests {
             cars: Vec::new(),
             ball: BallState::DEFAULT,
             pads: Vec::new(),
+            kickoff_car_order: None,
             row: &row,
         };
         let mut backend = V3Backend::new();
