@@ -86,6 +86,19 @@ reports an error. The discarded rows do not contribute to seed history or
 scores. The report counts the excluded transitions as `before_first_kickoff`.
 `--step-row` still uses row numbers from the original recording.
 
+To start at the first kickoff and replay without periodic checkpoints, run:
+
+```sh
+cargo run --locked --release -p rocketsim_test --example rlpr_metric -- \
+  --from-first-kickoff --continuous
+```
+
+`--continuous` replaces `--segment-ticks`. It uses one seed per uninterrupted
+run, not one seed for the whole match. Inactive rounds, unavailable bodies,
+and missing native frames still end a run. The next complete live row seeds
+again. RocketGPU supports up to 120,000 steps per window. It reports an error
+if an uninterrupted run exceeds that limit.
+
 Each bundled recording has a `<filename>.metadata.json` sidecar. The sidecar
 has `schema_version: 1`, `recording_sha256`, `car_bodies`, and `car_teams`.
 The team lists follow the car slots in the recording. The hash covers the
@@ -131,9 +144,10 @@ The report separates exact frames, car-ticks, ball-ticks, and seed motion
 imports.
 
 Both backends use the same windows. A fresh arena starts from one captured
-row and steps up to 120 times on the recorded controls and pad pickups. The
-seed does not score. Use `--segment-ticks 1` to test one step from each seed.
-A mismatch does not end a window or change the score denominator.
+row. By default it steps up to 120 times on the recorded controls and pad
+pickups. The seed does not score. Use `--segment-ticks 1` to test one step
+from each seed, or `--continuous` to remove the step cap. A mismatch does
+not end a window or change the score denominator.
 
 A scored step needs a complete roster and one native physics-frame increment
 for every body. Both rows must report an active round. Inactive rounds and
@@ -188,6 +202,7 @@ Set `RLPR_TRACE_RECORDING` to a bundled filename or an absolute path. The test
 uses Partycannon when the variable is not set. Set `RLPR_TRACE_WINDOW` to a
 seed row from the report to see the first mismatch in that window.
 Set `RLPR_TRACE_SEGMENT_TICKS=1` to test a new checkpoint at each scored step.
+Set `RLPR_TRACE_CONTINUOUS=1` instead to test uninterrupted runs.
 
 ```sh
 RLPR_TRACE_RECORDING=daizen_2v2_300s.rlpr.zst \
@@ -243,8 +258,9 @@ wheel update order.
 A verified Soccar seed can also restore manifold slots for the main floor,
 goal floors, ceiling, side walls, and uniquely matched meshes. RocketSim v3
 keeps those slots in the captured dispatcher order. The solver keeps the
-island sort order for these seeds. It skips the extra mesh ordering pass
-used without restored world slots.
+island sort order for these seeds. A verified empty dispatcher snapshot also
+keeps the island sort order. Both cases skip the extra mesh ordering pass
+that a fresh arena uses.
 
 A mesh point needs a local anchor that rebuilds the captured world point.
 If a plane uses a different local frame, v3 can convert a captured point on

@@ -112,6 +112,10 @@ struct Args {
     #[arg(long, default_value = "120")]
     segment_ticks: NonZeroUsize,
 
+    /// Use one seed per uninterrupted run. Inactive rounds and capture gaps still end a run.
+    #[arg(long, conflicts_with = "segment_ticks")]
+    continuous: bool,
+
     /// Drop all rows before the first observed kickoff in each recording.
     #[arg(long)]
     from_first_kickoff: bool,
@@ -137,6 +141,16 @@ struct Args {
     /// Dodge deadzone for every car, in the range 0 to 1.
     #[arg(long, default_value_t = 0.5)]
     dodge_deadzone: f32,
+}
+
+impl Args {
+    fn window_ticks(&self) -> NonZeroUsize {
+        if self.continuous {
+            NonZeroUsize::MAX
+        } else {
+            self.segment_ticks
+        }
+    }
 }
 
 fn discover_recordings(directory: &Path) -> Result<Vec<PathBuf>, String> {
@@ -583,9 +597,9 @@ fn prepare(
     let roster = Roster::load(path, recording.info.num_cars as usize, args)?;
     let raw_rows = recording.ticks.len();
     let plan = if args.from_first_kickoff {
-        Plan::from_first_kickoff(recording.ticks, args.segment_ticks)?
+        Plan::from_first_kickoff(recording.ticks, args.window_ticks())?
     } else {
-        Plan::new(recording.ticks, args.segment_ticks)
+        Plan::new(recording.ticks, args.window_ticks())
     };
     mesh_init
         .get_or_init(|| v3::init_at(&args.mesh_dir))
@@ -1016,11 +1030,15 @@ fn run(mut args: Args) -> Result<bool, String> {
     let reports = run_in_order(&args.rlpr_files, jobs, |path| {
         run_recording(path, &args, &mesh_init)
     });
+    let window_description = if args.continuous {
+        "one seed per uninterrupted run".to_string()
+    } else {
+        format!("up to {} steps per seed", args.segment_ticks)
+    };
     let mut output = format!(
-        "RLPR v12 exact replay | mesh dir: {} | dodge deadzone: {} | up to {} steps per seed | pads: {}\n",
+        "RLPR v12 exact replay | mesh dir: {} | dodge deadzone: {} | {window_description} | pads: {}\n",
         args.mesh_dir.display(),
         args.dodge_deadzone,
-        args.segment_ticks,
         args.pads.name()
     );
     let mut totals = vec![[Count::default(); 3]; engines.len()];
@@ -1427,6 +1445,47 @@ mod tests {
     }
 
     #[test]
+    fn replays_uninterrupted_contact_windows() {
+        let args = Args::parse_from([
+            "rlpr_metric",
+            "--from-first-kickoff",
+            "--continuous",
+            "--mesh-dir",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../collision_meshes"),
+        ]);
+        let mesh_init = OnceLock::new();
+        for (filename, seed, end) in [
+            ("daizen_2v2_300s.rlpr.zst", 15450, 16198), // A retired plane pair changes later manifold order.
+            ("ripple_3v3_600s_rl278.rlpr.zst", 62024, 64134), // An empty checkpoint keeps the island order.
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("recordings")
+                .join(filename);
+            let Prepared { roster, plan, .. } = prepare(&path, &args, &mesh_init).unwrap();
+            let window = plan
+                .windows
+                .iter()
+                .find(|window| plan.source_rows[window.seed] == seed)
+                .unwrap();
+            assert_eq!(window.seed, window.run_start, "{filename}");
+            assert_eq!(plan.source_rows[window.end], end, "{filename}");
+            let windows = from_ref(window);
+            let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
+            confirm_seed_bumps(&args, &roster, &plan, windows, &mut history);
+            confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
+            confirm_contact_bumps(&args, &roster, &plan, windows, &mut history);
+            let result =
+                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+            assert_eq!(
+                result.steps.frames.exact,
+                window.end - window.seed,
+                "{filename} seed {seed}: {:?}",
+                result.steps
+            );
+        }
+    }
+
+    #[test]
     fn replays_120_ticks_from_contact_and_jump_seeds() {
         const STEPS: usize = 120;
         let args = Args::parse_from([
@@ -1529,16 +1588,20 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("recordings")
             .join(recording);
-        let segment_ticks =
-            std::env::var("RLPR_TRACE_SEGMENT_TICKS").unwrap_or_else(|_| "120".into());
-        let args = Args::parse_from([
+        let mut argv = vec![
             "rlpr_metric",
             "--from-first-kickoff",
-            "--segment-ticks",
-            &segment_ticks,
             "--mesh-dir",
             concat!(env!("CARGO_MANIFEST_DIR"), "/../collision_meshes"),
-        ]);
+        ];
+        let segment_ticks = std::env::var("RLPR_TRACE_SEGMENT_TICKS").ok();
+        if let Some(ticks) = segment_ticks.as_deref() {
+            argv.extend(["--segment-ticks", ticks]);
+        }
+        if std::env::var_os("RLPR_TRACE_CONTINUOUS").is_some() {
+            argv.push("--continuous");
+        }
+        let args = Args::parse_from(argv);
         let Prepared { roster, plan, .. } = prepare(&path, &args, &OnceLock::new()).unwrap();
         let mut history = ReplayHistory::new(&plan.ticks, plan.kickoff_rows());
         confirm_seed_bumps(&args, &roster, &plan, &plan.windows, &mut history);

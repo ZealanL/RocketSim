@@ -885,8 +885,14 @@ impl V3Backend {
             &extract.world_slots,
         )
         .is_err()
-            || !restore_pairs
         {
+            return;
+        }
+        // An empty dispatcher snapshot still has verified order.
+        if extract.summary.native_manifolds == 0 {
+            self.arena.preserve_checkpoint_contact_order();
+        }
+        if !restore_pairs {
             return;
         }
         if !self.arena.restore_retained_pair_order(&pairs) && native_body_layout {
