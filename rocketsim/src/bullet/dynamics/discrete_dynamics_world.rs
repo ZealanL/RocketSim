@@ -20,7 +20,7 @@ use crate::{
         dynamics::rigid_body::Impulse,
         linear_math::integrate_trans_no_rot,
     },
-    shared::QuadRayInfo,
+    shared::{Aabb, QuadRayInfo},
     sim::UserInfoType,
 };
 
@@ -250,6 +250,23 @@ impl DiscreteDynamicsWorld {
 
     pub fn refresh_aabbs(&mut self) {
         self.collision_world.update_aabbs(&self.dynamic_body_idcs);
+    }
+
+    pub(crate) fn restore_dynamic_aabbs(&mut self, bounds: impl Iterator<Item = (usize, Aabb)>) {
+        let CollisionWorld {
+            collision_objs,
+            dispatcher1,
+            broadphase_pair_cache,
+        } = &mut self.collision_world;
+        for (index, aabb) in bounds {
+            let body = &collision_objs[index];
+            broadphase_pair_cache.set_aabb(body, body.get_broadphase_handle(), aabb, dispatcher1);
+        }
+        let handles = self
+            .dynamic_body_idcs
+            .iter()
+            .map(|&index| collision_objs[index].get_broadphase_handle());
+        broadphase_pair_cache.reconcile_plane_pairs(handles, dispatcher1);
     }
 
     pub fn ray_test<T: QuadRayResultCallback>(

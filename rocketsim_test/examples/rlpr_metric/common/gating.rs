@@ -1,5 +1,5 @@
 use glam::Vec3A;
-use rocketsim_test::rlpr::{TOUCH_FRAME_UNKNOWN, tick_record::TickRecord};
+use rocketsim_test::rlpr::{NATIVE_FRAME_UNKNOWN, TOUCH_FRAME_UNKNOWN, tick_record::TickRecord};
 
 use super::{
     backend::ReplayBackend,
@@ -26,8 +26,7 @@ fn kick_residual(prev_pos: Vec3A, cur_pos: Vec3A, cur_vel: Vec3A) -> Vec3A {
 /// See [`compute_extra_firings`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtraFiring {
-    /// RL fired the extra impulse for this car on this tick: a recent touch
-    /// plus a ball kick coincide with unambiguous attribution.
+    /// The extra-hit gate was spent on this tick.
     Fire,
     /// No extra impulse on this tick for this car.
     NoFire,
@@ -52,12 +51,52 @@ pub fn touch_recent(last_touch_frame: u32, phys_frame: u32) -> bool {
         && phys_frame - last_touch_frame <= 1
 }
 
+/// Read the gate at the end of a run of same-frame touch stamps.
+///
+/// The first touch after a gap spends the gate. It is open again after one
+/// blocked tick. A missing row cannot establish where the run started.
+fn touch_run_firing(ticks: &[TickRecord], index: usize, slot: usize) -> Option<ExtraFiring> {
+    let mut firing = ExtraFiring::Fire;
+    for cursor in (1..=index).rev() {
+        let prev = &ticks[cursor - 1];
+        let current = &ticks[cursor];
+        let car = prev.car_records.get(slot)?;
+        let frame = car.phys.physics_frame;
+        let touch = car.last_ball_touch_frame;
+        if !car.is_available()
+            || frame == NATIVE_FRAME_UNKNOWN
+            || touch == TOUCH_FRAME_UNKNOWN
+            || touch > frame
+            || !frame_is_contiguous(prev, current)
+            || any_teleport(prev, current)
+        {
+            return None;
+        }
+        if touch == 0 || frame - touch > 1 {
+            return Some(firing);
+        }
+        if touch != frame {
+            // A one-frame-old stamp can be a new touch in a late sample.
+            // Require the same stamp in the earlier row to prove a gap.
+            let older = ticks.get(cursor.checked_sub(2)?)?;
+            return (frame_is_contiguous(older, prev)
+                && older.car_records.get(slot)?.last_ball_touch_frame == touch)
+                .then_some(firing);
+        }
+        firing = if firing == ExtraFiring::Fire {
+            ExtraFiring::NoFire
+        } else {
+            ExtraFiring::Fire
+        };
+    }
+    None
+}
+
 /// Detect RL extra-hit firings, one entry per tick per car.
 ///
-/// A firing needs one recent touch, no ball-world contact, and a late
-/// change in velocity above [`BALL_KICK_TOL_UU_S`] that points away from
-/// the car. A small residual is [`ExtraFiring::NoFire`]. Missing or
-/// conflicting evidence is [`ExtraFiring::Unknown`].
+/// A late velocity change without a world contact can identify a single hit.
+/// For multiple touches, use a contiguous run of same-frame touch stamps to
+/// read the gate for each car. Leave unknown gates for replay confirmation.
 ///
 /// Unknown is fail-safe by construction: [`restore_extra_cooldown`] leaves
 /// the sim alone there, so unknown ticks replay with live gating evolution.
@@ -100,10 +139,6 @@ pub fn compute_extra_firings(ticks: &[TickRecord], has_touch_state: bool) -> Vec
                 recent.push(slot);
             }
         }
-        // Exactly one recent touch attributes the kick; zero or several
-        // means the mechanism is unclear, so stay Unknown (restore leaves
-        // the sim alone there, corrupting nothing).
-        //
         // World contact shares the tick: the kick may be contact
         // friction/separation rather than the extra impulse (e.g. a
         // friction-cone-consistent kick while ceiling-grazing), and a
@@ -120,6 +155,26 @@ pub fn compute_extra_firings(ticks: &[TickRecord], has_touch_state: bool) -> Vec
             if late_velocity.dot(car_to_ball) > 0.0 {
                 let mut row = vec![ExtraFiring::NoFire; count];
                 row[slot] = ExtraFiring::Fire;
+                out.push(row);
+                continue;
+            }
+        }
+        if recent.len() > 1 && !tick.ball_record.has_world_contact {
+            let mut row = vec![ExtraFiring::Unknown; count];
+            let mut known = true;
+            for slot in recent {
+                let car = &tick.car_records[slot];
+                if car.last_ball_touch_frame != car.phys.physics_frame {
+                    continue;
+                }
+                if let Some(firing) = touch_run_firing(ticks, index, slot) {
+                    row[slot] = firing;
+                } else {
+                    known = false;
+                    break;
+                }
+            }
+            if known && row.contains(&ExtraFiring::Fire) {
                 out.push(row);
                 continue;
             }
@@ -374,9 +429,8 @@ mod tests {
         );
     }
     #[test]
-    fn extra_firing_multi_touch_is_ambiguous() {
-        // Two cars, both recently touched, one ball kick: either could have
-        // hit it, so neither is validated.
+    fn extra_firing_needs_a_known_touch_run_for_each_new_touch() {
+        // A run cannot start at an unknown stamp.
         let mut t0 = steady_tick(0, 0.0, 1200.0);
         t0.car_records.push(t0.car_records[0].clone());
         let mut t1 = kick_tick(1, 10.0, (2000.0, 0.0, 0.0), 1);
@@ -387,17 +441,26 @@ mod tests {
             compute_extra_firings(&ticks, true)[1],
             vec![ExtraFiring::Unknown, ExtraFiring::Unknown]
         );
-        // Only car 1 recent: attributed to car 1.
-        let mut t1 = kick_tick(1, -120.0, (2000.0, 0.0, 0.0), 0);
-        t1.car_records.push(t1.car_records[0]);
-        t1.car_records[1].last_ball_touch_frame = 1;
-        let mut t0 = steady_tick(0, -130.0, 1200.0);
-        t0.car_records.push(t0.car_records[0].clone());
-        let ticks = vec![t0, t1];
+        let mut ticks = ticks;
+        for car in &mut ticks[0].car_records {
+            car.last_ball_touch_frame = 0;
+        }
         assert_eq!(
             compute_extra_firings(&ticks, true)[1],
-            vec![ExtraFiring::NoFire, ExtraFiring::Fire]
+            vec![ExtraFiring::Fire, ExtraFiring::Fire]
         );
+
+        // Only car 1 touches on row 1. At row 2, car 0 spends the gate and
+        // car 1 still has a cooldown from the previous touch.
+        ticks[1].car_records[0].last_ball_touch_frame = 0;
+        let mut next = kick_tick(2, 20.0, (2000.0, 0.0, 0.0), 2);
+        next.car_records.push(next.car_records[0]);
+        ticks.push(next);
+        assert_eq!(
+            compute_extra_firings(&ticks, true)[2],
+            vec![ExtraFiring::Fire, ExtraFiring::NoFire]
+        );
+        assert_eq!(touch_run_firing(&ticks[1..], 1, 1), None);
     }
     /// Two cars driving steadily; the second tick kicks one car's velocity
     /// (position keeps advancing 10 uu/tick) with car contact on both.

@@ -359,6 +359,48 @@ fn confirm_seed_bumps(
     count
 }
 
+/// Retain cooldowns from exact steps into a new contact within a seed's run.
+/// A contact flag selects a probe. It does not prove a cooldown.
+fn confirm_contact_bumps(
+    args: &Args,
+    roster: &Roster,
+    plan: &Plan,
+    windows: &[Window],
+    history: &mut ReplayHistory,
+) -> usize {
+    let Some(last) = windows.last() else {
+        return 0;
+    };
+    let mut backend = None;
+    let mut confirmed = Vec::new();
+    for (index, pair) in plan.ticks[..=last.seed].windows(2).enumerate() {
+        if !pair[0]
+            .car_records
+            .iter()
+            .zip(&pair[1].car_records)
+            .any(|(prev, car)| car.is_available() && car.is_touching_car && !prev.is_touching_car)
+        {
+            continue;
+        }
+        let row = index + 1;
+        let next_seed = windows.partition_point(|window| window.seed < row);
+        if windows.get(next_seed).is_none_or(|window| {
+            row <= window.run_start || window.seed - row >= common::BUMP_COOLDOWN_TICKS
+        }) {
+            continue;
+        }
+        if let Ok(step) = plan.select_step_window(plan.source_rows[row]) {
+            let backend = backend.get_or_insert_with(|| roster.v3_backend(args.dodge_deadzone));
+            if exact_v3_step(plan, history, &step, args.pads, backend) {
+                confirmed.extend(backend.last_step_bump_registrations(row));
+            }
+        }
+    }
+    let count = confirmed.len();
+    history.set_contact_bumps(confirmed);
+    count
+}
+
 /// Confirm the extra hits in a step that matches the ball and the hitting cars.
 fn confirm_extra_hit_step(
     plan: &Plan,
@@ -366,7 +408,7 @@ fn confirm_extra_hit_step(
     step: &Window,
     pads: Pads,
     backend: &mut v3::V3Backend,
-) -> u8 {
+) -> Option<u8> {
     let mut matched_cars = 0;
     let mut match_cars = |index: usize, states: &[PhysState]| {
         if index != step.end {
@@ -390,11 +432,7 @@ fn confirm_extra_hit_step(
         m.imports.frames.exact == 1 && m.steps.ball.exact == 1 && m.steps.non_finite_bodies == 0
     });
     let hits = backend.last_step_extra_hits();
-    if exact && hits & !matched_cars == 0 {
-        hits
-    } else {
-        0
-    }
+    (exact && hits & !matched_cars == 0).then_some(hits)
 }
 
 /// Confirm extra hits by replaying the recorded step into a seed.
@@ -423,9 +461,12 @@ fn confirm_seed_hits(
             run_start: window.run_start,
         };
         let backend = backend.get_or_insert_with(|| roster.v3_backend(args.dodge_deadzone));
-        let direct = confirm_extra_hit_step(plan, history, &preceding_step, args.pads, backend);
-        if direct != 0 {
-            confirmed.push((window.seed, direct));
+        if let Some(hits) =
+            confirm_extra_hit_step(plan, history, &preceding_step, args.pads, backend)
+        {
+            if hits != 0 {
+                confirmed.push((window.seed, hits));
+            }
             continue;
         }
 
@@ -441,21 +482,20 @@ fn confirm_seed_hits(
             continue;
         }
 
-        let mut hits = 0;
-        for target in first..=window.seed {
+        // An exact step with no extra hit does not break the chain.
+        let final_hits = (first..=window.seed).try_fold(0, |hits, target| {
             let step = Window {
                 seed: target - 1,
                 end: target,
                 run_start: window.run_start,
             };
-            hits = history.with_extra_hits(step.seed, &plan.ticks[step.seed], hits, |history| {
+            history.with_extra_hits(step.seed, &plan.ticks[step.seed], hits, |history| {
                 confirm_extra_hit_step(plan, history, &step, args.pads, backend)
-            });
-            if hits == 0 {
-                break;
-            }
-        }
-        if hits != 0 {
+            })
+        });
+        if let Some(hits) = final_hits
+            && hits != 0
+        {
             confirmed.push((window.seed, hits));
         }
     }
@@ -572,6 +612,7 @@ fn run_recording(
     let mut history = ReplayHistory::new(&plan.ticks);
     let bumps = confirm_seed_bumps(args, &roster, &plan, &plan.windows, &mut history);
     let confirmed = confirm_seed_hits(args, &roster, &plan, &plan.windows, &mut history);
+    let contact_bumps = confirm_contact_bumps(args, &roster, &plan, &plan.windows, &mut history);
     let mut seed_notes = history.notes();
     if bumps != 0 {
         seed_notes.push(format!("bumps confirmed before frame gaps: {bumps}"));
@@ -579,6 +620,11 @@ fn run_recording(
     if confirmed != 0 {
         seed_notes.push(format!(
             "extra hits confirmed from preceding steps: {confirmed}"
+        ));
+    }
+    if contact_bumps != 0 {
+        seed_notes.push(format!(
+            "bump cooldowns confirmed at new contacts: {contact_bumps}"
         ));
     }
     if args.from_first_kickoff {
@@ -620,6 +666,8 @@ fn run_step_probe(
     let mut history = ReplayHistory::new(&plan.ticks);
     let bumps = confirm_seed_bumps(args, &roster, &plan, from_ref(&window), &mut history);
     let confirmed = confirm_seed_hits(args, &roster, &plan, from_ref(&window), &mut history);
+    let contact_bumps =
+        confirm_contact_bumps(args, &roster, &plan, from_ref(&window), &mut history);
     let seed_tick = &plan.ticks[window.seed];
     let target_index = window.end;
     let target_tick = &plan.ticks[target_index];
@@ -663,6 +711,13 @@ fn run_step_probe(
         writeln!(
             out,
             "  Seed extra hits confirmed from preceding step: {confirmed}"
+        )
+        .unwrap();
+    }
+    if contact_bumps != 0 {
+        writeln!(
+            out,
+            "  Bump cooldowns confirmed at new contacts: {contact_bumps}"
         )
         .unwrap();
     }
@@ -1065,30 +1120,61 @@ mod tests {
     }
 
     #[test]
-    fn replays_seeded_collision_order() {
+    fn replays_fresh_checkpoints() {
         let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff"]);
         v3::init();
-        for (filename, row) in [
-            ("partycannon_3v3_300s.rlpr.zst", 1942), // Two end-wall manifolds.
-            ("wisp_3v3_300s.rlpr.zst", 4345),        // One car-to-car edge contact.
-        ] {
+        let cases: &[(_, &[_])] = &[
+            (
+                "partycannon_3v3_300s.rlpr.zst",
+                &[
+                    1942,  // Two end-wall manifolds.
+                    5360,  // Seed proxies retain the pair history for a ball squeeze.
+                    28116, // A contact starts a cooldown without a bump impulse.
+                ],
+            ),
+            (
+                "ripple_3v3_600s_rl278.rlpr.zst",
+                &[
+                    33620, // Two cars spend their gates in the seed tick.
+                    41009, // Only one of two consecutive touches spends its gate.
+                    62704, // The first sweep releases a mesh pair stored at the seed.
+                ],
+            ),
+            (
+                "wisp_3v3_300s.rlpr.zst",
+                &[
+                    4345,  // One car-to-car edge contact.
+                    21051, // Confirm through a tick without an extra hit.
+                    22542, // Both cars in the mutual bump have a cooldown.
+                ],
+            ),
+        ];
+        for &(filename, rows) in cases {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("recordings")
                 .join(filename);
             let mut recording = Recording::from_v12_file(&path).unwrap();
             let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
-            recording.ticks.truncate(row + 1);
+            recording.ticks.truncate(rows.last().unwrap() + 1);
             let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
-            let probe = plan.select_step_window(row).unwrap();
-            assert_eq!(plan.source_rows[probe.seed], row - 1, "{filename}");
-            let windows = from_ref(&probe);
+            let windows: Vec<_> = rows
+                .iter()
+                .map(|&row| {
+                    let probe = plan.select_step_window(row).unwrap();
+                    assert_eq!(plan.source_rows[probe.seed], row - 1, "{filename}");
+                    probe
+                })
+                .collect();
             let mut history = ReplayHistory::new(&plan.ticks);
-            confirm_seed_hits(&args, &roster, &plan, windows, &mut history);
+            confirm_seed_bumps(&args, &roster, &plan, &windows, &mut history);
+            confirm_seed_hits(&args, &roster, &plan, &windows, &mut history);
+            confirm_contact_bumps(&args, &roster, &plan, &windows, &mut history);
             let result =
-                run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
+                run_engine(Engine::V3, &args, &roster, &plan, &history, &windows, None).unwrap();
             assert_eq!(
-                result.steps.frames.exact, 1,
-                "{filename} row {row}: {:?}",
+                result.steps.frames.exact,
+                windows.len(),
+                "{filename}: {:?}",
                 result.steps
             );
         }
@@ -1349,7 +1435,7 @@ mod tests {
             ("nexto_1v1_300s.rlpr.zst", 5223, 120, 1), // The preceding touch also needs confirmation.
             (partycannon, 8754, 84, 0),                // Sum two extra hits in body order.
             (partycannon, 27717, 48, 1), // The ball matches despite unrelated car differences.
-            ("daizen_2v2_300s.rlpr.zst", 30418, 120, 2), // Body order differs from slot order.
+            ("daizen_2v2_300s.rlpr.zst", 30418, 120, 0), // Touch stamps prove both gates.
         ];
         for (filename, seed, steps, hits) in cases {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1392,9 +1478,13 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("recordings")
             .join(recording);
+        let segment_ticks =
+            std::env::var("RLPR_TRACE_SEGMENT_TICKS").unwrap_or_else(|_| "120".into());
         let args = Args::parse_from([
             "rlpr_metric",
             "--from-first-kickoff",
+            "--segment-ticks",
+            &segment_ticks,
             "--mesh-dir",
             concat!(env!("CARGO_MANIFEST_DIR"), "/../collision_meshes"),
         ]);
@@ -1402,6 +1492,7 @@ mod tests {
         let mut history = ReplayHistory::new(&plan.ticks);
         confirm_seed_bumps(&args, &roster, &plan, &plan.windows, &mut history);
         confirm_seed_hits(&args, &roster, &plan, &plan.windows, &mut history);
+        confirm_contact_bumps(&args, &roster, &plan, &plan.windows, &mut history);
         let mut backend = roster.v3_backend(args.dodge_deadzone);
         let detail = std::env::var("RLPR_TRACE_WINDOW")
             .ok()

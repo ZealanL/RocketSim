@@ -275,6 +275,35 @@ pub fn native_proxy_order(tick: &TickRecord, car_available: &[bool]) -> Option<N
     })
 }
 
+/// Read the stored dynamic proxy bounds in the captured body order.
+/// Do not use a pose to recalculate these bounds. They belong to the last
+/// collision detection, before the checkpoint pose was integrated.
+pub fn native_proxy_bounds(
+    tick: &TickRecord,
+    car_available: &[bool],
+) -> Option<Vec<(ReplayBodyRef, Vec3A, Vec3A)>> {
+    let bodies = verified_seed_snapshot(tick, SECTION_BODIES)?
+        .bodies
+        .as_ref()?;
+    if !section_ok(&bodies.report) {
+        return None;
+    }
+    let entries = catalog(&bodies.records).ok()?;
+    let mut bounds = Vec::new();
+    for body in &bodies.records {
+        let MapResult::Mapped(id) =
+            map_body(lookup(&entries, body.catalog_index).ok()?, car_available)
+        else {
+            continue;
+        };
+        if !body.has_broadphase_handle || body.broadphase_unique_id <= 0 {
+            return None;
+        }
+        bounds.push((id, body.stored_aabb_min.into(), body.stored_aabb_max.into()));
+    }
+    Some(bounds)
+}
+
 /// Why a capture was not restored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollisionReplaySkip {

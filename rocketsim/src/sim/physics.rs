@@ -67,6 +67,20 @@ impl BodyId {
     }
 }
 
+/// Stored broadphase bounds for a dynamic body at a checkpoint.
+///
+/// These bounds can differ from the shape bounds at the checkpoint pose.
+/// They include any padding and motion prediction from the last detection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BroadphaseBounds {
+    /// Body in the current arena.
+    pub body: BodyId,
+    /// Minimum world coordinates, in native Bullet units.
+    pub min: Vec3A,
+    /// Maximum world coordinates, in native Bullet units.
+    pub max: Vec3A,
+}
+
 /// Read-only description of one physics body.
 ///
 /// Read it with [`Arena::body_info`]. All values use native Bullet units.
@@ -481,6 +495,41 @@ impl Arena {
         self.bullet_world.refresh_aabbs();
     }
 
+    /// Restore the dynamic broadphase bounds from a checkpoint.
+    ///
+    /// Supply every dynamic body once, in body index order. Each bound must
+    /// be finite and ordered. Static bounds do not change. This method updates
+    /// overlap pairs but does not change body poses or velocities.
+    ///
+    /// Call it after setting the poses and before restoring contact manifolds.
+    /// The next collision step computes new bounds from live motion. If the
+    /// checkpoint has no verified bounds, use [`Self::refresh_collision_bounds`].
+    ///
+    /// Returns `false` without a change if the body list or bounds are invalid.
+    #[must_use]
+    pub fn restore_broadphase_bounds(&mut self, bounds: &[BroadphaseBounds]) -> bool {
+        if self
+            .bullet_world
+            .dynamic_bodies()
+            .map(|(index, _)| index)
+            .ne(bounds.iter().map(|bound| bound.body.index()))
+            || bounds.iter().any(|bound| {
+                !bound.min.is_finite()
+                    || !bound.max.is_finite()
+                    || !bound.min.cmple(bound.max).all()
+                    || (bound.max - bound.min).length_squared() >= 1e12
+            })
+        {
+            return false;
+        }
+        self.bullet_world.restore_dynamic_aabbs(
+            bounds
+                .iter()
+                .map(|bound| (bound.body.index(), Aabb::new(bound.min, bound.max))),
+        );
+        true
+    }
+
     /// Read every retained contact manifold in stored order.
     ///
     /// The iterator includes manifolds with no points and manifolds that touch
@@ -571,7 +620,8 @@ impl Arena {
     ///
     /// Call the method between steps, with exclusive access to the arena. Do
     /// not call it while the solver holds active contacts. If you moved bodies
-    /// to seed poses, call [`Arena::refresh_collision_bounds`] first.
+    /// to seed poses, call [`Arena::refresh_collision_bounds`] or
+    /// [`Arena::restore_broadphase_bounds`] first.
     ///
     /// # Errors
     ///

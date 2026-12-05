@@ -48,7 +48,8 @@ use glam::Vec3A;
 use rocketsim::{
     Arena, ArenaConfig, ArenaEvent, BallState, CarBodyConfig, CarState, GameMode, MutatorConfig,
     PhysState, Team,
-    consts::{TICK_RATE, TICK_TIME},
+    consts::{TICK_RATE, TICK_TIME, car::bump::COOLDOWN_TIME},
+    physics::BroadphaseBounds,
 };
 use rocketsim_test::{
     replay::collision::ReplayBodyRef,
@@ -60,7 +61,8 @@ use super::{
     replay_car_history::{CarHistoryTable, apply_car_replay_history},
     replay_car_state::apply_car_replay_state,
     replay_collision_state::{
-        extract_for_row_with_availability, native_car_body_order, native_proxy_order,
+        extract_for_row_with_availability, native_car_body_order, native_proxy_bounds,
+        native_proxy_order,
     },
     replay_pad_state::{PadAvailability, PadCredit, PadReplay},
     v12_activation_state,
@@ -101,6 +103,7 @@ pub struct ReplayHistory {
     pad_positions: Vec<Vec3A>,
     firings: Vec<Vec<ExtraFiring>>,
     bumps: Vec<BumpEvent>,
+    contact_bumps: Vec<BumpEvent>,
     confirmed_bumps: Vec<BumpEvent>,
     notes: Vec<String>,
 }
@@ -152,6 +155,7 @@ impl ReplayHistory {
             pad_positions,
             firings,
             bumps,
+            contact_bumps: Vec::new(),
             confirmed_bumps: Vec::new(),
             notes,
         }
@@ -236,6 +240,11 @@ impl ReplayHistory {
     pub fn set_confirmed_bumps(&mut self, mut bumps: Vec<BumpEvent>) {
         bumps.sort_by_key(|event| event.tick);
         self.confirmed_bumps = bumps;
+    }
+
+    /// Keep new cooldowns from exact contact steps, in row order.
+    pub fn set_contact_bumps(&mut self, bumps: Vec<BumpEvent>) {
+        self.contact_bumps = bumps;
     }
 
     /// Build the seed at one logical row.
@@ -363,7 +372,14 @@ impl ReplayHistory {
 
         state.jump_hold_broken = jump_hold_broken_at(ticks, run_start, seed, slot);
         apply_extra_firing(&self.firings, &mut state, seed, slot);
-        apply_bump_cooldown(&self.bumps, &mut state, seed, run_start, slot);
+        apply_bump_cooldown(
+            &self.bumps,
+            &self.contact_bumps,
+            &mut state,
+            seed,
+            run_start,
+            slot,
+        );
         state
     }
 
@@ -439,32 +455,41 @@ fn apply_extra_firing(
     };
 }
 
-/// Set the bump cooldown for one car at the seed row.
-///
-/// Apply events in tick order. A later event for the same attacker replaces an
-/// earlier event. Use only events inside the current run and the cooldown
-/// window. The victim is a recording slot.
+// A newly registered Soccar cooldown after the first post-tick decrement.
+const NEW_BUMP_COOLDOWN: f32 = (COOLDOWN_TIME + TICK_TIME * 0.5) - TICK_TIME;
+
+/// Take the newest bump in the current run. A replay-confirmed registration
+/// takes priority over an inferred kick on the same row.
 fn apply_bump_cooldown(
     bumps: &[BumpEvent],
+    contact_bumps: &[BumpEvent],
     state: &mut CarState,
     seed: usize,
     run_start: usize,
     slot: usize,
 ) {
-    let end = bumps.partition_point(|event| event.tick <= seed);
     let start = run_start.max(seed.saturating_sub(BUMP_COOLDOWN_TICKS - 1));
-    if let Some(event) = bumps[..end]
-        .iter()
-        .rev()
-        .take_while(|event| event.tick >= start)
-        .find(|event| event.attacker == slot)
+    let latest = |events: &[BumpEvent]| {
+        events_in_range(events, start..seed + 1)
+            .iter()
+            .rfind(|event| event.attacker == slot)
+            .copied()
+    };
+    let inferred = latest(bumps);
+    let confirmed = latest(contact_bumps);
+    let (event, duration) = if let Some(event) = confirmed
+        && inferred.is_none_or(|inferred| event.tick >= inferred.tick)
     {
-        let elapsed = (seed - event.tick) as f32 * TICK_TIME;
-        let remaining = rocketsim::consts::car::bump::COOLDOWN_TIME - elapsed;
-        if remaining > 0.0 {
-            state.bump_cooldown_timer = remaining;
-            state.bump_cooldown_victim = Some(event.victim);
-        }
+        (event, NEW_BUMP_COOLDOWN)
+    } else if let Some(event) = inferred {
+        (event, COOLDOWN_TIME)
+    } else {
+        return;
+    };
+    let remaining = duration - (seed - event.tick) as f32 * TICK_TIME;
+    if remaining > 0.0 {
+        state.bump_cooldown_timer = remaining;
+        state.bump_cooldown_victim = Some(event.victim);
     }
 }
 
@@ -803,9 +828,24 @@ impl V3Backend {
             .collect();
         let restore_pairs = pairs.len() > 1;
         if restore_pairs || !extract.state.is_empty() || !extract.world_slots.is_empty() {
-            // A stale spawn bound can remove a pair during the first step and
-            // discard its restored manifold. Update the bounds before restoring.
-            self.arena.refresh_collision_bounds();
+            let bounds = if native_body_layout {
+                native_proxy_bounds(row, &available)
+            } else {
+                None
+            };
+            let bounds = bounds.map(|bounds| {
+                bounds
+                    .into_iter()
+                    .map(|(body, min, max)| BroadphaseBounds {
+                        body: resolve(body),
+                        min,
+                        max,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            if !bounds.is_some_and(|bounds| self.arena.restore_broadphase_bounds(&bounds)) {
+                self.arena.refresh_collision_bounds();
+            }
         }
         if rocketsim_test::replay::collision::apply_seed(
             &mut self.arena,
@@ -875,6 +915,30 @@ impl V3Backend {
                         .car_ids
                         .iter()
                         .position(|&id| id == Some(hit.victim_car_idx))?,
+                })
+            })
+    }
+
+    /// New cooldowns from the last step, including contacts outside the bump
+    /// cone. Those contacts set a timer without producing a bump event.
+    pub fn last_step_bump_registrations(
+        &self,
+        tick: usize,
+    ) -> impl Iterator<Item = BumpEvent> + '_ {
+        self.car_ids
+            .iter()
+            .enumerate()
+            .filter_map(move |(attacker, car_id)| {
+                let state = self.arena.get_car_state((*car_id)?);
+                if state.bump_cooldown_timer != NEW_BUMP_COOLDOWN {
+                    return None;
+                }
+                let victim_id = state.bump_cooldown_victim?;
+                let victim = self.car_ids.iter().position(|&id| id == Some(victim_id))?;
+                Some(BumpEvent {
+                    tick,
+                    attacker,
+                    victim,
                 })
             })
     }

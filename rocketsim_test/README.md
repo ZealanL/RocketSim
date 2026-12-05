@@ -187,6 +187,7 @@ To rank the windows by lost frames, run the ignored `trace_windows` test.
 Set `RLPR_TRACE_RECORDING` to a bundled filename or an absolute path. The test
 uses Partycannon when the variable is not set. Set `RLPR_TRACE_WINDOW` to a
 seed row from the report to see the first mismatch in that window.
+Set `RLPR_TRACE_SEGMENT_TICKS=1` to test a new checkpoint at each scored step.
 
 ```sh
 RLPR_TRACE_RECORDING=daizen_2v2_300s.rlpr.zst \
@@ -218,9 +219,10 @@ prefix cannot always distinguish it from a double jump.
 
 RocketSim v3 restores supported dynamic contact geometry and ball interpolation
 state. It uses verified seed handles to order the two bodies of a dynamic
-pair. It updates the broadphase bounds at the seed poses before it restores
-manifolds. This prevents stale spawn bounds from removing restored contacts
-on the first step.
+pair. Before restoring manifolds, it can restore the stored broadphase
+bounds from a verified body array. The first sweep then adds and removes
+pairs from the seed state. If the stored bounds are not usable, it refreshes
+the bounds from the seed poses. This removes stale spawn bounds.
 
 If the verified seed body array has the ball before all cars, v3 adds the cars
 in that order. Collision bounds and wheel updates then use the captured order.
@@ -246,15 +248,24 @@ restore the ball–car order alone. This controls the order of new manifolds
 for those pairs. It does not add pairs or reorder manifolds already restored.
 RocketGPU does not restore these contact or interpolation fields.
 
-An extra hit can be hard to identify when the ball touches the world or more
-than one car. For a seed with a recent touch and an unknown hit gate,
-RocketSim v3 can replay the preceding step. The import must match the capture
-bit for bit. After the step, the ball and each car that applied an extra hit
-must also match bit for bit. If that step cannot confirm the hit, the metric
-can check earlier steps with unresolved recent touches in the same run. It
-uses each confirmed hit only to check the next step in the chain. Both
+The metric can read the extra-hit gate from a run of same-frame touch stamps.
+The first touch after a gap spends the gate. The next consecutive touch is
+blocked. The metric uses this rule only when it can verify the start of the
+run and the ball does not touch the world.
+
+For a seed with a recent touch and an unknown hit gate, RocketSim v3 can
+replay the preceding step. The import must match the capture bit for bit.
+After the step, the ball and each car that applied an extra hit must also
+match bit for bit. The metric can check a chain of earlier steps in the same
+run. A matching step without an extra hit does not break the chain. Both
 adapters keep the final confirmation for the seed. This check ends at the
 seed. It does not use the scored target.
+
+The metric can also replay a step where a car starts to report a contact.
+If the import and result match the capture, both adapters keep any new bump
+cooldown for later seeds in the same run. A contact can start a cooldown even
+if it does not apply a bump impulse. The contact flag only selects the probe.
+It does not prove which car starts a cooldown.
 
 A seed can carry a bump cooldown across one missing live physics frame.
 RocketSim v3 first replays the earlier bump step and checks for an exact
