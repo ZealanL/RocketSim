@@ -10,7 +10,7 @@ use crate::{
             shapes::collision_shape::CollisionShapes,
         },
         linear_math::{
-            bullet_quat_from_basis_columns, integrate_orientation_from_quat,
+            bullet_quat_from_basis_columns, cross_unfused, integrate_orientation_from_quat,
             integrate_trans_no_rot, quat_from_basis_columns, world_inverse_inertia,
         },
     },
@@ -560,7 +560,7 @@ impl RigidBody {
             }
             Impulse::LinearRelPos(v, rel_pos) => {
                 lin_impulse = v * massed_scaler;
-                ang_impulse = self.inv_inertia_tensor_world * rel_pos.cross(v);
+                ang_impulse = self.inv_inertia_tensor_world * cross_unfused(rel_pos, v);
                 if !massed {
                     ang_impulse *= self.mass; // Have to undo the effects of inv inertia tensor
                 }
@@ -661,7 +661,7 @@ impl RigidBody {
     }
 
     pub fn get_vel_in_local_point(&self, rel_pos: Vec3A) -> Vec3A {
-        self.lin_vel + self.ang_vel.cross(rel_pos)
+        self.lin_vel + cross_unfused(self.ang_vel, rel_pos)
     }
 
     pub fn update_activation_state(&mut self, time_step: f32) {
@@ -722,11 +722,11 @@ impl RigidBody {
     }
 
     pub fn compute_impulse_denominator_at_offset(&self, offset: Vec3A, normal: Vec3A) -> f32 {
-        let torque_axis = offset.cross(normal);
+        let torque_axis = cross_unfused(offset, normal);
         // The tensor stores the inverse inertia with the local scale on the
         // right-hand matrix. Use its columns without transposing them. The
         // two products need not agree in the low bits.
-        let vec = (self.inv_inertia_tensor_world * torque_axis).cross(offset);
+        let vec = cross_unfused(self.inv_inertia_tensor_world * torque_axis, offset);
 
         self.inv_mass + normal.dot(vec)
     }

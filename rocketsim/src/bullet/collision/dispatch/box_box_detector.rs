@@ -14,7 +14,7 @@ use crate::bullet::{
         shapes::box_shape::BoxShape,
     },
     dynamics::rigid_body::RigidBody,
-    linear_math::Obb,
+    linear_math::{Obb, cross_unfused},
 };
 
 fn line_closest_approach(pa: Vec3A, ua: Vec3A, pb: Vec3A, ub: Vec3A) -> f32 {
@@ -583,7 +583,7 @@ fn box_box_sat(obb1: &Obb, r1t: &Mat3A, obb2: &Obb) -> Option<Hit> {
 
         for (j, r_col) in rij_cols.into_iter().enumerate() {
             let [j1, j2] = OTHER_AXES[j];
-            let n = axis.cross(r_col);
+            let n = cross_unfused(axis, r_col);
             let expr2 = obb1.extent[i1] * q_cols[j][i2]
                 + obb1.extent[i2] * q_cols[j][i1]
                 + obb2.extent[j1] * q_rows[i][j2]

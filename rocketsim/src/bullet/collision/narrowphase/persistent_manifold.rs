@@ -4,7 +4,7 @@ use glam::{Vec3A, Vec4};
 use super::manifold_point::ManifoldPoint;
 use crate::bullet::{
     dynamics::rigid_body::{CollisionFlags, RigidBody},
-    linear_math::AffineExt,
+    linear_math::{AffineExt, cross_unfused},
 };
 
 pub trait ContactAddedCallback {
@@ -148,9 +148,7 @@ impl PersistentManifold {
 
     #[inline]
     fn get_res(new_contact_local: Vec3A, point1: Vec3A, point2: Vec3A, point3: Vec3A) -> f32 {
-        (new_contact_local - point1)
-            .cross(point2 - point3)
-            .length_squared()
+        cross_unfused(new_contact_local - point1, point2 - point3).length_squared()
     }
 
     #[inline]

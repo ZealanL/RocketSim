@@ -11,7 +11,7 @@ use crate::{
             },
         },
         dynamics::rigid_body::RigidBody,
-        linear_math::interpolate_3,
+        linear_math::{cross_unfused, interpolate_3},
     },
     shared::QuadRayInfo,
 };
@@ -196,8 +196,10 @@ impl TrianglePlane {
         // distance and the intersection fraction then use the same face
         // vector. Pre-normalizing the face first changes the hit fraction by
         // more than one ULP, and the contact point moves with it.
-        let face = (triangle.points[1] - triangle.points[0])
-            .cross(triangle.points[2] - triangle.points[0]);
+        let face = cross_unfused(
+            triangle.points[1] - triangle.points[0],
+            triangle.points[2] - triangle.points[0],
+        );
         Self {
             face,
             edge_tolerance: EDGE_TOLERANCE * face.length_squared(),
@@ -254,18 +256,18 @@ impl<T: QuadRayResultCallback> BridgeTriQuadRayCallback<'_, T> {
         let point = s * self.from[ray_idx] + distance * self.to[ray_idx];
         let v0p = triangle.points[0] - point;
         let v1p = triangle.points[1] - point;
-        let cp0 = v0p.cross(v1p);
+        let cp0 = cross_unfused(v0p, v1p);
         if cp0.dot(face) < plane.edge_tolerance {
             return;
         }
 
         let v2p = triangle.points[2] - point;
-        let cp1 = v1p.cross(v2p);
+        let cp1 = cross_unfused(v1p, v2p);
         if cp1.dot(face) < plane.edge_tolerance {
             return;
         }
 
-        let cp2 = v2p.cross(v0p);
+        let cp2 = cross_unfused(v2p, v0p);
         if cp2.dot(face) < plane.edge_tolerance {
             return;
         }

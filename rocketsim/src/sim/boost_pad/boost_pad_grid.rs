@@ -5,6 +5,7 @@ use glam::Vec3A;
 use super::{BoostPad, BoostPadGeometry};
 use crate::{
     BoostPadConfig, BoostPadState, Car, CarState, GameMode, MutatorConfig,
+    bullet::linear_math::cross_unfused,
     consts::{BT_TO_UU, TICK_RATE, TICK_TIME, UU_TO_BT, boost_pads},
     shared::{Aabb, bvh},
     sim::quantize::position_uu,
@@ -113,7 +114,7 @@ fn hitbox_overlaps_pad_box(pad: &BoostPad, car_center: Vec3A, car: &Car) -> bool
         .chain(car_axes.into_iter().flat_map(|car_axis| {
             world_axes
                 .into_iter()
-                .map(move |world_axis| car_axis.cross(world_axis))
+                .map(move |world_axis| cross_unfused(car_axis, world_axis))
         }))
     {
         if axis.length_squared() <= f32::EPSILON {

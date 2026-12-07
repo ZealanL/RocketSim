@@ -2,6 +2,7 @@ use arrayvec::ArrayVec;
 use glam::{Mat3A, Vec3A};
 
 use super::{Gjk, GjkSimplex};
+use crate::bullet::linear_math::cross_unfused;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EpaStatus {
@@ -183,7 +184,7 @@ impl Epa2 {
         let b = self.sv_store[b_idx];
 
         let ba = b.w - a.w;
-        let n_ab = ba.cross(face_n);
+        let n_ab = cross_unfused(ba, face_n);
         let a_dot_nab = a.w.dot(n_ab);
 
         if a_dot_nab < 0.0 {
@@ -224,7 +225,7 @@ impl Epa2 {
         let b = self.sv_store[b_idx];
         let c = self.sv_store[c_idx];
 
-        let n = (b.w - a.w).cross(c.w - a.w);
+        let n = cross_unfused(b.w - a.w, c.w - a.w);
         let l = n.length();
         if l > Self::ACCURACY {
             let mut dist = 0.0;
@@ -265,7 +266,7 @@ impl Epa2 {
         let b = self.sv_store[b_idx];
         let c = self.sv_store[c_idx];
 
-        let n = (b.w - a.w).cross(c.w - a.w);
+        let n = cross_unfused(b.w - a.w, c.w - a.w);
         let l = n.length();
 
         if l > Self::ACCURACY {
@@ -514,15 +515,21 @@ impl Epa2 {
         self.result.c[1] = b_idx;
         self.result.c[2] = c_idx;
 
-        self.result.p[0] = (self.sv_store[b_idx].w - projection)
-            .cross(self.sv_store[c_idx].w - projection)
-            .length();
-        self.result.p[1] = (self.sv_store[c_idx].w - projection)
-            .cross(self.sv_store[a_idx].w - projection)
-            .length();
-        self.result.p[2] = (self.sv_store[a_idx].w - projection)
-            .cross(self.sv_store[b_idx].w - projection)
-            .length();
+        self.result.p[0] = cross_unfused(
+            self.sv_store[b_idx].w - projection,
+            self.sv_store[c_idx].w - projection,
+        )
+        .length();
+        self.result.p[1] = cross_unfused(
+            self.sv_store[c_idx].w - projection,
+            self.sv_store[a_idx].w - projection,
+        )
+        .length();
+        self.result.p[2] = cross_unfused(
+            self.sv_store[a_idx].w - projection,
+            self.sv_store[b_idx].w - projection,
+        )
+        .length();
 
         let sum = self.result.p[0] + self.result.p[1] + self.result.p[2];
         self.result.p[0] /= sum;

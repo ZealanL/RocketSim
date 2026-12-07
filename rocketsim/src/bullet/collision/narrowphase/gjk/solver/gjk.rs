@@ -2,6 +2,7 @@ use arrayvec::ArrayVec;
 use glam::{Mat3A, Vec3A};
 
 use super::MinkowskiDiff;
+use crate::bullet::linear_math::cross_unfused;
 
 #[derive(Clone, Copy)]
 pub struct GjkSupport {
@@ -261,7 +262,7 @@ impl<'a> Gjk<'a> {
                         1 => axis.y = 1.0,
                         _ => axis.z = 1.0,
                     }
-                    let p = d.cross(axis);
+                    let p = cross_unfused(d, axis);
                     if p.length_squared() > 0.0 {
                         self.append_vertex::<ENABLE_MARGIN>(simplex_index, p);
                         if self.enclose_origin::<ENABLE_MARGIN>() {
@@ -282,8 +283,10 @@ impl<'a> Gjk<'a> {
                 let c0 = self.simplices[simplex_index].c[0];
                 let c1 = self.simplices[simplex_index].c[1];
                 let c2 = self.simplices[simplex_index].c[2];
-                let n = (self.store[c1].w - self.store[c0].w)
-                    .cross(self.store[c2].w - self.store[c0].w);
+                let n = cross_unfused(
+                    self.store[c1].w - self.store[c0].w,
+                    self.store[c2].w - self.store[c0].w,
+                );
                 if n.length_squared() > 0.0 {
                     self.append_vertex::<ENABLE_MARGIN>(simplex_index, n);
                     if self.enclose_origin::<ENABLE_MARGIN>() {
@@ -378,7 +381,7 @@ impl<'a> Gjk<'a> {
         let vt = [a, b, c];
         let dl = [a - b, b - c, c - a];
 
-        let n = dl[0].cross(dl[1]);
+        let n = cross_unfused(dl[0], dl[1]);
         let l = n.length_squared();
 
         if l > Self::SIMPLEX3_EPS {
@@ -387,7 +390,7 @@ impl<'a> Gjk<'a> {
             let mut subm: u8 = 0;
 
             for i in 0..3 {
-                if vt[i].dot(dl[i].cross(n)) > 0.0 {
+                if vt[i].dot(cross_unfused(dl[i], n)) > 0.0 {
                     let j = IMD3[i];
                     let subd = Self::project_origin_2(vt[i], vt[j], &mut subw, &mut subm);
                     if (mindist < 0.0) || (subd < mindist) {
@@ -408,8 +411,8 @@ impl<'a> Gjk<'a> {
                 let p = n * (d / l);
                 mindist = p.length_squared();
                 *m = 7;
-                w[0] = dl[1].cross(b - p).length() / s;
-                w[1] = dl[2].cross(c - p).length() / s;
+                w[0] = cross_unfused(dl[1], b - p).length() / s;
+                w[1] = cross_unfused(dl[2], c - p).length() / s;
                 w[2] = 1.0 - (w[0] + w[1]);
             }
 
@@ -432,7 +435,7 @@ impl<'a> Gjk<'a> {
         let dl = [a - d, b - d, c - d];
         let vl = Self::det(dl[0], dl[1], dl[2]);
 
-        let ng = (vl * a.dot((b - c).cross(a - b))) <= 0.0;
+        let ng = (vl * a.dot(cross_unfused(b - c, a - b))) <= 0.0;
         if ng && vl.abs() > Self::SIMPLEX4_EPS {
             let mut mindist = -1.0f32;
             let mut subw = [0.0f32; 4];
@@ -440,7 +443,7 @@ impl<'a> Gjk<'a> {
 
             for i in 0..3 {
                 let j = IMD3[i];
-                let s = vl * d.dot(dl[i].cross(dl[j]));
+                let s = vl * d.dot(cross_unfused(dl[i], dl[j]));
                 if s > 0.0 {
                     let subd = Self::project_origin_3(vt[i], vt[j], d, &mut subw, &mut subm);
                     if (mindist < 0.0) || (subd < mindist) {

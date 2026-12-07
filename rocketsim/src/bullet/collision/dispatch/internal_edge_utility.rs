@@ -19,7 +19,7 @@ use crate::{
             },
         },
         dynamics::rigid_body::RigidBody,
-        linear_math::{AffineExt, QuatExt, basis_columns_from_quat},
+        linear_math::{AffineExt, QuatExt, basis_columns_from_quat, cross_unfused},
     },
     shared::{
         bvh::Tree,
@@ -87,7 +87,7 @@ impl ProcessTriangle for ConnectivityProcessor<'_> {
             ])
             .normal;
 
-            let mut edge_cross_a = edge.cross(self.shape.normal).normalize();
+            let mut edge_cross_a = cross_unfused(edge, self.shape.normal).normalize();
             {
                 let tmp = self.shape.points[other_idx_a] - self.shape.points[shared_verts_a[0]];
                 if edge_cross_a.dot(tmp) < 0.0 {
@@ -95,7 +95,7 @@ impl ProcessTriangle for ConnectivityProcessor<'_> {
                 }
             }
 
-            let mut edge_cross_b = edge.cross(normal_b).normalize();
+            let mut edge_cross_b = cross_unfused(edge, normal_b).normalize();
             {
                 let tmp = tri.points[other_idx_b] - tri.points[shared_verts_b[0]];
                 if edge_cross_b.dot(tmp) < 0.0 {
@@ -103,7 +103,7 @@ impl ProcessTriangle for ConnectivityProcessor<'_> {
                 }
             }
 
-            let calculated_edge = edge_cross_a.cross(edge_cross_b);
+            let calculated_edge = cross_unfused(edge_cross_a, edge_cross_b);
             let len2 = calculated_edge.length_squared();
 
             let mut corrected_angle = 0.0;
@@ -111,7 +111,7 @@ impl ProcessTriangle for ConnectivityProcessor<'_> {
 
             if len2 >= TriangleInfoMap::PLANAR_EPSILON {
                 let calculated_edge = calculated_edge.normalize();
-                let calculated_normal_a = calculated_edge.cross(edge_cross_a).normalize();
+                let calculated_normal_a = cross_unfused(calculated_edge, edge_cross_a).normalize();
                 let angle2 = get_angle(calculated_normal_a, edge_cross_a, edge_cross_b);
                 let ang4 = PI - angle2;
 
@@ -223,7 +223,7 @@ fn clamp_normal(
     local_contact_normal_on_b: Vec3A,
     corrected_edge_angle: f32,
 ) -> Option<Vec3A> {
-    let edge_cross = edge.cross(tri_normal_org).normalize();
+    let edge_cross = cross_unfused(edge, tri_normal_org).normalize();
     let cur_angle = get_angle(edge_cross, tri_normal_org, local_contact_normal_on_b);
 
     if (corrected_edge_angle < 0.0 && cur_angle < corrected_edge_angle)

@@ -2,12 +2,12 @@
 
 use glam::Vec3A;
 
+use crate::bullet::linear_math::cross_unfused;
+
 /// Triangle face normal, or `None` for degenerate (zero-area) triangles.
 #[must_use]
 pub fn try_calc_tri_normal(points: &[Vec3A; 3]) -> Option<Vec3A> {
-    (points[1] - points[0])
-        .cross(points[2] - points[0])
-        .try_normalize()
+    cross_unfused(points[1] - points[0], points[2] - points[0]).try_normalize()
 }
 
 #[must_use]

@@ -2,11 +2,14 @@ use glam::{Affine3A, Vec3A};
 
 use super::{NUM_WHEELS, raycaster::VehicleRaycasterResult};
 use crate::{
-    bullet::dynamics::{
-        constraint_solver::contact_constraint::{
-            resolve_single_bilateral_fake_ground_at_offset, resolve_single_collision,
+    bullet::{
+        dynamics::{
+            constraint_solver::contact_constraint::{
+                resolve_single_bilateral_fake_ground_at_offset, resolve_single_collision,
+            },
+            rigid_body::RigidBody,
         },
-        rigid_body::RigidBody,
+        linear_math::cross_unfused,
     },
     consts::{BT_TO_UU, UU_TO_BT, bullet_vehicle, curves},
     sim::UserInfoType,
@@ -19,7 +22,7 @@ use crate::{
 #[inline]
 pub(super) fn apply_wheel_impulse(cb: &mut RigidBody, impulse: Vec3A, rel_pos: Vec3A) {
     cb.lin_vel += impulse * cb.inv_mass;
-    let torque = rel_pos.cross(impulse);
+    let torque = cross_unfused(rel_pos, impulse);
     cb.ang_vel += cb.apply_inverse_inertia_world_bt(torque);
 }
 
@@ -28,10 +31,10 @@ pub(super) fn apply_wheel_impulse(cb: &mut RigidBody, impulse: Vec3A, rel_pos: V
 /// Uses the column-dot order and rows built from the inertia basis. The
 /// stored world tensor is not exactly symmetric in `f32`.
 fn impulse_denominator_column(body: &RigidBody, rel: Vec3A, normal: Vec3A) -> f32 {
-    let torque_axis = rel.cross(normal);
+    let torque_axis = cross_unfused(rel, normal);
     let angular = body.world_inverse_inertia_from_basis() * torque_axis;
 
-    body.inv_mass + normal.dot(angular.cross(rel))
+    body.inv_mass + normal.dot(cross_unfused(angular, rel))
 }
 
 /// Pushback magnitude for a wheel that rests on another car.
@@ -252,9 +255,9 @@ impl WheelInfo {
 
     pub fn refresh_friction_curves(&mut self, chassis: &RigidBody, input: FrictionCurveInput) {
         let lat_dir = self.axle_dir;
-        let long_dir = lat_dir.cross(input.contact_normal);
+        let long_dir = cross_unfused(lat_dir, input.contact_normal);
         let wheel_delta = self.hard_point - input.chassis_translation;
-        let cross_vec = (chassis.ang_vel.cross(wheel_delta) + chassis.lin_vel) * BT_TO_UU;
+        let cross_vec = (cross_unfused(chassis.ang_vel, wheel_delta) + chassis.lin_vel) * BT_TO_UU;
         let base_friction = cross_vec.dot(lat_dir).abs();
         let friction_curve_input = if base_friction > 5.0 {
             base_friction / (cross_vec.dot(long_dir).abs() + base_friction)
@@ -304,7 +307,7 @@ impl WheelInfo {
     ) -> Vec3A {
         let axle_dir = self.axle_dir;
 
-        let forward_dir = contact_normal.cross(axle_dir).normalize_or_zero();
+        let forward_dir = cross_unfused(contact_normal, axle_dir).normalize_or_zero();
 
         // Lateral friction resolves against a fixed ground body, not the
         // body that the wheel ray hit.

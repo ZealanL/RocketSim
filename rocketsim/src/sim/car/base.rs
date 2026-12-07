@@ -21,6 +21,7 @@ use crate::{
             rigid_body::{CollisionFlags, Impulse, RigidBody, RigidBodyConstructionInfo},
             vehicle::{NUM_WHEELS, VehicleRL, WheelInfo},
         },
+        linear_math::cross_unfused,
     },
     consts::{BT_TO_UU, TICK_TIME, UU_TO_BT, car as car_consts, uu_to_bt_round_trip_vec},
     shared::{round_ties_even, round_ties_even_vec3a},
@@ -672,8 +673,8 @@ impl Car {
         // quantized basis columns. The two forms differ in the low bits.
         let (forward_dir, right_dir, _) = ue3::quat_axes(rb.get_world_rot());
 
-        let cross_right_dir = ground_up_dir.cross(forward_dir);
-        let cross_forward_dir = ground_down_dir.cross(cross_right_dir);
+        let cross_right_dir = cross_unfused(ground_up_dir, forward_dir);
+        let cross_forward_dir = cross_unfused(ground_down_dir, cross_right_dir);
 
         let right_dot = right_dir.dot(cross_right_dir).clamp(0.0, 1.0);
         let forward_dot = forward_dir.dot(cross_forward_dir).clamp(0.0, 1.0);

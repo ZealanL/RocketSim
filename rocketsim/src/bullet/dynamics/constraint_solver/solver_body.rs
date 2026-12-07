@@ -1,6 +1,6 @@
 use glam::Vec3A;
 
-use crate::bullet::dynamics::rigid_body::RigidBody;
+use crate::bullet::{dynamics::rigid_body::RigidBody, linear_math::cross_unfused};
 
 #[derive(Clone, Copy)]
 pub struct SolverBody {
@@ -61,6 +61,6 @@ impl SolverBody {
     pub fn get_vel_in_local_point_no_delta(&self, rel_pos: Vec3A) -> Vec3A {
         self.lin_vel
             + self.external_force_impulse
-            + (self.ang_vel + self.external_torque_impulse).cross(rel_pos)
+            + cross_unfused(self.ang_vel + self.external_torque_impulse, rel_pos)
     }
 }

@@ -1,5 +1,7 @@
 use glam::Vec3A;
 
+use crate::bullet::linear_math::cross_unfused;
+
 const VERTA: usize = 0;
 const VERTB: usize = 1;
 const VERTC: usize = 2;
@@ -372,7 +374,7 @@ impl VoronoiSimplexSolver {
     }
 
     fn point_outside_of_plane(p: Vec3A, a: Vec3A, b: Vec3A, c: Vec3A, d: Vec3A) -> Option<bool> {
-        let normal = (b - a).cross(c - a);
+        let normal = cross_unfused(b - a, c - a);
 
         let signp = (p - a).dot(normal);
         let signd = (d - a).dot(normal);
