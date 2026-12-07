@@ -259,9 +259,9 @@ wheel update order.
 A verified Soccar seed can also restore manifold slots for the main floor,
 goal floors, ceiling, side walls, and uniquely matched meshes. RocketSim v3
 keeps those slots in the captured dispatcher order. The solver keeps the
-island sort order for these seeds. A verified empty dispatcher snapshot also
-keeps the island sort order. Both cases skip the extra mesh ordering pass
-that a fresh arena uses.
+island sort order for these seeds. A verified snapshot with only supported
+dynamic manifolds, or no manifolds, also keeps the island sort order. These
+seeds skip the extra mesh ordering pass that a fresh arena uses.
 
 A mesh point needs a local anchor that rebuilds the captured world point.
 If a plane uses a different local frame, v3 can convert a captured point on

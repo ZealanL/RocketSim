@@ -906,8 +906,9 @@ impl V3Backend {
         {
             return;
         }
-        // An empty dispatcher snapshot still has verified order.
-        if extract.summary.native_manifolds == 0 {
+        // A complete dispatcher restore keeps its order even without world
+        // slots. An incomplete extract does not prove that order.
+        if extract.summary.is_complete_manifold_set() {
             self.arena.preserve_checkpoint_contact_order();
         }
         if pairs.len() < 2 || self.arena.restore_retained_pair_order(&pairs) || !native_body_layout

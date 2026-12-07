@@ -401,8 +401,7 @@ impl CarBodyConfig {
         let mut found = None;
         let mut idx = 0;
         while idx < CarBodyPreset::ALL.len() {
-            let preset = CarBodyPreset::ALL[idx];
-            let candidate = Self::make_car_config(idx, preset.three_wheels());
+            let candidate = Self::make_car_config(idx);
             if self.same_geometry(&candidate) {
                 if found.is_some() {
                     return None;
@@ -423,7 +422,10 @@ impl CarBodyConfig {
             && self.three_wheels == other.three_wheels
     }
 
-    const fn make_car_config(idx: usize, three_wheels: bool) -> Self {
+    const fn make_car_config(idx: usize) -> Self {
+        let preset = CarBodyPreset::ALL[idx];
+        let (steer_angle_curve, powerslide_steer_angle_curve) =
+            curves::PRESET_STEERING[idx].radians;
         Self {
             hitbox_size: HITBOX_SIZES[idx],
             hitbox_pos_offset: HITBOX_OFFSETS[idx],
@@ -437,32 +439,22 @@ impl CarBodyConfig {
                 suspension_rest_length: BACK_WHEEL_SUS_REST[idx],
                 connection_point_offset: BACK_WHEELS_OFFSET[idx],
             },
-            three_wheels,
+            three_wheels: preset.three_wheels(),
             dodge_deadzone: Self::DEFAULT_DODGE_DEADZONE,
-            steer_angle_curve: if idx == 2 {
-                curves::PLANK_STEER_ANGLE_FROM_SPEED
-            } else if idx == 6 {
-                curves::STEER_ANGLE_FROM_SPEED_THREEWHEEL
-            } else {
-                curves::STEER_ANGLE_FROM_SPEED
-            },
-            powerslide_steer_angle_curve: if idx == 2 {
-                curves::PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED
-            } else {
-                curves::POWERSLIDE_STEER_ANGLE_FROM_SPEED
-            },
-            preset: Some(CarBodyPreset::ALL[idx]),
+            steer_angle_curve,
+            powerslide_steer_angle_curve,
+            preset: Some(preset),
             respawn_height_uu: None,
         }
     }
 
-    pub const OCTANE: Self = Self::make_car_config(0, false);
-    pub const DOMINUS: Self = Self::make_car_config(1, false);
-    pub const PLANK: Self = Self::make_car_config(2, false);
-    pub const BREAKOUT: Self = Self::make_car_config(3, false);
-    pub const HYBRID: Self = Self::make_car_config(4, false);
-    pub const MERC: Self = Self::make_car_config(5, false);
-    pub const PSYCLOPS: Self = Self::make_car_config(6, true);
+    pub const OCTANE: Self = Self::make_car_config(0);
+    pub const DOMINUS: Self = Self::make_car_config(1);
+    pub const PLANK: Self = Self::make_car_config(2);
+    pub const BREAKOUT: Self = Self::make_car_config(3);
+    pub const HYBRID: Self = Self::make_car_config(4);
+    pub const MERC: Self = Self::make_car_config(5);
+    pub const PSYCLOPS: Self = Self::make_car_config(6);
 }
 
 #[cfg(feature = "serde")]

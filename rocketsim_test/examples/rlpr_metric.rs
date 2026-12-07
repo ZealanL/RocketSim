@@ -1486,36 +1486,32 @@ mod tests {
     }
 
     #[test]
-    fn replays_120_ticks_from_contact_and_jump_seeds() {
-        const STEPS: usize = 120;
-        let args = Args::parse_from([
-            "rlpr_metric",
-            "--from-first-kickoff",
-            "--segment-ticks",
-            "120",
-        ]);
+    fn replays_from_contact_and_jump_checkpoints() {
+        let args = Args::parse_from(["rlpr_metric", "--from-first-kickoff", "--continuous"]);
         v3::init();
-        for (filename, seed) in [
-            ("veai_3v3_320s_rl278.rlpr.zst", 17186), // The ceiling point uses a different local frame.
-            ("wisp_3v3_300s.rlpr.zst", 23323), // An empty goal-floor manifold affects island order.
-            ("ripple_3v3_600s_rl278.rlpr.zst", 40773), // A jump that ends on the ground stays blocked.
-            ("ripple_3v3_600s_rl278.rlpr.zst", 41857), // An empty checkpoint still has stored bounds.
-            ("partycannon_3v3_300s.rlpr.zst", 21691), // Two retiring world pairs change manifold order.
-            ("ripple_3v3_600s_rl278.rlpr.zst", 35693), // Ball contacts depend on the retained pair order.
+        let ripple = "ripple_3v3_600s_rl278.rlpr.zst";
+        for (filename, seed, steps) in [
+            ("veai_3v3_320s_rl278.rlpr.zst", 17186, 120), // The ceiling point uses a different local frame.
+            ("wisp_3v3_300s.rlpr.zst", 23323, 120), // An empty goal-floor manifold affects island order.
+            (ripple, 40773, 120),                   // A jump that ends on the ground stays blocked.
+            (ripple, 41857, 120),                   // An empty checkpoint still has stored bounds.
+            ("partycannon_3v3_300s.rlpr.zst", 21691, 120), // Two retiring world pairs change manifold order.
+            (ripple, 35693, 120), // Ball contacts depend on the retained pair order.
+            (ripple, 41706, 360), // A checkpoint with only car contacts keeps the island order.
         ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("recordings")
                 .join(filename);
             let mut recording = Recording::from_v12_file(&path).unwrap();
             let roster = Roster::load(&path, recording.info.num_cars as usize, &args).unwrap();
-            recording.ticks.truncate(seed + STEPS + 1);
+            recording.ticks.truncate(seed + steps + 1);
             let plan = Plan::from_first_kickoff(recording.ticks, args.segment_ticks).unwrap();
 
             // Start at the checkpoint under test, not at a corpus window boundary.
             let into_seed = plan.select_step_window(seed).unwrap();
-            let into_end = plan.select_step_window(seed + STEPS).unwrap();
+            let into_end = plan.select_step_window(seed + steps).unwrap();
             assert_eq!(into_seed.run_start, into_end.run_start, "{filename}");
-            assert_eq!(into_end.end - into_seed.end, STEPS, "{filename}");
+            assert_eq!(into_end.end - into_seed.end, steps, "{filename}");
             let window = Window {
                 run_start: into_seed.run_start,
                 seed: into_seed.end,
@@ -1530,7 +1526,7 @@ mod tests {
             let result =
                 run_engine(Engine::V3, &args, &roster, &plan, &history, windows, None).unwrap();
             assert_eq!(
-                result.steps.frames.exact, STEPS,
+                result.steps.frames.exact, steps,
                 "{filename} seed {seed}: {:?}",
                 result.steps
             );

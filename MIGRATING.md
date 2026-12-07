@@ -88,6 +88,11 @@ identity or the custom demo respawn height. The viewer infers the preset from
 geometry on protocol 1 connections. Do not use an arena snapshot as a portable
 physics copy.
 
+The Dominus, Breakout, and Hybrid presets use body-specific steering and
+powerslide curves. The Psyclops preset uses its own powerslide curve.
+Serialized configurations keep their stored curves. To use the new defaults,
+start with the preset constant and apply your tuning overrides again.
+
 ### Lock ball rotation without forcing identity
 
 Use `ArenaConfig::with_ball_rotation(BallRotationMode::Locked)` to skip

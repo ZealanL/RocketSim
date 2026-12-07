@@ -56,10 +56,14 @@ fn tuning_override_keeps_preset() {
     assert_eq!(decoded.preset(), Some(CarBodyPreset::Dominus));
     assert_eq!(decoded.dodge_deadzone(), 0.35);
 
-    // The 0.3.7 serializer wrote this fixture before the API changed.
+    // The 0.3.7 Dominus used the same curves as Octane. Preserve the
+    // stored curves when the decoder infers the preset from geometry.
     let legacy = include_str!("fixtures/car_body_config_v03.json");
     let decoded: CarBodyConfig = serde_json::from_str(legacy).expect("legacy decode");
-    assert_eq!(decoded, tuned);
+    let legacy_tuned = tuned
+        .with_steer_angle_curve(*CarBodyConfig::OCTANE.steer_angle_curve())
+        .with_powerslide_steer_angle_curve(*CarBodyConfig::OCTANE.powerslide_steer_angle_curve());
+    assert_eq!(decoded, legacy_tuned);
 }
 
 #[test]

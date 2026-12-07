@@ -8,15 +8,8 @@ use crate::{
     consts::{
         TICK_TIME, UU_TO_BT,
         car::{self as car_consts, drive as drive_consts},
-        curves::{
-            PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED, PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
-            PLANK_STEER_ANGLE_FROM_SPEED, PLANK_STEER_ANGLE_FROM_SPEED_DEG,
-            POWERSLIDE_STEER_ANGLE_FROM_SPEED, POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
-            STEER_ANGLE_FROM_SPEED, STEER_ANGLE_FROM_SPEED_DEG, STEER_ANGLE_FROM_SPEED_THREEWHEEL,
-            STEER_ANGLE_FROM_SPEED_THREEWHEEL_DEG,
-        },
+        curves::stock_steering_degrees,
     },
-    shared::LinearPieceCurve,
 };
 
 impl Car {
@@ -74,39 +67,6 @@ impl Car {
             (throttle, steer)
         } else {
             (quant_throttle, quant_steer)
-        }
-    }
-
-    /// Degree curves for a stock body.
-    ///
-    /// The public curves are radians. These degree curves give the stock
-    /// physics the exact recorded values. A custom curve does not match and
-    /// stays in radians.
-    fn stock_steer_curves(&self) -> Option<(&LinearPieceCurve<6>, &LinearPieceCurve<2>)> {
-        let steer = self.config.steer_angle_curve();
-        let powerslide = self.config.powerslide_steer_angle_curve();
-        if *steer == STEER_ANGLE_FROM_SPEED && *powerslide == POWERSLIDE_STEER_ANGLE_FROM_SPEED {
-            Some((
-                &STEER_ANGLE_FROM_SPEED_DEG,
-                &POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
-            ))
-        } else if *steer == PLANK_STEER_ANGLE_FROM_SPEED
-            && *powerslide == PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED
-        {
-            Some((
-                &PLANK_STEER_ANGLE_FROM_SPEED_DEG,
-                &PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
-            ))
-        } else if self.config.three_wheels()
-            && *steer == STEER_ANGLE_FROM_SPEED_THREEWHEEL
-            && *powerslide == POWERSLIDE_STEER_ANGLE_FROM_SPEED
-        {
-            Some((
-                &STEER_ANGLE_FROM_SPEED_THREEWHEEL_DEG,
-                &POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG,
-            ))
-        } else {
-            None
         }
     }
 
@@ -174,30 +134,25 @@ impl Car {
             wheel.brake = drive_brake_force;
         }
 
-        let curve = self.config.steer_angle_curve();
-        let handbrake = self.state.handbrake_val;
-
         let steer_angle = if proc_steer == 0.0 {
             // Zero steer needs no curve work. Positive zero keeps the bits stable.
             0.0
-        } else if let Some((steer_deg, powerslide_deg)) = self.stock_steer_curves() {
-            // Stock physics samples exact degrees, then converts to radians.
-            let mut angle = steer_deg.get_output(abs_forward_speed_uu);
-            if handbrake != 0.0 {
-                angle += (powerslide_deg.get_output(abs_forward_speed_uu) - angle) * handbrake;
-            }
-            (angle * proc_steer).to_radians()
         } else {
-            // A custom curve stays in radians.
-            let mut angle = curve.get_output(abs_forward_speed_uu);
+            let steer = self.config.steer_angle_curve();
+            let powerslide = self.config.powerslide_steer_angle_curve();
+            let degrees = stock_steering_degrees(steer, powerslide, self.config.three_wheels());
+            let (steer, powerslide) = degrees.unwrap_or((steer, powerslide));
+            let mut angle = steer.get_output(abs_forward_speed_uu);
+            let handbrake = self.state.handbrake_val;
             if handbrake != 0.0 {
-                let powerslide_steer = self
-                    .config
-                    .powerslide_steer_angle_curve()
-                    .get_output(abs_forward_speed_uu);
-                angle += (powerslide_steer - angle) * handbrake;
+                angle += (powerslide.get_output(abs_forward_speed_uu) - angle) * handbrake;
             }
-            angle * proc_steer
+            let angle = angle * proc_steer;
+            if degrees.is_some() {
+                angle.to_radians()
+            } else {
+                angle
+            }
         };
 
         self.bullet_vehicle.wheels[0].steer_angle = steer_angle;

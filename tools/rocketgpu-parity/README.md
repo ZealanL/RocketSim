@@ -132,7 +132,7 @@ Use the same suite tier for capture and comparison. Select it on `capture`,
 | --- | ---: | --- |
 | None | 21 | Smoke cases |
 | `--extended` | 42 | Smoke, mesh, demolition, and control cases |
-| `--comprehensive` | 93 | Extended cases plus ball contacts, car-state boundaries, interactions, and Heatseeker |
+| `--comprehensive` | 94 | Extended cases plus ball contacts, car-state boundaries, interactions, and Heatseeker |
 
 If a saved baseline does not contain the new cases, capture a new baseline
 before you compare the full tier.
@@ -312,8 +312,9 @@ The comprehensive cases add:
   contacts, spin transfer, and a long roll. A separate drop contacts the seam
   where the goal-floor mesh meets the field floor.
 - Ground and aerial ball hits, ball pinches, and simultaneous car contacts.
-- All seven presets under ground and air controls. Dodge direction and
-  cancellation, jump and supersonic boundaries, pitch lock after a flip
+- All seven presets under ground and air controls. One case tests steering
+  with and without handbrake. Dodge direction and cancellation, jump and
+  supersonic boundaries, pitch lock after a flip
   activity change, and nondefault imported state. A nose-down Octane lands on
   its front wheels inside the goal.
 - Big-pad pickup and small-pad refill through observed car boost. Eight-car

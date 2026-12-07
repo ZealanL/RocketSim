@@ -754,6 +754,25 @@ def _psyclops_autoflip() -> Scenario:
     )
 
 
+def _body_presets_steer_and_powerslide() -> Scenario:
+    def controls(tick: int, _car: int) -> Controls:
+        return Controls(throttle=1.0, steer=-0.5, handbrake=int(tick >= 60))
+
+    return _scenario(
+        "car_body_presets_steer_and_powerslide", 0, 120,
+        _all_ground_cars(),
+        controls,
+        "All seven presets steer for 60 ticks, then add handbrake for 60 ticks. "
+        "The cars start apart and do not touch the ball.",
+        _body_checks(
+            (
+                (60, "ang_vel.z", lambda v: abs(v) > 0.05, "turns before handbrake"),
+                (120, "handbrake_val", lambda v: v > 0.9, "applies full handbrake"),
+            )
+        ),
+    )
+
+
 def _goal_floor_nose_down_landing() -> Scenario:
     pitch = math.radians(30.0)
     c, s = math.cos(pitch), math.sin(pitch)
@@ -787,6 +806,7 @@ def scenarios() -> list[Scenario]:
         _body_presets_ground_jump(),
         _body_presets_air_control(),
         _body_presets_ground_drive(),
+        _body_presets_steer_and_powerslide(),
         _dodge_cardinal(),
         _dodge_diagonal(),
         _dodge_speed_sign(),

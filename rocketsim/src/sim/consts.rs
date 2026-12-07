@@ -640,42 +640,167 @@ pub mod curves {
     pub const PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED: LinearPieceCurve<2> =
         LinearPieceCurve::new([(0., 0.389_930), (2500., 0.125_785)]);
 
-    /// Exact degree curves for the stock steering physics.
-    ///
-    /// The public curves above keep the legacy radian values and serialized
-    /// format. The simulation samples these degree curves with the stock
-    /// bodies, then converts the scaled result to radians. Custom body curves
-    /// stay in radians and do not use this conversion.
-    pub(crate) const STEER_ANGLE_FROM_SPEED_DEG: LinearPieceCurve<6> = LinearPieceCurve::new([
-        (0.0, 30.570_51),
-        (500.0, 18.294_262),
-        (1000.0, 10.429_57),
-        (1500.0, 6.055_888),
-        (1750.0, 4.874_049),
-        (3000.0, 1.979_178_7),
-    ]);
-    pub(crate) const STEER_ANGLE_FROM_SPEED_THREEWHEEL_DEG: LinearPieceCurve<6> =
-        LinearPieceCurve::new([
-            (0.0, 19.622_27),
-            (2300.0, 1.995_935_4),
-            (2300.0, 1.995_935_4),
-            (2300.0, 1.995_935_4),
-            (2300.0, 1.995_935_4),
-            (2300.0, 1.995_935_4),
-        ]);
-    pub(crate) const PLANK_STEER_ANGLE_FROM_SPEED_DEG: LinearPieceCurve<6> =
-        LinearPieceCurve::new([
-            (0.0, 30.342_71),
-            (500.0, 18.198_126),
-            (1000.0, 10.394_84),
-            (1500.0, 6.043_498_5),
-            (1750.0, 4.865_903_4),
-            (3000.0, 1.977_787_5),
-        ]);
-    pub(crate) const POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG: LinearPieceCurve<2> =
-        LinearPieceCurve::new([(0.0, 22.478_458), (2500.0, 7.224_311_4)]);
-    pub(crate) const PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED_DEG: LinearPieceCurve<2> =
-        LinearPieceCurve::new([(0.0, 22.341_326), (2500.0, 7.206_938_7)]);
+    type SteeringCurves = (LinearPieceCurve<6>, LinearPieceCurve<2>);
+
+    /// Store radian curves for the public config and exact degree curves for
+    /// stock steering. Converting before the steering calculation changes the
+    /// result's low bits.
+    pub(crate) struct SteeringProfile {
+        pub(crate) radians: SteeringCurves,
+        degrees: SteeringCurves,
+        three_wheels_only: bool,
+    }
+
+    impl SteeringProfile {
+        const fn four_wheel(steer: [f32; 6], powerslide: [f32; 2]) -> Self {
+            let [a, b, c, d, e, f] = steer;
+            let steer = [
+                (0.0, a),
+                (500.0, b),
+                (1000.0, c),
+                (1500.0, d),
+                (1750.0, e),
+                (3000.0, f),
+            ];
+            let powerslide = [(0.0, powerslide[0]), (2500.0, powerslide[1])];
+            Self {
+                radians: (radian_curve(steer), radian_curve(powerslide)),
+                degrees: (
+                    LinearPieceCurve::new(steer),
+                    LinearPieceCurve::new(powerslide),
+                ),
+                three_wheels_only: false,
+            }
+        }
+    }
+
+    const fn radian_curve<const N: usize>(mut points: [(f32, f32); N]) -> LinearPieceCurve<N> {
+        let mut index = 0;
+        while index < N {
+            points[index].1 = points[index].1.to_radians();
+            index += 1;
+        }
+        LinearPieceCurve::new(points)
+    }
+
+    const DEFAULT_STEERING: SteeringProfile = SteeringProfile {
+        radians: (STEER_ANGLE_FROM_SPEED, POWERSLIDE_STEER_ANGLE_FROM_SPEED),
+        ..SteeringProfile::four_wheel(
+            [
+                30.570_51,
+                18.294_262,
+                10.429_57,
+                6.055_888,
+                4.874_049,
+                1.979_178_7,
+            ],
+            [22.478_458, 7.224_311_4],
+        )
+    };
+    const PLANK_STEERING: SteeringProfile = SteeringProfile {
+        radians: (
+            PLANK_STEER_ANGLE_FROM_SPEED,
+            PLANK_POWERSLIDE_STEER_ANGLE_FROM_SPEED,
+        ),
+        ..SteeringProfile::four_wheel(
+            [
+                30.342_71,
+                18.198_126,
+                10.394_84,
+                6.043_498_5,
+                4.865_903_4,
+                1.977_787_5,
+            ],
+            [22.341_326, 7.206_938_7],
+        )
+    };
+    const LEGACY_PSYCLOPS_STEERING: SteeringProfile = {
+        let mut steer = [(2300.0, 1.995_935_4); 6];
+        steer[0] = (0.0, 19.622_27);
+        SteeringProfile {
+            radians: (
+                STEER_ANGLE_FROM_SPEED_THREEWHEEL,
+                POWERSLIDE_STEER_ANGLE_FROM_SPEED,
+            ),
+            degrees: (LinearPieceCurve::new(steer), DEFAULT_STEERING.degrees.1),
+            three_wheels_only: true,
+        }
+    };
+    const PSYCLOPS_STEERING: SteeringProfile = {
+        let powerslide = [(0.0, 24.427_292), (2500.0, 7.443_766)];
+        SteeringProfile {
+            radians: (STEER_ANGLE_FROM_SPEED_THREEWHEEL, radian_curve(powerslide)),
+            degrees: (
+                LEGACY_PSYCLOPS_STEERING.degrees.0,
+                LinearPieceCurve::new(powerslide),
+            ),
+            ..LEGACY_PSYCLOPS_STEERING
+        }
+    };
+
+    /// Stock curves in `CarBodyPreset::ALL` order.
+    pub(crate) const PRESET_STEERING: [&SteeringProfile; 7] = [
+        &DEFAULT_STEERING, // Octane
+        &SteeringProfile::four_wheel(
+            // Dominus
+            [
+                29.923_81,
+                18.018_766,
+                10.329_229,
+                6.019_903,
+                4.850_355,
+                1.975_116_6,
+            ],
+            [22.086_9, 7.173_928_3],
+        ),
+        &PLANK_STEERING,
+        &SteeringProfile::four_wheel(
+            // Breakout
+            [
+                30.559_761,
+                18.289_745,
+                10.427_944,
+                6.055_31,
+                4.873_669,
+                1.979_113_8,
+            ],
+            [22.472_004, 7.223_500_3],
+        ),
+        &SteeringProfile::four_wheel(
+            // Hybrid
+            [
+                30.580_456,
+                18.298_435,
+                10.431_071,
+                6.056_422,
+                4.874_399,
+                1.979_238_4,
+            ],
+            [22.484_425, 7.225_061],
+        ),
+        &DEFAULT_STEERING, // Merc
+        &PSYCLOPS_STEERING,
+    ];
+
+    /// Match the stored curve pair, not the preset name. A saved Psyclops
+    /// can still use the old shared powerslide curve.
+    pub(crate) fn stock_steering_degrees(
+        steer: &LinearPieceCurve<6>,
+        powerslide: &LinearPieceCurve<2>,
+        three_wheels: bool,
+    ) -> Option<(&'static LinearPieceCurve<6>, &'static LinearPieceCurve<2>)> {
+        PRESET_STEERING
+            .iter()
+            .copied()
+            .chain([&LEGACY_PSYCLOPS_STEERING])
+            .find(|profile| {
+                (three_wheels || !profile.three_wheels_only)
+                    && profile.radians.0 == *steer
+                    && profile.radians.1 == *powerslide
+            })
+            .map(|profile| (&profile.degrees.0, &profile.degrees.1))
+    }
+
     pub const DRIVE_SPEED_TORQUE_FACTOR: LinearPieceCurve<3> =
         LinearPieceCurve::new([(0., 1.0), (1400., 0.1), (1410., 0.0)]);
     pub const NON_STICKY_FRICTION_FACTOR: LinearPieceCurve<3> =

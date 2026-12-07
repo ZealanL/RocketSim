@@ -331,7 +331,7 @@ class ComprehensiveSuiteTests(unittest.TestCase):
 
     def test_comprehensive_strict_tier_only_has_supported_cases(self) -> None:
         scenarios = compare.suite_scenarios(extended=False, comprehensive=True)
-        self.assertEqual(len(scenarios), 93)
+        self.assertEqual(len(scenarios), 94)
         names = {scenario.name for scenario in scenarios}
         self.assertIn("thevoid_tiny_controls_quantized_zero", names)
         self.assertTrue(
