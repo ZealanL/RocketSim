@@ -23,7 +23,7 @@ signatures and field documentation at the Python prompt.
 Once the prerelease is on PyPI, select it explicitly in your project:
 
 ```sh
-uv add 'rocketsim==3.0.0a1'
+uv add 'rocketsim==3.0.0a2'
 ```
 
 Use the source build steps below to try it before release.
