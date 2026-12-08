@@ -10,6 +10,7 @@ use crate::shared::round_ties_even;
 ///
 /// `jump` only fires on the rising edge. Hold it to charge. Release it or wait
 /// 24 ticks to end the charge. `boost` and `handbrake` stay active while held.
+/// On ground, held `boost` with boost left forces the effective throttle to 1.
 /// `steer` doubles as ground yaw; in air use `yaw/pitch/roll` (-1..1).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -2,8 +2,8 @@
 //!
 //! Compare independent arenas only.
 //! Keep controls raw. Quantize only at force consumers.
-//! Sticky and auto-roll gates use the quantized throttle. Avoid gate effects
-//! in force tests.
+//! Sticky force uses the boost-forced throttle. Auto-roll uses the quantized
+//! throttle. Avoid gate effects in force tests.
 
 use std::sync::Once;
 
@@ -450,9 +450,8 @@ fn boost_overrides_tiny_throttle_in_air() {
 }
 
 #[test]
-fn boost_does_not_override_ground_throttle() {
-    // The target ground drive uses the quantized throttle only. Boost is a
-    // separate force and does not force the ground throttle to 1.0.
+fn boost_forces_ground_throttle_to_one() {
+    // Held boost with boost left forces the ground throttle to 1.0.
     // Use speed above the stopping threshold so sticky gates match.
     let start = ground_start(Vec3A::new(0.0, 0.0, 17.0), Vec3A::new(800.0, 0.0, 0.0));
 
@@ -468,10 +467,17 @@ fn boost_does_not_override_ground_throttle() {
 
     assert!(
         pos_diff(&tiny, &zero) < 1e-3 && vel_diff(&tiny, &zero) < 1e-3,
-        "a tiny throttle must quantize to the zero-throttle ground drive"
+        "boost must override tiny vs zero throttle on ground"
     );
     assert!(
-        pos_diff(&full, &zero) > 10.0 && vel_diff(&full, &zero) > 50.0,
-        "boost must not replace the ground throttle input"
+        pos_diff(&full, &zero) < 1e-3 && vel_diff(&full, &zero) < 1e-3,
+        "boost must force the ground throttle to 1.0"
+    );
+
+    // Sanity: boost must add speed compared with no boost.
+    let no_boost = run_ground_case(start, CarControls::DEFAULT, 60);
+    assert!(
+        vel_diff(&zero, &no_boost) > 50.0,
+        "boost must add forward speed on ground"
     );
 }
