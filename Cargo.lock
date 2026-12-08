@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "rlbot-rocketsim"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "glam",
  "rlbot",
@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "rocketsim"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "arrayvec",
  "byteorder",
@@ -2533,7 +2533,7 @@ dependencies = [
 
 [[package]]
 name = "rocketsim_py"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "pyo3",
  "pythonize",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "rocketsim_test"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "byteorder",
  "clap",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "rocketsim_viewer"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "clap",
  "eframe",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "rocketsim_vis"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "clap",
  "glam",

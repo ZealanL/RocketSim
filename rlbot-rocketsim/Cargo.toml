@@ -14,7 +14,7 @@ exclude = ["AGENTS.md"]
 [dependencies]
 glam.workspace = true
 rlbot = { version = "0.7.0", default-features = false }
-rocketsim = { version = "0.4.1", path = "../rocketsim", default-features = false, features = ["rlbot"] }
+rocketsim = { version = "0.4.2", path = "../rocketsim", default-features = false, features = ["rlbot"] }
 thiserror = "2.0.18"
 
 [lints.clippy]

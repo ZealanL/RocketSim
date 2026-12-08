@@ -667,6 +667,7 @@ impl Arena {
     }
 
     /// Teleports cars to kickoff spawns and resets ball/pads (Dropshot tiles too).
+    /// Dropshot and Hoops launch the ball straight up after a short delay.
     ///
     /// Cars are assigned in team order to shuffled
     /// `consts::car::spawn::get_kickoff_spawn_locations`. Orange spawns are

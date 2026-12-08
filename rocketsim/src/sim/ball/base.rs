@@ -267,10 +267,13 @@ impl Ball {
 
                 if prev_kickoff_time < launch_delay && cur_kickoff_time >= launch_delay {
                     // Launch triggered
-                    // Make sure the ball is frozen at the kickoff X and Y
+                    // Make sure the ball is frozen at the kickoff X and Y.
+                    // Use the quantized position. The tick-start velocities
+                    // are quantized. The stored position is not. A resting
+                    // Dropshot ball can sit a few 1e-18 uu from the center.
                     if self.state.phys.vel == Vec3A::ZERO
                         && self.state.phys.ang_vel == Vec3A::ZERO
-                        && self.state.phys.pos.truncate() == Vec2::ZERO
+                        && position_uu(self.state.phys.pos).truncate() == Vec2::ZERO
                     {
                         // Apply the force
                         let launch_vel_z = if is_dropshot {
