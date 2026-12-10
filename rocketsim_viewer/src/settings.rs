@@ -663,7 +663,7 @@ fn directories_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::sources::{InputBinding, Key, MouseButton, PadButton};
+    use crate::input::sources::{Key, MouseButton, PadButton};
 
     #[test]
     fn binding_device_views_keep_original_slots_and_hide_other_devices() {
@@ -688,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn device_reset_preserves_hidden_assignment() {
+    fn device_reset_scenarios() {
         use crate::input::{
             InputSource,
             sources::{Key, PadButton},
@@ -706,42 +706,42 @@ mod tests {
             map.sources(Action::Jump)[1],
             ActionMap::default().sources(Action::Jump)[0]
         );
+
+        // Phase: device_reset_keeps_empty_visible_slot_unbound.
+        {
+            use crate::input::{InputSource, sources::Key};
+
+            let mut map = ActionMap::default();
+            map.set(Action::Jump, 0, InputSource::Key(Key::K));
+            map.set(Action::Jump, 1, InputSource::Unbound);
+            BindingDevice::KeyboardMouse.reset_action(&mut map, Action::Jump);
+            let defaults = ActionMap::default();
+            assert_eq!(
+                map.sources(Action::Jump)[0],
+                defaults.sources(Action::Jump)[0]
+            );
+            assert_eq!(map.sources(Action::Jump)[1], InputSource::Unbound);
+        }
+
+        // Phase: device_reset_assigns_one_default_for_two_visible_slots.
+        {
+            use crate::input::{InputSource, sources::PadButton};
+
+            let mut map = ActionMap::default();
+            map.set(Action::Jump, 0, InputSource::PadButton(PadButton::West));
+            map.set(Action::Jump, 1, InputSource::PadButton(PadButton::East));
+            BindingDevice::Controller.reset_action(&mut map, Action::Jump);
+            let defaults = ActionMap::default();
+            assert_eq!(map.sources(Action::Jump)[0], InputSource::Unbound);
+            assert_eq!(
+                map.sources(Action::Jump)[1],
+                defaults.sources(Action::Jump)[1]
+            );
+        }
     }
 
     #[test]
-    fn device_reset_keeps_empty_visible_slot_unbound() {
-        use crate::input::{InputSource, sources::Key};
-
-        let mut map = ActionMap::default();
-        map.set(Action::Jump, 0, InputSource::Key(Key::K));
-        map.set(Action::Jump, 1, InputSource::Unbound);
-        BindingDevice::KeyboardMouse.reset_action(&mut map, Action::Jump);
-        let defaults = ActionMap::default();
-        assert_eq!(
-            map.sources(Action::Jump)[0],
-            defaults.sources(Action::Jump)[0]
-        );
-        assert_eq!(map.sources(Action::Jump)[1], InputSource::Unbound);
-    }
-
-    #[test]
-    fn device_reset_assigns_one_default_for_two_visible_slots() {
-        use crate::input::{InputSource, sources::PadButton};
-
-        let mut map = ActionMap::default();
-        map.set(Action::Jump, 0, InputSource::PadButton(PadButton::West));
-        map.set(Action::Jump, 1, InputSource::PadButton(PadButton::East));
-        BindingDevice::Controller.reset_action(&mut map, Action::Jump);
-        let defaults = ActionMap::default();
-        assert_eq!(map.sources(Action::Jump)[0], InputSource::Unbound);
-        assert_eq!(
-            map.sources(Action::Jump)[1],
-            defaults.sources(Action::Jump)[1]
-        );
-    }
-
-    #[test]
-    fn round_trip() {
+    fn round_trip_and_old_file_scenarios() {
         let mut s = ViewerSettings::default();
         s.camera.car_cam.distance = 300.0;
         s.show_boost = false;
@@ -770,6 +770,60 @@ mod tests {
         assert!(!back.show_action_buttons);
         assert!(!back.show_viewer_hud);
         assert!(back.show_trail);
+
+        // Phase: old file still parses.
+        {
+            // Sparse old file (only camera keys): everything else defaults on.
+            // Unknown keys are ignored, missing keys use serde defaults.
+            let text = r#"
+                unknown_legacy_key = true
+                [camera]
+                fov_degrees = 100.0
+                [camera.car_cam]
+                distance = 300.0
+            "#;
+            let back: ViewerSettings = toml::from_str(text).unwrap();
+            assert_eq!(back.camera.fov_degrees, 100.0);
+            assert_eq!(back.camera.car_cam.distance, 300.0);
+            assert_eq!(back.camera.car_cam.stiffness, 0.45);
+            assert!(
+                back.show_trail
+                    && back.show_pads
+                    && back.show_debug
+                    && back.show_name_tags
+                    && back.show_action_buttons
+                    && back.show_viewer_hud
+            );
+            assert!(!back.ui.menu_open);
+            assert_eq!(back.ui.start_camera, "birds");
+            assert_eq!(back.fps_limit_hz, DEFAULT_FPS_LIMIT);
+        }
+
+        // Phase: bindings default for old and partial files.
+        {
+            // Old file without `[bindings]`: bindings use defaults.
+            let text = r#"
+                show_boost = false
+                [camera]
+                fov_degrees = 100.0
+            "#;
+            let back: ViewerSettings = toml::from_str(text).unwrap();
+            assert!(!back.show_boost);
+            assert_eq!(back.bindings, Bindings::default());
+
+            // Partial `[bindings]` table: known keys apply, rest default.
+            let text = r#"
+                [bindings.car]
+                throttle_fwd = "ArrowUp"
+                [bindings.camera]
+                free = "G"
+            "#;
+            let back: ViewerSettings = toml::from_str(text).unwrap();
+            assert_eq!(back.bindings.car.throttle_fwd, Key::ArrowUp);
+            assert_eq!(back.bindings.car.throttle_back, Key::S);
+            assert_eq!(back.bindings.camera.free, Key::G);
+            assert_eq!(back.bindings.camera.cycle, Key::C);
+        }
     }
 
     #[test]
@@ -815,72 +869,6 @@ mod tests {
                 .iter()
                 .all(|s| *s == InputSource::Unbound)
         );
-    }
-
-    #[test]
-    fn old_file_still_parses() {
-        // Sparse old file (only camera keys): everything else defaults on.
-        // Unknown keys are ignored, missing keys use serde defaults.
-        let text = r#"
-            unknown_legacy_key = true
-            [camera]
-            fov_degrees = 100.0
-            [camera.car_cam]
-            distance = 300.0
-        "#;
-        let back: ViewerSettings = toml::from_str(text).unwrap();
-        assert_eq!(back.camera.fov_degrees, 100.0);
-        assert_eq!(back.camera.car_cam.distance, 300.0);
-        assert_eq!(back.camera.car_cam.stiffness, 0.45);
-        assert!(
-            back.show_trail
-                && back.show_pads
-                && back.show_debug
-                && back.show_name_tags
-                && back.show_action_buttons
-                && back.show_viewer_hud
-        );
-        assert!(!back.ui.menu_open);
-        assert_eq!(back.ui.start_camera, "birds");
-        assert_eq!(back.fps_limit_hz, DEFAULT_FPS_LIMIT);
-    }
-
-    #[test]
-    fn bindings_default_and_old_file() {
-        // Defaults copy today's hardcoded mapping.
-        let s = ViewerSettings::default();
-        assert_eq!(s.bindings.car.throttle_fwd, Key::W);
-        assert_eq!(
-            s.bindings.car.jump,
-            InputBinding::Mouse(MouseButton::Primary)
-        );
-        assert_eq!(s.bindings.actions.kickoff_reset, Key::Backspace);
-        assert_eq!(s.bindings.camera.free, Key::F);
-        assert_eq!(s.bindings.ui.menu_toggle, Key::Escape);
-        assert_eq!(s.bindings.pad.jump, PadButton::South);
-
-        // Old file without `[bindings]`: bindings use defaults.
-        let text = r#"
-            show_boost = false
-            [camera]
-            fov_degrees = 100.0
-        "#;
-        let back: ViewerSettings = toml::from_str(text).unwrap();
-        assert!(!back.show_boost);
-        assert_eq!(back.bindings, Bindings::default());
-
-        // Partial `[bindings]` table: known keys apply, rest default.
-        let text = r#"
-            [bindings.car]
-            throttle_fwd = "ArrowUp"
-            [bindings.camera]
-            free = "G"
-        "#;
-        let back: ViewerSettings = toml::from_str(text).unwrap();
-        assert_eq!(back.bindings.car.throttle_fwd, Key::ArrowUp);
-        assert_eq!(back.bindings.car.throttle_back, Key::S);
-        assert_eq!(back.bindings.camera.free, Key::G);
-        assert_eq!(back.bindings.camera.cycle, Key::C);
     }
 
     #[test]
@@ -981,18 +969,6 @@ mod tests {
         settings.reset_all();
         assert!(settings.action_bindings.is_none());
         let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn camera_config_serde() {
-        let cfg = CameraConfig {
-            fov_degrees: 100.0,
-            ..CameraConfig::default()
-        };
-        let text = toml::to_string(&cfg).unwrap();
-        let back: CameraConfig = toml::from_str(&text).unwrap();
-        assert_eq!(back.fov_degrees, 100.0);
-        assert_eq!(back.car_cam.stiffness, 0.45);
     }
 
     fn test_path(label: &str) -> PathBuf {

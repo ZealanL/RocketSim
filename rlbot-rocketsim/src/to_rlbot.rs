@@ -635,139 +635,101 @@ mod tests {
     }
 
     #[test]
-    fn conversion_history_supplies_initial_jump_duration() {
+    fn conversion_history_supplies_transient_state() {
+        // (state setup, history, stateless dodge timeout, converted check)
+        type Setup = fn(&mut CarState);
+        type Check = fn(&PlayerInfo);
+        let cases: [(Setup, CarConversionHistory, Option<f32>, Check); 5] = [
+            (
+                |state| {
+                    state.set_contact_flags(false, [false; 4]);
+                    state.has_jumped = true;
+                    state.jump_ticks = (0.65 * consts::TICK_RATE) as u32;
+                    state.air_time_since_jump = 0.45;
+                },
+                CarConversionHistory {
+                    initial_jump_duration: 0.2,
+                    double_jump_active: false,
+                    flip_reset_available: false,
+                },
+                Some(0.8),
+                |converted| assert!((converted.dodge_timeout - 1.0).abs() < 1e-5),
+            ),
+            (
+                |state| {
+                    state.set_contact_flags(true, [true; 4]);
+                    state.is_jumping = true;
+                    state.has_jumped = true;
+                    state.jump_ticks = (0.1 * consts::TICK_RATE) as u32;
+                },
+                CarConversionHistory {
+                    initial_jump_duration: 0.1,
+                    double_jump_active: false,
+                    flip_reset_available: false,
+                },
+                None,
+                |converted| assert_eq!(converted.dodge_timeout, -1.0),
+            ),
+            (
+                |state| {
+                    state.set_contact_flags(false, [false; 4]);
+                    state.has_jumped = true;
+                    state.air_time_since_jump = 1.25;
+                },
+                CarConversionHistory {
+                    initial_jump_duration: 0.2,
+                    double_jump_active: false,
+                    flip_reset_available: false,
+                },
+                None,
+                |converted| assert!((converted.dodge_timeout - 0.2).abs() < 1e-5),
+            ),
+            (
+                |state| {
+                    state.set_contact_flags(false, [false; 4]);
+                    state.has_jumped = true;
+                    state.has_double_jumped = true;
+                },
+                CarConversionHistory {
+                    initial_jump_duration: 0.0,
+                    double_jump_active: true,
+                    flip_reset_available: false,
+                },
+                None,
+                |converted| assert_eq!(converted.air_state, AirState::DoubleJumping),
+            ),
+            (
+                |state| {
+                    state.set_contact_flags(false, [false; 4]);
+                    state.has_double_jumped = true;
+                    state.has_flipped = true;
+                    state.is_flipping = true;
+                },
+                CarConversionHistory {
+                    initial_jump_duration: 0.0,
+                    double_jump_active: true,
+                    flip_reset_available: false,
+                },
+                None,
+                |converted| assert_eq!(converted.air_state, AirState::Dodging),
+            ),
+        ];
         let info = CarInfo {
             idx: 0,
             team: Team::Blue,
             config: CarBodyConfig::OCTANE,
         };
-        let mut state = CarState::default();
-        state.set_contact_flags(false, [false; 4]);
-        state.has_jumped = true;
-        state.jump_ticks = (0.65 * consts::TICK_RATE) as u32;
-        state.air_time_since_jump = 0.45;
-
-        let conservative = car_to_player_info(&info, &state, &player(0, 23)).unwrap();
-        assert!((conservative.dodge_timeout - 0.8).abs() < 1e-5);
-
-        let converted = car_to_player_info_with_history(
-            &info,
-            &state,
-            &player(0, 23),
-            CarConversionHistory {
-                initial_jump_duration: 0.2,
-                double_jump_active: false,
-                flip_reset_available: false,
-            },
-        )
-        .unwrap();
-        assert!((converted.dodge_timeout - 1.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn conversion_history_includes_hold_extension_during_initial_jump() {
-        let info = CarInfo {
-            idx: 0,
-            team: Team::Blue,
-            config: CarBodyConfig::OCTANE,
-        };
-        let mut state = CarState::default();
-        state.set_contact_flags(true, [true; 4]);
-        state.is_jumping = true;
-        state.has_jumped = true;
-        state.jump_ticks = (0.1 * consts::TICK_RATE) as u32;
-
-        let converted = car_to_player_info_with_history(
-            &info,
-            &state,
-            &player(0, 23),
-            CarConversionHistory {
-                initial_jump_duration: 0.1,
-                double_jump_active: false,
-                flip_reset_available: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(converted.dodge_timeout, -1.0);
-    }
-
-    #[test]
-    fn conversion_history_retains_jump_extension_after_base_window() {
-        let info = CarInfo {
-            idx: 0,
-            team: Team::Blue,
-            config: CarBodyConfig::OCTANE,
-        };
-        let mut state = CarState::default();
-        state.set_contact_flags(false, [false; 4]);
-        state.has_jumped = true;
-        state.air_time_since_jump = 1.25;
-
-        let converted = car_to_player_info_with_history(
-            &info,
-            &state,
-            &player(0, 23),
-            CarConversionHistory {
-                initial_jump_duration: 0.2,
-                double_jump_active: false,
-                flip_reset_available: false,
-            },
-        )
-        .unwrap();
-        assert!((converted.dodge_timeout - 0.2).abs() < 1e-5);
-    }
-
-    #[test]
-    fn conversion_history_supplies_double_jump_transient() {
-        let info = CarInfo {
-            idx: 0,
-            team: Team::Blue,
-            config: CarBodyConfig::OCTANE,
-        };
-        let mut state = CarState::default();
-        state.set_contact_flags(false, [false; 4]);
-        state.has_jumped = true;
-        state.has_double_jumped = true;
-
-        let converted = car_to_player_info_with_history(
-            &info,
-            &state,
-            &player(0, 23),
-            CarConversionHistory {
-                initial_jump_duration: 0.0,
-                double_jump_active: true,
-                flip_reset_available: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(converted.air_state, AirState::DoubleJumping);
-    }
-
-    #[test]
-    fn active_dodge_takes_precedence_over_double_jump_history() {
-        let info = CarInfo {
-            idx: 0,
-            team: Team::Blue,
-            config: CarBodyConfig::OCTANE,
-        };
-        let mut state = CarState::default();
-        state.set_contact_flags(false, [false; 4]);
-        state.has_double_jumped = true;
-        state.has_flipped = true;
-        state.is_flipping = true;
-
-        let converted = car_to_player_info_with_history(
-            &info,
-            &state,
-            &player(0, 23),
-            CarConversionHistory {
-                initial_jump_duration: 0.0,
-                double_jump_active: true,
-                flip_reset_available: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(converted.air_state, AirState::Dodging);
+        for (setup, history, conservative_dodge, check) in cases {
+            let mut state = CarState::default();
+            setup(&mut state);
+            if let Some(expected) = conservative_dodge {
+                let conservative = car_to_player_info(&info, &state, &player(0, 23)).unwrap();
+                assert!((conservative.dodge_timeout - expected).abs() < 1e-5);
+            }
+            let converted =
+                car_to_player_info_with_history(&info, &state, &player(0, 23), history).unwrap();
+            check(&converted);
+        }
     }
 
     #[test]

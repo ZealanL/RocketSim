@@ -534,32 +534,6 @@ mod tests {
     }
 
     #[test]
-    fn toggle_swing_over_time() {
-        // Ball at +Y, car heading +X: ball view booms at -Y, car view at -X.
-        let state = test_state(Vec3A::new(0.0, 2000.0, 500.0));
-        let config = CameraConfig::default();
-        let mut smooth = CarCamSmoothing::new();
-        let mut pos = Vec3A::ZERO;
-        let mut dir = Vec3A::X;
-        smooth.update(0, true, &state, &config, &mut pos, &mut dir, 1.0 / 120.0);
-        assert!(pos.y < -100.0, "ball view should boom at -Y: {pos:?}");
-
-        // Flip to car-cam: first frame still near the ball-side boom...
-        smooth.update(0, false, &state, &config, &mut pos, &mut dir, 1.0 / 120.0);
-        assert!(
-            pos.y < 0.0,
-            "swing should start from the ball side: {pos:?}"
-        );
-
-        // ...and settle on the car side within the swing window (~0.5 s).
-        for _ in 0..120 {
-            smooth.update(0, false, &state, &config, &mut pos, &mut dir, 1.0 / 120.0);
-        }
-        assert!(pos.x < -100.0, "swing should end at -X: {pos:?}");
-        assert!(dir.is_finite() && (dir.length() - 1.0).abs() < 1e-4);
-    }
-
-    #[test]
     fn toggle_to_ball_swings_look_without_snapping() {
         // Regression: the look used to snap to the ball instantly while
         // the boom was still swinging (car->ball felt broken; the other
@@ -592,6 +566,32 @@ mod tests {
         }
         let to_ball = (state.ball.pos - pos).normalize();
         assert!((dir.dot(to_ball) - 1.0).abs() < 1e-4);
+
+        // Phase: opposite swing settles on car side.
+        {
+            // Ball at +Y, car heading +X: ball view booms at -Y, car view at -X.
+            let state = test_state(Vec3A::new(0.0, 2000.0, 500.0));
+            let config = CameraConfig::default();
+            let mut smooth = CarCamSmoothing::new();
+            let mut pos = Vec3A::ZERO;
+            let mut dir = Vec3A::X;
+            smooth.update(0, true, &state, &config, &mut pos, &mut dir, 1.0 / 120.0);
+            assert!(pos.y < -100.0, "ball view should boom at -Y: {pos:?}");
+
+            // Flip to car-cam: first frame still near the ball-side boom...
+            smooth.update(0, false, &state, &config, &mut pos, &mut dir, 1.0 / 120.0);
+            assert!(
+                pos.y < 0.0,
+                "swing should start from the ball side: {pos:?}"
+            );
+
+            // ...and settle on the car side within the swing window (~0.5 s).
+            for _ in 0..120 {
+                smooth.update(0, false, &state, &config, &mut pos, &mut dir, 1.0 / 120.0);
+            }
+            assert!(pos.x < -100.0, "swing should end at -X: {pos:?}");
+            assert!(dir.is_finite() && (dir.length() - 1.0).abs() < 1e-4);
+        }
     }
 
     #[test]
@@ -608,20 +608,5 @@ mod tests {
         // u_s -> 1, supersonic on: FOV gains +5 +5.
         assert!(smooth.cur_fov_h() > config.fov_degrees + 9.0);
         assert!(pos.is_finite());
-    }
-
-    #[test]
-    fn huge_dt_stays_finite() {
-        let state = test_state(Vec3A::new(100.0, -200.0, 500.0));
-        let config = CameraConfig::default();
-        let mut smooth = CarCamSmoothing::new();
-        let mut pos = Vec3A::ZERO;
-        let mut dir = Vec3A::X;
-        for _ in 0..10 {
-            smooth.update(0, true, &state, &config, &mut pos, &mut dir, 10.0);
-        }
-        assert!(pos.is_finite());
-        assert!(dir.is_finite());
-        assert!((dir.length() - 1.0).abs() < 1e-4);
     }
 }

@@ -290,19 +290,19 @@ mod tests {
             CameraMan::birds_base(GameMode::Soccar, &custom),
             custom.birds_eye_pos
         );
-    }
 
-    #[test]
-    fn retargeting_modes_moves_wide_anchor() {
-        // Mesh switches must not lose follow state, but the wide anchor
-        // follows the new mode on the next update.
-        let mut man = CameraMan::new(GameMode::Soccar, CameraConfig::default());
-        let state = test_state();
-        man.update(&state, 1.0 / 120.0);
-        assert_eq!(man.cur_pos(), D_BIRDS_EYE);
-        man.set_game_mode(GameMode::Hoops);
-        man.update(&state, 1.0 / 120.0);
-        assert_eq!(man.cur_pos(), default_birds_eye(GameMode::Hoops));
+        // Phase: mode switch moves wide anchor.
+        {
+            // Mesh switches must not lose follow state, but the wide anchor
+            // follows the new mode on the next update.
+            let mut man = CameraMan::new(GameMode::Soccar, CameraConfig::default());
+            let state = test_state();
+            man.update(&state, 1.0 / 120.0);
+            assert_eq!(man.cur_pos(), D_BIRDS_EYE);
+            man.set_game_mode(GameMode::Hoops);
+            man.update(&state, 1.0 / 120.0);
+            assert_eq!(man.cur_pos(), default_birds_eye(GameMode::Hoops));
+        }
     }
 
     #[test]
@@ -323,6 +323,8 @@ mod tests {
         man.update(&state, 1.0 / 60.0);
         assert!(man.cur_pos().is_finite());
         assert!((man.cur_dir().length() - 1.0).abs() < 1e-4);
+        // Still car: dynamic FOV terms are zero.
+        assert_eq!(man.cur_fov_degrees(), man.config().fov_degrees);
 
         man.try_toggle_ball_cam();
         assert!(!man.car_cam().unwrap().face_ball);
@@ -359,28 +361,18 @@ mod tests {
         state.cars[0].0.idx = 7;
         man.update(&state, 0.1);
         assert!(man.car_cam().is_none());
-    }
 
-    #[test]
-    fn cycle_tracks_selected_identity() {
-        let mut state = test_state();
-        let mut man = CameraMan::new(GameMode::Soccar, CameraConfig::default());
-        man.cycle_target(&state);
-        man.cycle_target(&state);
-        assert_eq!(man.car_cam().unwrap().car_idx, 1);
-        state.cars.swap(0, 1);
-        man.update(&state, 0.1);
-        assert_eq!(man.car_cam().unwrap().car_idx, 0);
-    }
-
-    #[test]
-    fn fov_matches_config_when_still() {
-        let state = test_state();
-        let mut man = CameraMan::new(GameMode::Soccar, CameraConfig::default());
-        man.cycle_target(&state);
-        man.update(&state, 1.0 / 60.0);
-        // Car is still: dynamic terms are 0, so FOV equals the config.
-        assert_eq!(man.cur_fov_degrees(), man.config().fov_degrees);
+        // Phase: cycle tracks identity.
+        {
+            let mut state = test_state();
+            let mut man = CameraMan::new(GameMode::Soccar, CameraConfig::default());
+            man.cycle_target(&state);
+            man.cycle_target(&state);
+            assert_eq!(man.car_cam().unwrap().car_idx, 1);
+            state.cars.swap(0, 1);
+            man.update(&state, 0.1);
+            assert_eq!(man.car_cam().unwrap().car_idx, 0);
+        }
     }
 
     #[test]

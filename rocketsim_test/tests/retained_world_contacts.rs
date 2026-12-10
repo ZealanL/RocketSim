@@ -318,118 +318,121 @@ fn new_soccar_one_octane() -> (Arena, usize) {
 /// auto-roll (vel.y off by 0.833, ang.x off by 0.660). Postpatch: retained
 /// step reports world, repair step matches truth.
 #[test]
-fn retained_world_report_repairs_primary_chain() {
-    init_meshes();
-    let (mut arena, car) = new_soccar_one_octane();
+fn retained_world_report_repairs_chain() {
+    // Each chain: a fresh wall contact, a retained-only contact, then a
+    // repair leg where auto-roll must fire and match recorded truth.
+    type PoseFn = fn() -> CarState;
+    type ControlsFn = fn() -> CarControls;
+    #[allow(clippy::type_complexity)]
+    type ChainCase = (
+        &'static str,
+        PoseFn,
+        ControlsFn,
+        PoseFn,
+        ControlsFn,
+        PoseFn,
+        ControlsFn,
+        Option<Vec3A>,
+        f32,
+        f32,
+    );
+    let cases: [ChainCase; 2] = [
+        (
+            "primary",
+            pose_2997,
+            controls_2999,
+            pose_2998,
+            controls_2999,
+            pose_2999,
+            controls_3000,
+            Some(Vec3A::new(0.0, -1.0, 0.0)),
+            233.625_08,
+            -4.907515,
+        ),
+        (
+            "heldout",
+            pose_3000,
+            controls_3001,
+            pose_3001,
+            controls_3002,
+            pose_3002,
+            controls_3003,
+            None,
+            -10.112_94,
+            -6.126513,
+        ),
+    ];
+    for (
+        label,
+        fresh_pose,
+        fresh_controls,
+        retained_pose,
+        retained_controls,
+        repair_pose,
+        repair_controls,
+        exact_normal,
+        expected_vel_y,
+        expected_ang_x,
+    ) in cases
+    {
+        init_meshes();
+        let (mut arena, car) = new_soccar_one_octane();
 
-    // Fresh leg (passes pre and post): initial wall contact generates.
-    let mut s = pose_2997();
-    set_controls_and_previous(&mut s, controls_2999());
-    arena.seed_car_state(car, s);
-    arena.set_car_controls(car, controls_2999());
-    let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
-    assert!(
-        has_car_world(&events, car),
-        "fresh wall contact at pose2997 must report an event"
-    );
+        // Fresh leg: initial wall contact generates an event.
+        let mut s = fresh_pose();
+        set_controls_and_previous(&mut s, fresh_controls());
+        arena.seed_car_state(car, s);
+        arena.set_car_controls(car, fresh_controls());
+        let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
+        assert!(
+            has_car_world(&events, car),
+            "{label}: fresh wall contact must report an event"
+        );
 
-    // Retained-only leg: no fresh point at pose2998 (BVH visits nothing new),
-    // but the cache retains survivors. Must report world state postpatch.
-    let recorded = pose_2998();
-    let mut s = *arena.get_car_state(car);
-    apply_recorded_pose(&mut s, &recorded);
-    set_controls_and_previous(&mut s, controls_2999());
-    arena.seed_car_state(car, s);
-    arena.set_car_controls(car, controls_2999());
-    let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
-    assert!(
-        has_car_world(&events, car),
-        "retained wall contact at pose2998 must report an event (processed callback)"
-    );
-    let world = arena.get_car_state(car).world_contact_normal();
-    assert!(
-        matches!(world, Some(n) if (n - Vec3A::new(0.0, -1.0, 0.0)).length() < 1e-3),
-        "retained wall contact must set world normal (0,-1,0), got {:?}",
-        world
-    );
+        // Retained-only leg: no fresh point at the retained pose, but the
+        // cache retains survivors. Must report world state.
+        let mut s = *arena.get_car_state(car);
+        apply_recorded_pose(&mut s, &retained_pose());
+        set_controls_and_previous(&mut s, retained_controls());
+        arena.seed_car_state(car, s);
+        arena.set_car_controls(car, retained_controls());
+        let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
+        assert!(
+            has_car_world(&events, car),
+            "{label}: retained wall contact must report an event (processed callback)"
+        );
+        let world = arena.get_car_state(car).world_contact_normal();
+        match exact_normal {
+            Some(expected) => assert!(
+                matches!(world, Some(n) if (n - expected).length() < 1e-3),
+                "{label}: retained wall contact must set world normal {expected:?}, got {world:?}"
+            ),
+            None => assert!(
+                world.is_some(),
+                "{label}: retained wall contact must set world state"
+            ),
+        }
 
-    // Repair leg: carry world across set_state exactly like V3Backend (which
-    // preserves the field), then auto-roll must fire and match truth3000.
-    let recorded = pose_2999();
-    let mut s = *arena.get_car_state(car);
-    apply_recorded_pose(&mut s, &recorded);
-    set_controls_and_previous(&mut s, controls_3000());
-    arena.seed_car_state(car, s);
-    arena.set_car_controls(car, controls_3000());
-    arena.step_tick();
-    let after = *arena.get_car_state(car);
-    assert!(
-        (after.vel.y - 233.625_08).abs() < 0.25,
-        "auto-roll linear must apply (vel.y near 233.63), got {}",
-        after.vel.y
-    );
-    assert!(
-        (after.ang_vel.x + 4.907515).abs() < 0.2,
-        "auto-roll torque must apply (ang.x near -4.9075), got {}",
-        after.ang_vel.x
-    );
-}
-
-/// Heldout chain: same three-leg shape on ticks 3000->3001->3002->3003
-/// (retained pair, roll sign differs). Truth3003 vel.y is -10.112940 and
-/// ang.x is -6.126513; prepatch misses by 0.833 and 0.548.
-#[test]
-fn retained_world_report_repairs_heldout_chain() {
-    init_meshes();
-    let (mut arena, car) = new_soccar_one_octane();
-
-    // Fresh leg at pose3000 (passes pre and post): initial wall contact.
-    let mut s = pose_3000();
-    set_controls_and_previous(&mut s, controls_3001());
-    arena.seed_car_state(car, s);
-    arena.set_car_controls(car, controls_3001());
-    let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
-    assert!(
-        has_car_world(&events, car),
-        "fresh wall contact at pose3000 must report an event"
-    );
-
-    // Retained-only leg at pose3001.
-    let recorded = pose_3001();
-    let mut s = *arena.get_car_state(car);
-    apply_recorded_pose(&mut s, &recorded);
-    set_controls_and_previous(&mut s, controls_3002());
-    arena.seed_car_state(car, s);
-    arena.set_car_controls(car, controls_3002());
-    let events: Vec<ArenaEvent> = arena.step_tick().to_vec();
-    assert!(
-        has_car_world(&events, car),
-        "retained wall contact at pose3001 must report an event (processed callback)"
-    );
-    assert!(
-        arena.get_car_state(car).world_contact_normal().is_some(),
-        "retained wall contact must set world state"
-    );
-
-    // Repair leg at pose3002 with carried world.
-    let recorded = pose_3002();
-    let mut s = *arena.get_car_state(car);
-    apply_recorded_pose(&mut s, &recorded);
-    set_controls_and_previous(&mut s, controls_3003());
-    arena.seed_car_state(car, s);
-    arena.set_car_controls(car, controls_3003());
-    arena.step_tick();
-    let after = *arena.get_car_state(car);
-    assert!(
-        (after.vel.y + 10.112_94).abs() < 0.25,
-        "auto-roll linear must apply (vel.y near -10.11), got {}",
-        after.vel.y
-    );
-    assert!(
-        (after.ang_vel.x + 6.126513).abs() < 0.2,
-        "auto-roll torque must apply (ang.x near -6.1265), got {}",
-        after.ang_vel.x
-    );
+        // Repair leg: carry world across set_state exactly like the V3
+        // backend (which preserves the field), then auto-roll must fire.
+        let mut s = *arena.get_car_state(car);
+        apply_recorded_pose(&mut s, &repair_pose());
+        set_controls_and_previous(&mut s, repair_controls());
+        arena.seed_car_state(car, s);
+        arena.set_car_controls(car, repair_controls());
+        arena.step_tick();
+        let after = *arena.get_car_state(car);
+        assert!(
+            (after.vel.y - expected_vel_y).abs() < 0.25,
+            "{label}: auto-roll linear must apply (vel.y near {expected_vel_y}), got {}",
+            after.vel.y
+        );
+        assert!(
+            (after.ang_vel.x - expected_ang_x).abs() < 0.2,
+            "{label}: auto-roll torque must apply (ang.x near {expected_ang_x}), got {}",
+            after.ang_vel.x
+        );
+    }
 }
 
 /// Non-activation: far from any wall, no event and no world pre and postpatch.

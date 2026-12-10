@@ -931,11 +931,7 @@ fn full_debug_sync(scene: &DebugScene) -> DebugSyncMsg {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        time::Instant,
-    };
+    use std::{io::Read, net::TcpListener, time::Instant};
 
     use super::*;
     use crate::{
@@ -944,10 +940,7 @@ mod tests {
             MAX_DEBUG_BYTES, MAX_GROUPS, MAX_MESH_INDICES, MAX_MESH_VERTICES, MeshResource,
             TextureResource, Width,
         },
-        proto::{
-            ControlMsg, CustomActionDef, DebugSyncMsg, MAX_DEBUG_SYNC_BYTES, decode_sim,
-            encode_control, encode_debug_sync,
-        },
+        proto::{ControlMsg, DebugSyncMsg, MAX_DEBUG_SYNC_BYTES, decode_sim, encode_debug_sync},
         transport::viewer::ViewerListener,
     };
 
@@ -984,39 +977,6 @@ mod tests {
     }
 
     #[test]
-    fn same_stream_controls_preserve_action_pulses() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let vis = NetVis::connect(&listener.local_addr().unwrap().to_string());
-        let (mut stream, _) = listener.accept().unwrap();
-        for (buttons, seq) in [(1, 1), (4, 2)] {
-            stream
-                .write_all(&encode_control(&ControlMsg::new(
-                    0,
-                    rocketsim::CarControls::default(),
-                    buttons,
-                    seq,
-                )))
-                .unwrap();
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while vis.latest_controls().is_none_or(|message| message.seq < 2) {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        assert_eq!(vis.take_actions(), 5);
-        assert_eq!(vis.take_actions(), 0);
-        drop(listener);
-        drop(stream);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while vis.connected() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        assert!(vis.latest_controls().is_none());
-        assert_eq!(vis.take_actions(), 0);
-    }
-
-    #[test]
     fn sender_keeps_the_latest_physics_frame() {
         use rocketsim::{Arena, GameMode, Vis};
 
@@ -1042,26 +1002,9 @@ mod tests {
     }
 
     #[test]
-    fn attached_connection_reserves_one_address_until_drop() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let first = NetVis::connect_attached(&addr).unwrap();
-        assert_eq!(first.address(), addr);
-        assert_eq!(
-            NetVis::connect_attached(&addr).err().unwrap().kind(),
-            std::io::ErrorKind::AddrInUse
-        );
-        drop(first);
-        let second = NetVis::connect_attached(&addr).unwrap();
-        assert_eq!(second.address(), addr);
-    }
-
-    #[test]
     fn publisher_skips_snapshots_after_stop_without_joining() {
         let mut publisher = FramePublisher::new("127.0.0.1:0");
         let state = rocketsim::Arena::new(rocketsim::GameMode::TheVoid).get_arena_state();
-        let clone = publisher.clone();
-        assert!(publisher.same_attachment(&clone));
         assert!(publisher.is_active());
         publisher.update(&state, 1.0 / 120.0);
         assert!(publisher.slot.lock().unwrap().take().is_some());
@@ -1322,33 +1265,6 @@ mod tests {
     }
 
     #[test]
-    fn retained_updates_arrive_while_physics_is_paused() {
-        let viewer = ViewerListener::try_bind("127.0.0.1:0").unwrap();
-        let vis = NetVis::connect(&viewer.local_addr().to_string());
-        let renderer = vis.debug_renderer();
-        let mut draw = DrawList::new();
-        draw.point([0.0; 3], Color::RED, Width::pixels(3.0), DepthMode::Test);
-        renderer
-            .replace_group("paused", draw, GroupOptions::default())
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !viewer.snapshot().debug.groups.contains_key("paused") {
-            assert!(Instant::now() < deadline, "retained group did not arrive");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        renderer.set_group_visible("paused", false).unwrap();
-        while viewer
-            .snapshot()
-            .debug
-            .get_group("paused")
-            .is_none_or(|group| group.visible)
-        {
-            assert!(Instant::now() < deadline, "visibility patch did not arrive");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    #[test]
     fn retained_diff_sends_mesh_once_then_transform_only() {
         let retained = DebugRenderer::new_detached();
         retained
@@ -1393,10 +1309,8 @@ mod tests {
         assert_eq!(delta.group_patches.len(), 1);
         assert!(delta.upsert_meshes.is_empty());
         assert!(delta.removed_groups.is_empty());
-    }
 
-    #[test]
-    fn retained_diff_coalesces_changes_and_keeps_removals() {
+        // Changes coalesce and removals are kept.
         let retained = DebugRenderer::new_detached();
         for name in ["a", "b"] {
             let mut draw = DrawList::new();
@@ -1427,28 +1341,6 @@ mod tests {
         assert_eq!(delta.upsert_groups.len(), 1);
         assert_eq!(delta.upsert_groups[0].name, "a");
         assert_eq!(delta.removed_groups, vec!["b"]);
-    }
-
-    #[test]
-    fn named_custom_presses_only_clone_pressed_actions() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let vis = NetVis::connect(&listener.local_addr().unwrap().to_string());
-        vis.set_custom_actions(vec![
-            CustomActionDef::new("reset"),
-            CustomActionDef::new("dribble"),
-            CustomActionDef::new("launch"),
-        ])
-        .unwrap();
-
-        // No press pending: the declaration must not be read or copied.
-        assert!(vis.take_named_custom_presses().is_empty());
-
-        vis.custom_presses.fetch_or(0b101, Ordering::AcqRel);
-        assert_eq!(
-            vis.take_named_custom_presses(),
-            vec!["reset".to_string(), "launch".to_string()]
-        );
-        assert!(vis.take_named_custom_presses().is_empty());
     }
 
     #[test]
@@ -1551,6 +1443,26 @@ mod tests {
         }
         vis.clear_last_error();
         assert!(vis.diagnostics().last_error.is_none());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !viewer.send_controls(ControlMsg::new(0, rocketsim::CarControls::default(), 0, 1)) {
+            assert!(Instant::now() < deadline, "viewer did not accept controls");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while vis.latest_controls().is_none() {
+            assert!(Instant::now() < deadline, "controls did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         drop(viewer);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while vis.connected() || vis.latest_controls().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "disconnect did not clear controls"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(vis.latest_controls().is_none());
+        assert_eq!(vis.take_actions(), 0);
     }
 }

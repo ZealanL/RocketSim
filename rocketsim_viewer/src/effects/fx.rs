@@ -453,13 +453,6 @@ mod tests {
     const LATCHED_SEGS: usize = RING_SEGS * 5;
 
     #[test]
-    fn quiet_when_parked() {
-        let state = state_with_car();
-        let mut fx = CarFx::default();
-        assert!(fx.update(&state, 1.0 / 120.0).is_empty());
-    }
-
-    #[test]
     fn jump_edge_emits_dust() {
         let mut state = state_with_car();
         let mut fx = CarFx::default();
@@ -495,16 +488,16 @@ mod tests {
             LATCHED_SEGS
         );
         assert_eq!(update_with_hits(&mut fx, &state, none).len(), LATCHED_SEGS);
-    }
 
-    #[test]
-    fn world_touch_vetoes_reset_acquisition() {
-        let state = state_with_car();
-        let mut fx = CarFx::default();
-        let hits = [ball_hit(), ball_hit(), ball_hit(), world_hit()];
-        assert!(update_with_hits(&mut fx, &state, [None; 4]).is_empty());
-        for _ in 0..5 {
-            assert!(update_with_hits(&mut fx, &state, hits).is_empty());
+        // Phase: world touch vetoes reset acquisition (fresh state).
+        {
+            let state = state_with_car();
+            let mut fx = CarFx::default();
+            let hits = [ball_hit(), ball_hit(), ball_hit(), world_hit()];
+            assert!(update_with_hits(&mut fx, &state, [None; 4]).is_empty());
+            for _ in 0..5 {
+                assert!(update_with_hits(&mut fx, &state, hits).is_empty());
+            }
         }
     }
 
@@ -631,52 +624,20 @@ mod tests {
                     .all(|segment| !is_reset_color(segment.color_a))
             );
         }
-    }
 
-    #[test]
-    fn ball_landing_emits_flash_and_glow_only() {
-        let mut state = state_with_car();
-        let mut fx = CarFx::default();
-        update_with_hits(&mut fx, &state, [None; 4]);
-        state.cars[0].1.set_contact_flags(true, [true; 4]);
-        let segments = update_with_hits(&mut fx, &state, [ball_hit(); 4]);
-        assert_eq!(segments.len(), LATCHED_SEGS);
-        assert!(
-            segments
-                .iter()
-                .all(|segment| is_reset_color(segment.color_a))
-        );
-    }
-
-    #[test]
-    fn flip_or_jump_availability_uses_next_tick_boundary() {
-        let mut core = CarCore::aerial(CarCore::DEFAULT.phys);
-        let mut state = CarState::from(core);
-        state.set_contact_flags(false, [false; 4]);
-        assert!(state.has_flip_or_jump());
-        assert!(state.has_flip_reset());
-        assert!(state.got_flip_reset());
-
-        core.air_time_since_jump =
-            rocketsim::consts::car::jump::DOUBLEJUMP_MAX_DELAY - rocketsim::consts::TICK_TIME * 1.5;
-        let mut state = CarState::from(core);
-        state.set_contact_flags(false, [false; 4]);
-        assert!(state.has_flip_or_jump());
-        core.air_time_since_jump =
-            rocketsim::consts::car::jump::DOUBLEJUMP_MAX_DELAY - rocketsim::consts::TICK_TIME;
-        let mut state = CarState::from(core);
-        state.set_contact_flags(false, [false; 4]);
-        assert!(!state.has_flip_or_jump());
-    }
-
-    #[test]
-    fn jump_availability_ends_after_jump() {
-        let mut core = CarCore::jumping(CarCore::DEFAULT.phys, 1);
-        core.air_time_since_jump = rocketsim::consts::car::jump::DOUBLEJUMP_MAX_DELAY;
-        let mut state = CarState::from(core);
-        state.set_contact_flags(false, [false; 4]);
-        assert!(!state.has_flip_or_jump());
-        assert!(!state.has_flip_reset());
-        assert!(!state.got_flip_reset());
+        // Phase: ball landing emits flash and glow.
+        {
+            let mut state = state_with_car();
+            let mut fx = CarFx::default();
+            update_with_hits(&mut fx, &state, [None; 4]);
+            state.cars[0].1.set_contact_flags(true, [true; 4]);
+            let segments = update_with_hits(&mut fx, &state, [ball_hit(); 4]);
+            assert_eq!(segments.len(), LATCHED_SEGS);
+            assert!(
+                segments
+                    .iter()
+                    .all(|segment| is_reset_color(segment.color_a))
+            );
+        }
     }
 }

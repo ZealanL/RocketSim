@@ -150,110 +150,88 @@ mod tests {
     use crate::common::test_support::*;
 
     #[test]
-    fn recorded_boost_state_restores_exact_values() {
-        let mut tick = quiet_tick(1, 10.0);
-        tick.car_records[0].is_boosting = true;
-        tick.car_records[0].boosting_time = 0.05;
-        let ticks = vec![quiet_tick(0, 0.0), tick];
-        let mut probe = BoostProbe {
-            boost_calls: vec![],
-        };
-        restore_recorded_boost_state(&mut probe, &ticks, 1, true);
-        assert_eq!(probe.boost_calls, vec![(0, true, 0.05)]);
+    fn recorded_boost_state_restores_per_recording() {
+        // (is_boosting, boosting_time, supported, row, expected calls)
+        let cases: [(bool, f32, bool, usize, Vec<(usize, bool, f32)>); 4] = [
+            (true, 0.05, true, 1, vec![(0, true, 0.05)]),
+            (false, 5.0, true, 1, vec![(0, false, 0.0)]),
+            (true, 0.05, false, 1, vec![]),
+            (true, 0.05, true, 99, vec![]),
+        ];
+        for (is_boosting, boosting_time, supported, row, expected) in cases {
+            let mut tick = quiet_tick(1, 10.0);
+            tick.car_records[0].is_boosting = is_boosting;
+            tick.car_records[0].boosting_time = boosting_time;
+            let ticks = vec![quiet_tick(0, 0.0), tick];
+            let mut probe = BoostProbe {
+                boost_calls: vec![],
+            };
+            restore_recorded_boost_state(&mut probe, &ticks, row, supported);
+            assert_eq!(probe.boost_calls, expected);
+        }
     }
 
     #[test]
-    fn disarmed_large_time_restores_as_zero() {
-        let mut tick = quiet_tick(1, 10.0);
-        tick.car_records[0].is_boosting = false;
-        tick.car_records[0].boosting_time = 5.0;
-        let ticks = vec![quiet_tick(0, 0.0), tick];
-        let mut probe = BoostProbe {
-            boost_calls: vec![],
-        };
-        restore_recorded_boost_state(&mut probe, &ticks, 1, true);
-        assert_eq!(probe.boost_calls, vec![(0, false, 0.0)]);
+    fn recorded_handbrake_restores_per_recording() {
+        // (supported, row, expected calls); unsupported and out-of-range
+        // rows leave the live value alone.
+        let cases: [(bool, usize, Vec<(usize, f32)>); 3] = [
+            (true, 1, vec![(0, 0.875)]),
+            (false, 1, vec![]),
+            (true, 99, vec![]),
+        ];
+        for (supported, row, expected) in cases {
+            let mut tick = quiet_tick(1, 10.0);
+            tick.car_records[0].handbrake_val = 0.875;
+            let ticks = vec![quiet_tick(0, 0.0), tick];
+            let mut probe = HandbrakeProbe {
+                brake_calls: vec![],
+            };
+            restore_recorded_handbrake(&mut probe, &ticks, row, supported);
+            assert_eq!(probe.brake_calls, expected);
+        }
     }
 
     #[test]
-    fn legacy_recordings_do_not_overwrite_the_latch() {
-        let mut tick = quiet_tick(1, 10.0);
-        tick.car_records[0].is_boosting = true;
-        tick.car_records[0].boosting_time = 0.05;
-        let ticks = vec![quiet_tick(0, 0.0), tick];
-        let mut probe = BoostProbe {
-            boost_calls: vec![],
-        };
-        restore_recorded_boost_state(&mut probe, &ticks, 1, false);
-        assert!(probe.boost_calls.is_empty());
-        restore_recorded_boost_state(&mut probe, &ticks, 99, true);
-        assert!(probe.boost_calls.is_empty());
-    }
-    #[test]
-    fn recorded_handbrake_restores_exact_value() {
-        let mut tick = quiet_tick(1, 10.0);
-        tick.car_records[0].handbrake_val = 0.875;
-        let ticks = vec![quiet_tick(0, 0.0), tick];
-        let mut probe = HandbrakeProbe {
-            brake_calls: vec![],
-        };
-        restore_recorded_handbrake(&mut probe, &ticks, 1, true);
-        assert_eq!(probe.brake_calls, vec![(0, 0.875)]);
-    }
-
-    #[test]
-    fn legacy_handbrake_fallback_stays_live() {
-        let mut tick = quiet_tick(1, 10.0);
-        tick.car_records[0].handbrake_val = 0.875;
-        let ticks = vec![quiet_tick(0, 0.0), tick];
-        let mut probe = HandbrakeProbe {
-            brake_calls: vec![],
-        };
-        restore_recorded_handbrake(&mut probe, &ticks, 1, false);
-        assert!(probe.brake_calls.is_empty());
-        restore_recorded_handbrake(&mut probe, &ticks, 99, true);
-        assert!(probe.brake_calls.is_empty());
-    }
-    #[test]
-    fn jump_hold_activation_tick_reports_unbroken() {
-        // The jump start tick itself has no prior step to release on.
-        let ticks = jump_history(&[(true, true)]);
-        assert!(!jump_hold_broken_at(&ticks, 0, 0, 0));
-    }
-
-    #[test]
-    fn jump_hold_release_repress_reports_broken() {
-        // Press, release on the step into tick 1, re-press.
-        let ticks = jump_history(&[(true, true), (true, false), (true, true), (true, true)]);
-        assert!(jump_hold_broken_at(&ticks, 0, 3, 0));
-    }
-
-    #[test]
-    fn jump_hold_continuous_reports_unbroken() {
-        let ticks = jump_history(&[(true, true), (true, true), (true, true), (true, true)]);
-        assert!(!jump_hold_broken_at(&ticks, 0, 3, 0));
-    }
-
-    #[test]
-    fn jump_hold_inactive_reports_unbroken() {
-        let ticks = jump_history(&[(true, true), (false, false)]);
-        assert!(!jump_hold_broken_at(&ticks, 0, 1, 0));
-    }
-
-    #[test]
-    fn jump_hold_run_boundary_truncation_assumes_unbroken() {
-        // Release on the step into tick 1 sits before the run start: the
-        // scan cannot see it and assumes unbroken (documented limitation).
-        let ticks = jump_history(&[
+    fn jump_hold_patterns_report_broken_per_history() {
+        // (history, run_start, state row, expected broken). The last pair
+        // shares one history: a release before the run start is invisible
+        // from the run start but visible from run start 0.
+        let boundary = [
             (true, true),
             (true, false),
             (true, true),
             (true, true),
             (true, true),
             (true, true),
-        ]);
-        assert!(jump_hold_broken_at(&ticks, 0, 5, 0));
-        assert!(!jump_hold_broken_at(&ticks, 3, 5, 0));
+        ];
+        let cases: [(&[(bool, bool)], usize, usize, bool); 6] = [
+            // The jump start tick itself has no prior step to release on.
+            (&[(true, true)], 0, 0, false),
+            // Press, release on the step into tick 1, re-press.
+            (
+                &[(true, true), (true, false), (true, true), (true, true)],
+                0,
+                3,
+                true,
+            ),
+            (
+                &[(true, true), (true, true), (true, true), (true, true)],
+                0,
+                3,
+                false,
+            ),
+            (&[(true, true), (false, false)], 0, 1, false),
+            (&boundary, 0, 5, true),
+            (&boundary, 3, 5, false),
+        ];
+        for (history, run_start, state_index, expected) in cases {
+            let ticks = jump_history(history);
+            assert_eq!(
+                jump_hold_broken_at(&ticks, run_start, state_index, 0),
+                expected
+            );
+        }
     }
 
     #[test]

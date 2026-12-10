@@ -67,14 +67,6 @@ mod tests {
     }
 
     #[test]
-    fn look_at_puts_eye_at_origin() {
-        let eye = Vec3::new(100.0, -200.0, 300.0);
-        let (view, _) = view_proj(eye, Vec3::ZERO, 90.0, 16.0 / 9.0);
-        let mapped = view * eye.extend(1.0);
-        assert!(mapped.xyz().length() < 1e-2, "eye must map to origin");
-    }
-
-    #[test]
     fn screen_right_is_plus_x() {
         // Physical grounding: stand at -Y facing +Y (north), head +Z —
         // your right hand is +X (east). The view must agree.
@@ -89,6 +81,9 @@ mod tests {
         );
         assert!(ln.x < 0.0, "-X wall must be screen-left, got {ln:?}");
         assert!(rn.x > 0.0, "+X wall must be screen-right, got {rn:?}");
+        // Eye maps to origin.
+        let mapped = view * eye.extend(1.0);
+        assert!(mapped.xyz().length() < 1e-2, "eye must map to origin");
     }
 
     #[test]

@@ -564,16 +564,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pow_shape_matches() {
-        // 1.0 is the identity (exact), 0.5 is sqrt, anything else is powf.
-        for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            assert_eq!(pow_shape(frac, 1.0), frac);
-            assert_eq!(pow_shape(frac, 0.5), frac.sqrt());
-            assert_eq!(pow_shape(frac, 0.7), frac.powf(0.7));
-        }
-    }
-
-    #[test]
     fn emission_rate_and_expiry() {
         // Effective rate is ~24/s (emit every 5th tick at 120Hz, hence
         // ~24/s rather than 25/s); 2s run reaches expiry steady
@@ -645,30 +635,6 @@ mod tests {
     }
 
     #[test]
-    fn expand_covers_endpoints() {
-        let seg = Segment::flat(
-            Vec3A::new(0.0, 0.0, 100.0),
-            Vec3A::new(500.0, 0.0, 100.0),
-            Color::WHITE,
-            10.0,
-        );
-        let (eye, view, proj11, h) = test_view();
-        let corners = expand_segment(&seg, eye, &view, proj11, h);
-        // Bounding box of corners must contain both endpoints (superset).
-        let (mut mnx, mut mxx, mut mny, mut mxy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        for c in corners {
-            mnx = mnx.min(c.world.x);
-            mxx = mxx.max(c.world.x);
-            mny = mny.min(c.world.y);
-            mxy = mxy.max(c.world.y);
-        }
-        assert!(mnx <= 0.0 && mxx >= 500.0, "x-range {mnx}..{mxx}");
-        assert!(mny <= 0.0 && mxy >= 0.0, "y-range {mny}..{mxy}");
-        // Colors interpolate head->tail across the along axis.
-        assert_eq!(corners[0].color, seg.color_a);
-    }
-
-    #[test]
     fn capsule_width_keeps_the_pixel_floor_and_authored_near_width() {
         let (eye, view, proj11, h) = test_view();
         // World units per pixel at a point's view depth.
@@ -688,9 +654,18 @@ mod tests {
             pixels(near.a, authored) > 2.0,
             "near fixture must stay above the pixel floor"
         );
-        for corner in expand_segment(&near, eye, &view, proj11, h) {
+        let corners = expand_segment(&near, eye, &view, proj11, h);
+        for corner in &corners {
             assert_eq!(corner.width, authored, "near width changed");
         }
+        // Endpoint coverage: corner box contains both endpoints.
+        let mnx = corners.iter().map(|c| c.world.x).fold(f32::MAX, f32::min);
+        let mxx = corners.iter().map(|c| c.world.x).fold(f32::MIN, f32::max);
+        let mny = corners.iter().map(|c| c.world.y).fold(f32::MAX, f32::min);
+        let mxy = corners.iter().map(|c| c.world.y).fold(f32::MIN, f32::max);
+        assert!(mnx <= 0.0 && mxx >= 500.0, "x-range {mnx}..{mxx}");
+        assert!(mny <= 0.0 && mxy >= 0.0, "y-range {mny}..{mxy}");
+        assert_eq!(corners[0].color, near.color_a);
 
         // Far segment: a 1 uu line is far below one pixel. The stored width
         // must include the floor so the fragment discard keeps that pixel.

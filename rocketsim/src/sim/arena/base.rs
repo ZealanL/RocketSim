@@ -129,15 +129,7 @@ pub trait Vis: Send + Sync + Any {
 /// [`Arena::new_with_config`], then [`Arena::add_car`], then
 /// [`Arena::reset_to_random_kickoff`]. Drive with
 /// [`Arena::set_car_controls`] + [`Arena::step_tick`] at 120 Hz.
-///
-/// ```no_run
-/// use rocketsim::{Arena, CarBodyConfig, GameMode, Team, init_from_default};
-/// init_from_default(true).unwrap();
-/// let mut arena = Arena::new(GameMode::Soccar);
-/// arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
-/// arena.reset_to_random_kickoff(Some(0));
-/// let events = arena.step_tick();
-/// ```
+/// See the crate quick start for a complete setup example.
 pub struct Arena {
     pub(crate) bullet_world: DiscreteDynamicsWorld,
     pub(super) config: ArenaConfig,
@@ -1258,11 +1250,8 @@ impl Arena {
     /// that you need to keep.
     ///
     /// ```no_run
-    /// use rocketsim::{Arena, ArenaStepBuffers, CarBodyConfig, GameMode, Team};
-    ///
+    /// use rocketsim::{Arena, ArenaStepBuffers, GameMode};
     /// let mut arena = Arena::new(GameMode::TheVoid);
-    /// arena.add_car(Team::Blue, CarBodyConfig::OCTANE);
-    ///
     /// let mut buffers = ArenaStepBuffers::new();
     /// for _ in 0..120 {
     ///     for event in arena.step_tick_with_buffers(&mut buffers) {

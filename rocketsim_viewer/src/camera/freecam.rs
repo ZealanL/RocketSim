@@ -255,36 +255,22 @@ mod tests {
         let s = (FRAC_PI_2 / 2.0).sin();
         assert!(approx(dir, Vec3A::new(c, 0.0, s), 1e-5), "{dir:?}");
         assert!((dir.length() - 1.0).abs() < 1e-6);
-    }
 
-    #[test]
-    fn look_signs_match_mouse() {
-        // Facing +X: a yaw DECREASE (what the viewer sends for a rightward
-        // mouse: -dx) swings the view toward -Y, which is screen-right.
-        let mut cam = FreeCam::with_pose(Vec3A::ZERO, 0.0, 0.0);
-        cam.look(-0.1, 0.0);
-        let (_, dir) = cam.pos_dir();
-        assert!(dir.y < 0.0, "mouse-right must look screen-right: {dir:?}");
+        // Phase: look signs match mouse.
+        {
+            // Facing +X: a yaw DECREASE (what the viewer sends for a rightward
+            // mouse: -dx) swings the view toward -Y, which is screen-right.
+            let mut cam = FreeCam::with_pose(Vec3A::ZERO, 0.0, 0.0);
+            cam.look(-0.1, 0.0);
+            let (_, dir) = cam.pos_dir();
+            assert!(dir.y < 0.0, "mouse-right must look screen-right: {dir:?}");
 
-        // A pitch INCREASE (viewer sends -dy, so mouse-up is +) looks up.
-        cam = FreeCam::with_pose(Vec3A::ZERO, 0.0, 0.0);
-        cam.look(0.0, 0.1);
-        let (_, dir) = cam.pos_dir();
-        assert!(dir.z > 0.0, "mouse-up must look up: {dir:?}");
-    }
-
-    #[test]
-    fn default_overview_is_sane() {
-        let cam = FreeCam::new();
-        assert_eq!(cam.pos(), DEFAULT_POS);
-        assert!((cam.yaw() - DEFAULT_YAW_RAD).abs() < 1e-6);
-        let (pos, dir) = cam.pos_dir();
-        // South stands, above the field, looking north-down at center.
-        assert!(pos.y < 0.0);
-        assert!(pos.z > 1000.0);
-        assert!(dir.y > 0.0 && dir.z < 0.0);
-        assert!((dir.length() - 1.0).abs() < 1e-5);
-        assert!(pos.is_finite() && dir.is_finite());
+            // A pitch INCREASE (viewer sends -dy, so mouse-up is +) looks up.
+            cam = FreeCam::with_pose(Vec3A::ZERO, 0.0, 0.0);
+            cam.look(0.0, 0.1);
+            let (_, dir) = cam.pos_dir();
+            assert!(dir.z > 0.0, "mouse-up must look up: {dir:?}");
+        }
     }
 
     #[test]
@@ -344,6 +330,10 @@ mod tests {
         let p0 = cam.pos();
         cam.fly(1.0, 1.0, 1.0, 1.0 / 30.0);
         assert!(((cam.pos() - p0).length() - MOVE_SPEED / 30.0).abs() < 1e-2);
+        // Pause limit: a 10 s step advances at most 1 s.
+        let before_pause = cam.pos();
+        cam.fly(1.0, 0.0, 0.0, 10.0);
+        assert!(((cam.pos() - before_pause).length() - MOVE_SPEED).abs() < 1e-2);
     }
 
     #[test]
@@ -372,20 +362,6 @@ mod tests {
         assert!(cam.pos().z >= CAM_MIN_Z);
         let (pos, dir) = cam.pos_dir();
         assert!(pos.is_finite());
-        assert!((dir.length() - 1.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn elapsed_dt_is_applied_with_one_second_pause_limit() {
-        let mut cam = FreeCam::new();
-        let p0 = cam.pos();
-        cam.fly(1.0, 0.0, 0.0, 0.1);
-        assert!(((cam.pos() - p0).length() - MOVE_SPEED * 0.1).abs() < 1e-2);
-        let before_pause = cam.pos();
-        cam.fly(1.0, 0.0, 0.0, 10.0);
-        assert!(((cam.pos() - before_pause).length() - MOVE_SPEED).abs() < 1e-2);
-        let (pos, dir) = cam.pos_dir();
-        assert!(pos.is_finite() && dir.is_finite());
         assert!((dir.length() - 1.0).abs() < 1e-4);
     }
 

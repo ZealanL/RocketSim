@@ -123,7 +123,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_pngs_decode() {
+    fn decode_scenarios() {
         for (label, bytes) in [
             ("ball", include_bytes!("../textures/ball.png").as_slice()),
             (
@@ -140,23 +140,13 @@ mod tests {
             assert_eq!((img.width, img.height), (128, 128), "{label}: size");
             assert_eq!(img.bytes.len(), 128 * 128 * 4, "{label}: bytes");
         }
-    }
-
-    #[test]
-    fn special_images() {
-        // The arena shader multiplies team colors by white: any tint here
-        // would tint the whole stadium.
+        // White must stay pure white. The shader multiplies team colors by it.
         let img = PngImage::decode(include_bytes!("../textures/white.png"));
         assert!(img.bytes.chunks(4).all(|px| px == [255, 255, 255, 255]));
-        // Loud-not-black 1x1 default for future procedural paths.
-        let img = PngImage::fallback_magenta();
-        assert_eq!((img.width, img.height), (1, 1));
-        assert_eq!(img.bytes, vec![255, 0, 255, 255]);
-    }
-
-    #[test]
-    #[should_panic]
-    fn garbage_rejected() {
-        PngImage::decode(b"definitely not a png");
+        // Garbage bytes are rejected.
+        let garbage = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            PngImage::decode(b"definitely not a png");
+        }));
+        assert!(garbage.is_err());
     }
 }

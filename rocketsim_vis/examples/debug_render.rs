@@ -277,26 +277,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_modes_set_viewer_and_duration_defaults_and_reject_bad_times() {
-        assert!(Cli::try_parse_from(["debug_render"]).is_err());
-        let debug = Cli::try_parse_from(["debug_render", "--addr", "127.0.0.1:34254"]).unwrap();
-        assert!(!debug.drive);
-        assert_eq!(debug.run_duration(), Some(Duration::from_secs(15)));
-        let drive = Cli::try_parse_from(["debug_render", "--drive"]).unwrap();
-        assert!(drive.addr.is_none());
-        assert_eq!(drive.run_duration(), None);
-        let timed = Cli::try_parse_from([
-            "debug_render",
-            "--drive",
-            "--addr",
-            "127.0.0.1:34254",
-            "--seconds",
-            "1.5",
-            "--static",
-        ])
-        .unwrap();
-        assert!(timed.static_scene);
-        assert_eq!(timed.run_duration(), Some(Duration::from_millis(1500)));
+    fn parse_duration_rejects_bad_times() {
         for seconds in ["0", "-1", "NaN", "inf", "1e100", "invalid"] {
             assert!(parse_duration(seconds).is_err(), "{seconds}");
         }

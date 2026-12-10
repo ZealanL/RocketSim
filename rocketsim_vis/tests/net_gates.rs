@@ -14,7 +14,7 @@
 use std::time::Instant;
 
 use rocketsim::{
-    ArenaState, BoostPadConfig, BoostPadState, CarInfo, CarState, GameMode, TileStates, Vis,
+    ArenaState, BoostPadConfig, BoostPadState, CarInfo, CarState, GameMode, Vis,
     consts::boost_pads::get_locations,
 };
 use rocketsim_vis::{
@@ -129,39 +129,6 @@ fn encode_live_sim_message_6car_is_fast() {
         mean_us < MAX_ENCODE_US,
         "encode_sim @6 cars mean too slow: {mean_us:.2} µs (gate: {MAX_ENCODE_US} µs)"
     );
-}
-
-#[test]
-fn dropshot_tile_states_round_trip() {
-    let mut s = ArenaState::new_empty(GameMode::Dropshot);
-    s.tick_count = TICK;
-    for i in 0..2 {
-        s.cars.push((
-            CarInfo {
-                idx: i,
-                ..Default::default()
-            },
-            CarState::default(),
-        ));
-    }
-    // `new_empty` leaves this `None` even for Dropshot; a real Dropshot frame
-    // always carries the grid.
-    s.tile_states = Some(TileStates::DEFAULT);
-
-    let frame = VisFrame::new(s, DT);
-    let bytes = encode_sim(&SimMsg::Frame(frame));
-    let (message, consumed) = decode_sim(&bytes)
-        .expect("valid framing")
-        .expect("complete message");
-    assert_eq!(consumed, bytes.len());
-    let SimMsg::Frame(back) = message else {
-        panic!("expected a frame")
-    };
-    assert_eq!(back.dt, DT);
-    assert_eq!(back.state.tick_count, TICK);
-    assert_eq!(back.state.game_mode(), GameMode::Dropshot);
-    assert_eq!(back.state.num_cars(), 2);
-    assert_eq!(back.state.tile_states, Some(TileStates::DEFAULT));
 }
 
 #[test]

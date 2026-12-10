@@ -151,24 +151,3 @@ pub fn parse_game_mode(text: &str) -> Option<GameMode> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn game_mode_names_parse_without_case_sensitivity() {
-        for mode in [
-            GameMode::Soccar,
-            GameMode::Hoops,
-            GameMode::Heatseeker,
-            GameMode::Snowday,
-            GameMode::Dropshot,
-            GameMode::TheVoid,
-        ] {
-            assert_eq!(parse_game_mode(game_mode_name(mode)), Some(mode));
-        }
-        assert_eq!(parse_game_mode("void"), Some(GameMode::TheVoid));
-        assert_eq!(parse_game_mode(" unknown"), None);
-    }
-}

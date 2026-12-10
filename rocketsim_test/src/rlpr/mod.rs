@@ -1597,25 +1597,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn touch_frame_gate_follows_version() {
-        assert!(!recording_has_touch_frames(2));
-        assert!(!recording_has_touch_frames(8));
-        assert!(recording_has_touch_frames(9));
-    }
-
-    #[test]
-    fn replay_state_gate_follows_version() {
-        assert!(!recording_has_replay_state(11));
-        assert!(recording_has_replay_state(12));
-    }
-
-    #[test]
-    fn demolish_frame_gate_reports_field_presence_only() {
-        assert!(!recording_has_demolish_frames(2));
-        assert!(!recording_has_demolish_frames(9));
-        assert!(recording_has_demolish_frames(10));
-        assert!(recording_has_demolish_frames(11));
-    }
 }

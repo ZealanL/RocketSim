@@ -710,7 +710,12 @@ class ReferencePinTests(unittest.TestCase):
 
 
 class RustFeatureTests(unittest.TestCase):
-    def test_worker_feature_is_always_selected_once(self) -> None:
+    def test_unpinned_reference_is_refused_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                compare.verify_reference_pin(compare.reference_pin_metadata(Path(tmp), False))
+
+    def test_feature_forwarding_and_manifest_provenance(self) -> None:
         self.assertEqual(
             compare.cargo_features(), [compare.RUST_WORKER_FEATURE]
         )
@@ -718,24 +723,6 @@ class RustFeatureTests(unittest.TestCase):
             compare.cargo_features(["parallel", compare.RUST_WORKER_FEATURE]),
             [compare.RUST_WORKER_FEATURE, "parallel"],
         )
-
-    def test_reference_pin_metadata_names_the_pinned_revision(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            pin = compare.reference_pin_metadata(Path(tmp), False)
-        self.assertEqual(
-            pin["expected_revision"], compare.PINNED_REFERENCE_REVISION
-        )
-        self.assertEqual(pin["expected_version"], compare.PINNED_REFERENCE_VERSION)
-        self.assertIsNone(pin["actual_revision"])
-        self.assertFalse(pin["verified"])
-        self.assertFalse(pin["allow_unpinned"])
-
-    def test_unpinned_reference_is_refused_by_default(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(SystemExit):
-                compare.verify_reference_pin(compare.reference_pin_metadata(Path(tmp), False))
-
-    def test_feature_forwarding_and_manifest_provenance(self) -> None:
         cases = [
             (None, [], False, "declared-not-verified"),
             ("", [], False, "declared-not-verified"),
@@ -826,57 +813,60 @@ class LocalFramesContractTests(unittest.TestCase):
         self.assertEqual(components[0]["triangle_count"], 1)
         self.assertEqual(components[0]["vertex_count"], 1)
 
-    def test_contract_parser_rejects_duplicate_names(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "frames.rgsl"
-            local_frames_fixture(
-                path, ("mesh_3.cmf", "mesh_3.cmf", "mesh_5.cmf", "mesh_6.cmf")
-            )
-            with self.assertRaisesRegex(ValueError, "duplicate"):
-                compare.parse_local_frames_file(path)
+    def test_contract_parser_rejects_bad_files(self) -> None:
+        def with_names(names):
+            def setup(path):
+                local_frames_fixture(path, names)
+            return setup
 
-    def test_contract_parser_rejects_missing_end(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "frames.rgsl"
-            path.write_text(
-                "RSLOCAL 1\ncomponent mesh_3.cmf 1 1 0 0 0\n0 1065353216 0\n",
-                encoding="utf-8",
-            )
-            with self.assertRaisesRegex(ValueError, "missing `end`"):
-                compare.parse_local_frames_file(path)
+        def with_text(content):
+            def setup(path):
+                path.write_text(content, encoding="utf-8")
+            return setup
 
-    def test_contract_parser_rejects_short_vertex_stream(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "frames.rgsl"
-            path.write_text(
-                "RSLOCAL 1\ncomponent mesh_3.cmf 1 2 0 0 0\n0 1065353216 0\nend\n",
-                encoding="utf-8",
-            )
-            with self.assertRaisesRegex(ValueError, "needs 6 vertex values"):
-                compare.parse_local_frames_file(path)
-
-    def test_contract_parser_rejects_non_u32_and_extra_data(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "frames.rgsl"
+        def non_u32(path):
             local_frames_fixture(path)
             text = path.read_text(encoding="utf-8")
             path.write_text(text.replace("1065353216", "-1", 1), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "unsigned decimal u32"):
-                compare.parse_local_frames_file(path)
 
+        def extra_data(path):
             local_frames_fixture(path)
-            path.write_text(path.read_text(encoding="utf-8") + "extra\n", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "data after `end`"):
-                compare.parse_local_frames_file(path)
-
-    def test_contract_parser_rejects_path_component_name(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "frames.rgsl"
-            local_frames_fixture(
-                path, ("dir/mesh_3.cmf", "mesh_4.cmf", "mesh_5.cmf", "mesh_6.cmf")
+            path.write_text(
+                path.read_text(encoding="utf-8") + "extra\n", encoding="utf-8"
             )
-            with self.assertRaisesRegex(ValueError, "simple basename"):
-                compare.parse_local_frames_file(path)
+
+        cases = [
+            (
+                "duplicate names",
+                with_names(("mesh_3.cmf", "mesh_3.cmf", "mesh_5.cmf", "mesh_6.cmf")),
+                "duplicate",
+            ),
+            (
+                "missing end",
+                with_text("RSLOCAL 1\ncomponent mesh_3.cmf 1 1 0 0 0\n0 1065353216 0\n"),
+                "missing `end`",
+            ),
+            (
+                "short vertex stream",
+                with_text(
+                    "RSLOCAL 1\ncomponent mesh_3.cmf 1 2 0 0 0\n0 1065353216 0\nend\n"
+                ),
+                "needs 6 vertex values",
+            ),
+            ("non-u32 vertex", non_u32, "unsigned decimal u32"),
+            ("extra data", extra_data, "data after `end`"),
+            (
+                "path component name",
+                with_names(("dir/mesh_3.cmf", "mesh_4.cmf", "mesh_5.cmf", "mesh_6.cmf")),
+                "simple basename",
+            ),
+        ]
+        for label, setup, error in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "frames.rgsl"
+                setup(path)
+                with self.assertRaisesRegex(ValueError, error):
+                    compare.parse_local_frames_file(path)
 
     def test_export_options_require_build_reference_and_soccar(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

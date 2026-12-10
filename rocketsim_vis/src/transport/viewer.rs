@@ -810,11 +810,8 @@ mod tests {
             assert!(Instant::now() < deadline, "disconnect was not observed");
             std::thread::sleep(Duration::from_millis(2));
         }
-    }
 
-    #[test]
-    fn custom_action_press_generation_is_checked_atomically() {
-        let listener = ViewerListener::try_bind("127.0.0.1:0").unwrap();
+        // A reconnected generation gates custom presses the same way.
         let mut stream = TcpStream::connect(listener.local_addr()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         let generation = loop {
@@ -825,7 +822,6 @@ mod tests {
             assert!(Instant::now() < deadline, "connection was not accepted");
             std::thread::sleep(Duration::from_millis(2));
         };
-
         assert!(listener.queue_custom_press_for_generation(generation, 2));
         assert!(!listener.queue_custom_press_for_generation(generation.wrapping_add(1), 3));
         assert!(listener.send_controls_for_generation(
@@ -842,14 +838,13 @@ mod tests {
             .unwrap();
         assert_eq!(message.generation, generation);
         assert_eq!(message.custom_presses, 1 << 2);
-
         drop(stream);
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let snapshot = listener.snapshot();
             if snapshot.generation > generation {
                 assert!(!listener.queue_custom_press_for_generation(generation, 0));
-                return;
+                break;
             }
             assert!(Instant::now() < deadline, "disconnect was not observed");
             std::thread::sleep(Duration::from_millis(2));

@@ -371,21 +371,18 @@ fn mutator_ball_property_changes_wake_the_sleeping_ball() {
 }
 
 #[test]
-fn serde_defaults_missing_sleep_fields_to_active_and_zero() {
+fn serde_roundtrip_preserves_sleep_state() {
+    // Missing sleep fields default to active and zero.
     let mut old = serde_value::to_value(BallState::DEFAULT).unwrap();
     let serde_value::Value::Map(fields) = &mut old else {
         panic!("expected map serialization");
     };
     fields.remove(&serde_value::Value::String("activation_state".to_owned()));
     fields.remove(&serde_value::Value::String("deactivation_time".to_owned()));
-
     let decoded: BallState = old.deserialize_into().unwrap();
     assert_eq!(decoded.activation_state, ActivationState::Active);
     assert_eq!(decoded.deactivation_time.to_bits(), 0.0f32.to_bits());
-}
 
-#[test]
-fn serde_roundtrip_preserves_sleep_state() {
     let mut ball = BallState::DEFAULT;
     ball.activation_state = ActivationState::Sleeping;
     ball.deactivation_time = 1.75;

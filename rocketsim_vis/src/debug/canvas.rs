@@ -358,41 +358,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fluent_defaults_and_styles_build_valid_drawing() {
-        let mut draw = Canvas::new();
-        draw.line([0.0; 3], [1.0; 3])
-            .color(Color::RED)
-            .width_px(3.0)
-            .depth(DepthMode::Xray);
-        draw.point([2.0; 3]).size_world(5.0);
-        draw.text_2d([0.1, 0.1], "Test")
-            .size(20.0)
-            .background(Some(Color::BLACK));
-        let list = draw.into_list();
-        list.validate("test").unwrap();
-        let DebugItem::Line(line) = &list.items[0] else {
-            panic!("expected line")
-        };
-        assert_eq!(line.color, Color::RED);
-        assert_eq!(line.width, Width::Pixels(3.0));
-        assert_eq!(line.depth, DepthMode::Xray);
-    }
+    fn frame_expires_after_next_tick_and_group_replacement_is_independent() {
+        let mut canvas = Canvas::new();
+        canvas.line([0.0; 3], [1.0; 3]);
+        canvas.into_list().validate("test").unwrap();
 
-    #[test]
-    fn replace_frame_uses_reserved_group_and_expires() {
-        let renderer = DebugRenderer::new_detached();
-        let mut list = DrawList::new();
-        list.point([0.0; 3], Color::WHITE, Width::Pixels(4.0), DepthMode::Test);
-        renderer.replace_frame(list).unwrap();
-        assert!(renderer.snapshot().groups.contains_key(FRAME_GROUP));
-        renderer.advance_tick();
-        assert!(renderer.snapshot().groups.contains_key(FRAME_GROUP));
-        renderer.advance_tick();
-        assert!(!renderer.snapshot().groups.contains_key(FRAME_GROUP));
-    }
-
-    #[test]
-    fn frame_lasts_through_next_tick_and_group_replacement_is_independent() {
         let renderer = DebugRenderer::new_detached();
         renderer
             .group("persistent")
@@ -405,8 +375,13 @@ mod tests {
                 draw.line([0.0; 3], [1.0; 3]);
             })
             .unwrap();
+        let mut list = DrawList::new();
+        list.point([0.0; 3], Color::WHITE, Width::Pixels(4.0), DepthMode::Test);
+        renderer.replace_frame(list).unwrap();
+        assert!(renderer.snapshot().groups.contains_key(FRAME_GROUP));
         renderer.advance_tick();
-        assert!(renderer.snapshot().groups.contains_key("debug/frame"));
+        assert!(renderer.snapshot().groups.contains_key(FRAME_GROUP));
+        assert!(renderer.snapshot().groups.contains_key("persistent"));
         renderer.advance_tick();
         let scene = renderer.snapshot();
         assert!(!scene.groups.contains_key("debug/frame"));

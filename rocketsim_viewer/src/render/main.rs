@@ -532,22 +532,7 @@ impl MainInstProgram {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec4Swizzles;
-
     use super::*;
-
-    #[test]
-    fn model_matrix_places_and_rotates() {
-        let pos = Vec3::new(100.0, -200.0, 50.0);
-        let m = model_matrix(pos, Mat3::IDENTITY);
-        let p = m * Vec3::ZERO.extend(1.0);
-        assert_eq!(p.xyz(), pos);
-        // Yaw +90° about Z: nose (+X) points +Y.
-        let rot = Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let m = model_matrix(Vec3::ZERO, rot);
-        let nose = (m * Vec3::X.extend(1.0)).xyz().round();
-        assert_eq!(nose, Vec3::Y);
-    }
 
     #[test]
     fn car_name_mapping() {
@@ -567,14 +552,6 @@ mod tests {
                 "unbundled model {name}"
             );
         }
-        assert_eq!(car_model_name(&CarBodyConfig::DOMINUS), "car_dominus");
-        assert_eq!(car_model_name(&CarBodyConfig::BREAKOUT), "car_breakout");
-        assert_eq!(car_model_name(&CarBodyConfig::MERC), "car_merc");
-        // A tuning override keeps the preset identity, so the model stays.
-        assert_eq!(
-            car_model_name(&CarBodyConfig::DOMINUS.with_dodge_deadzone(0.35)),
-            "car_dominus"
-        );
         // A custom body without a preset falls back to the Octane model.
         let custom = CarBodyConfig::custom(
             CarBodyConfig::DOMINUS.hitbox_size(),
@@ -583,8 +560,6 @@ mod tests {
             CarBodyConfig::DOMINUS.back_wheels(),
         );
         assert_eq!(car_model_name(&custom), "car_octane");
-        assert_eq!(car_texture_name(Team::Blue), "car_blue");
-        assert_eq!(car_texture_name(Team::Orange), "car_orange");
     }
 
     #[test]

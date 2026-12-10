@@ -761,58 +761,28 @@ mod tests {
     fn follow_look_signs_match_resulting_camera_direction_and_accept_remapped_sources() {
         use crate::input::ActionValue;
 
-        let mut values = HashMap::new();
-        values.insert(
+        let value = || ActionValue {
+            value: 1.0,
+            pressed: true,
+            just_pressed: true,
+            just_released: false,
+        };
+        for action in [
             Action::SwivelRight,
-            ActionValue {
-                value: 1.0,
-                pressed: true,
-                just_pressed: true,
-                just_released: false,
-            },
-        );
-        let (yaw, pitch) = follow_look_targets(&values);
-        let right = apply_follow_look(Vec3A::X, yaw, pitch);
-        assert!(right.y > 0.0 && right.x < 1.0);
-
-        values.clear();
-        values.insert(
             Action::SwivelLeft,
-            ActionValue {
-                value: 1.0,
-                pressed: true,
-                just_pressed: true,
-                just_released: false,
-            },
-        );
-        let (yaw, pitch) = follow_look_targets(&values);
-        let left = apply_follow_look(Vec3A::X, yaw, pitch);
-        assert!(left.y < 0.0 && left.x < 1.0);
-
-        values.clear();
-        values.insert(
             Action::SwivelUp,
-            ActionValue {
-                value: 1.0,
-                pressed: true,
-                just_pressed: true,
-                just_released: false,
-            },
-        );
-        let (yaw, pitch) = follow_look_targets(&values);
-        assert!(apply_follow_look(Vec3A::X, yaw, pitch).z > 0.0);
-        values.clear();
-        values.insert(
             Action::SwivelDown,
-            ActionValue {
-                value: 1.0,
-                pressed: true,
-                just_pressed: true,
-                just_released: false,
-            },
-        );
-        let (yaw, pitch) = follow_look_targets(&values);
-        assert!(apply_follow_look(Vec3A::X, yaw, pitch).z < 0.0);
+        ] {
+            let values = HashMap::from([(action, value())]);
+            let (yaw, pitch) = follow_look_targets(&values);
+            let dir = apply_follow_look(Vec3A::X, yaw, pitch);
+            match action {
+                Action::SwivelRight => assert!(dir.y > 0.0 && dir.x < 1.0, "right: {dir:?}"),
+                Action::SwivelLeft => assert!(dir.y < 0.0 && dir.x < 1.0, "left: {dir:?}"),
+                Action::SwivelUp => assert!(dir.z > 0.0, "up: {dir:?}"),
+                _ => assert!(dir.z < 0.0, "down: {dir:?}"),
+            }
+        }
     }
 
     #[test]

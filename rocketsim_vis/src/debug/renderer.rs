@@ -598,11 +598,103 @@ mod tests {
             r.replace_group("big", too_many, GroupOptions::default()),
             Err(DebugError::TooManyItems { .. })
         ));
+
+        assert!(matches!(
+            TextureResource::new("tex", 0, 16, vec![]),
+            Err(DebugError::InvalidTextureDim { .. })
+        ));
+        assert!(TextureResource::new("huge", 1024, 1024, vec![0u8; 1024 * 1024 * 4]).is_ok());
+        assert!(matches!(
+            TextureResource::new("too", 1025, 16, vec![0u8; 1025 * 16 * 4]),
+            Err(DebugError::InvalidTextureDim { .. })
+        ));
+
+        r.insert_mesh(
+            MeshResource::new(
+                "tri",
+                vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                vec![Color::WHITE; 3],
+                None,
+                None,
+                vec![0, 1, 2],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut list = DrawList::new();
+        list.instance(
+            "tri",
+            [0.0; 3],
+            GroupTransform::identity().rotation,
+            [1.0; 3],
+            Color::WHITE,
+            None,
+            DepthMode::Test,
+        );
+        r.replace_group("inst", list, GroupOptions::default())
+            .unwrap();
+        // Missing mesh is a typed error, not a silent drop.
+        let mut bad = DrawList::new();
+        bad.instance(
+            "missing",
+            [0.0; 3],
+            GroupTransform::identity().rotation,
+            [1.0; 3],
+            Color::WHITE,
+            None,
+            DepthMode::Test,
+        );
+        assert!(matches!(
+            r.replace_group("bad", bad, GroupOptions::default()),
+            Err(DebugError::MeshNotFound(_))
+        ));
+        let mut builtin = DrawList::new();
+        builtin.instance(
+            BuiltinMesh::Ball.id(),
+            [0.0; 3],
+            GroupTransform::identity().rotation,
+            [1.0; 3],
+            Color::WHITE,
+            Some(BuiltinTexture::Ball.id().into()),
+            DepthMode::Test,
+        );
+        r.replace_group("builtin", builtin, GroupOptions::default())
+            .unwrap();
+        assert!(!r.snapshot().meshes.contains_key(BuiltinMesh::Ball.id()));
+        assert!(matches!(
+            MeshResource::new(
+                BuiltinMesh::Ball.id(),
+                vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                vec![Color::WHITE; 3],
+                None,
+                None,
+                vec![0, 1, 2],
+            ),
+            Err(DebugError::ReservedResourceId(_))
+        ));
+        assert!(matches!(
+            TextureResource::new(BuiltinTexture::Ball.id(), 1, 1, vec![255, 255, 255, 255]),
+            Err(DebugError::ReservedResourceId(_))
+        ));
     }
 
     #[test]
     fn cached_snapshot_tracks_frame_tick_and_seconds_expiry() {
         let r = DebugRenderer::new_detached();
+        r.insert_mesh(
+            MeshResource::new(
+                "tri",
+                vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                vec![Color::WHITE; 3],
+                None,
+                None,
+                vec![0, 1, 2],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        r.replace_group("g", line_list(), GroupOptions::default())
+            .unwrap();
         r.replace_group(
             "frame",
             line_list(),
@@ -627,6 +719,15 @@ mod tests {
         let tick_deadline = initial.groups["ticks"].expires_tick;
         let seconds_deadline = initial.groups["seconds"].expires_at_ms;
         assert!(Arc::ptr_eq(&initial, &r.snapshot()));
+        for _ in 0..16 {
+            assert!(Arc::ptr_eq(&initial, &r.snapshot()));
+        }
+        let repeated = r.snapshot();
+        assert!(Arc::ptr_eq(&initial.meshes["tri"], &repeated.meshes["tri"]));
+        assert!(Arc::ptr_eq(&initial.groups["g"], &repeated.groups["g"]));
+        let inner = r.inner.lock().unwrap();
+        assert_eq!(inner.deadline_scans, 0);
+        drop(inner);
 
         r.set_group_transform("seconds", GroupTransform::from_position([1.0, 0.0, 0.0]))
             .unwrap();
@@ -635,6 +736,15 @@ mod tests {
         assert_eq!(updated.groups["frame"].expires_tick, frame_deadline);
         assert_eq!(updated.groups["ticks"].expires_tick, tick_deadline);
         assert_eq!(updated.groups["seconds"].expires_at_ms, seconds_deadline);
+        assert!(Arc::ptr_eq(&updated, &r.snapshot()));
+
+        let first_group = updated.groups.get("g").unwrap();
+        r.set_group_transform("g", GroupTransform::from_position([1.0, 0.0, 0.0]))
+            .unwrap();
+        let updated = r.snapshot();
+        assert!(!Arc::ptr_eq(first_group, &updated.groups["g"]));
+        assert!(Arc::ptr_eq(&initial.meshes["tri"], &updated.meshes["tri"]));
+        assert!(Arc::ptr_eq(&first_group.items, &updated.groups["g"].items));
         assert!(Arc::ptr_eq(&updated, &r.snapshot()));
 
         std::thread::sleep(std::time::Duration::from_millis(275));
@@ -658,6 +768,24 @@ mod tests {
         let after_ticks = r.snapshot();
         assert!(!Arc::ptr_eq(&after_frame, &after_ticks));
         assert!(!after_ticks.groups.contains_key("ticks"));
+        assert!(matches!(
+            r.set_group_visible("ticks", true),
+            Err(DebugError::GroupNotFound(_))
+        ));
+        assert!(Arc::ptr_eq(&after_ticks, &r.snapshot()));
+
+        r.clear_groups();
+        let cleared = r.snapshot();
+        assert!(!Arc::ptr_eq(&after_ticks, &cleared));
+        assert!(cleared.groups.is_empty());
+        assert!(Arc::ptr_eq(&cleared, &r.snapshot()));
+        assert!(r.remove_mesh("tri").unwrap());
+        let without_mesh = r.snapshot();
+        assert!(!Arc::ptr_eq(&cleared, &without_mesh));
+        assert!(without_mesh.meshes.is_empty());
+        assert!(Arc::ptr_eq(&without_mesh, &r.snapshot()));
+        r.clear_all();
+        assert!(Arc::ptr_eq(&without_mesh, &r.snapshot()));
     }
 
     #[test]
@@ -668,66 +796,6 @@ mod tests {
         let old = r.item("g", 0);
         r.item("g", 0).remove().unwrap();
         assert_eq!(old.remove(), Err(DebugError::StaleHandle));
-    }
-
-    #[test]
-    fn cached_snapshots_reuse_allocations_and_invalidate_on_scene_changes() {
-        let r = DebugRenderer::new_detached();
-        r.insert_mesh(
-            MeshResource::new(
-                "tri",
-                vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-                vec![Color::WHITE; 3],
-                None,
-                None,
-                vec![0, 1, 2],
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        r.replace_group("g", line_list(), GroupOptions::default())
-            .unwrap();
-
-        let first = r.snapshot();
-        for _ in 0..16 {
-            assert!(Arc::ptr_eq(&first, &r.snapshot()));
-        }
-        let repeated = r.snapshot();
-        assert!(Arc::ptr_eq(&first.meshes["tri"], &repeated.meshes["tri"]));
-        assert!(Arc::ptr_eq(&first.groups["g"], &repeated.groups["g"]));
-        let inner = r.inner.lock().unwrap();
-        assert_eq!(inner.deadline_scans, 0);
-        drop(inner);
-
-        let first_group = first.groups.get("g").unwrap();
-        r.set_group_transform("g", GroupTransform::from_position([1.0, 0.0, 0.0]))
-            .unwrap();
-        let transformed = r.snapshot();
-        assert!(!Arc::ptr_eq(&first, &transformed));
-        assert!(!Arc::ptr_eq(first_group, &transformed.groups["g"]));
-        assert!(Arc::ptr_eq(
-            &first.meshes["tri"],
-            &transformed.meshes["tri"]
-        ));
-        assert!(Arc::ptr_eq(
-            &first_group.items,
-            &transformed.groups["g"].items
-        ));
-        assert!(Arc::ptr_eq(&transformed, &r.snapshot()));
-
-        r.clear_groups();
-        let cleared = r.snapshot();
-        assert!(!Arc::ptr_eq(&transformed, &cleared));
-        assert!(cleared.groups.is_empty());
-        assert!(Arc::ptr_eq(&cleared, &r.snapshot()));
-
-        assert!(r.remove_mesh("tri").unwrap());
-        let without_mesh = r.snapshot();
-        assert!(!Arc::ptr_eq(&cleared, &without_mesh));
-        assert!(without_mesh.meshes.is_empty());
-        assert!(Arc::ptr_eq(&without_mesh, &r.snapshot()));
-        r.clear_all();
-        assert!(Arc::ptr_eq(&without_mesh, &r.snapshot()));
     }
 
     #[test]
@@ -779,87 +847,5 @@ mod tests {
             Err(DebugError::InvalidNumber(_))
         ));
         assert!(Arc::ptr_eq(&previous, &r.snapshot()));
-
-        r.advance_tick();
-        assert!(Arc::ptr_eq(&previous, &r.snapshot()));
-        r.advance_tick();
-        let expired = r.snapshot();
-        assert!(!expired.groups.contains_key("g"));
-        assert!(matches!(
-            r.set_group_visible("g", true),
-            Err(DebugError::GroupNotFound(_))
-        ));
-        assert!(Arc::ptr_eq(&expired, &r.snapshot()));
-    }
-
-    #[test]
-    fn mesh_once_instance_transform_only() {
-        let r = DebugRenderer::new_detached();
-        let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let colors = vec![Color::WHITE; 3];
-        r.insert_mesh(
-            MeshResource::new("tri", positions, colors, None, None, vec![0, 1, 2]).unwrap(),
-        )
-        .unwrap();
-        let mut list = DrawList::new();
-        list.instance(
-            "tri",
-            [0.0, 0.0, 0.0],
-            GroupTransform::identity().rotation,
-            [1.0; 3],
-            Color::WHITE,
-            None,
-            DepthMode::Test,
-        );
-        r.replace_group("inst", list, GroupOptions::default())
-            .unwrap();
-        // Missing mesh is a typed error, not a silent drop.
-        let mut bad = DrawList::new();
-        bad.instance(
-            "missing",
-            [0.0, 0.0, 0.0],
-            GroupTransform::identity().rotation,
-            [1.0; 3],
-            Color::WHITE,
-            None,
-            DepthMode::Test,
-        );
-        assert!(matches!(
-            r.replace_group("bad", bad, GroupOptions::default()),
-            Err(DebugError::MeshNotFound(_))
-        ));
-
-        let mut builtin = DrawList::new();
-        builtin.instance(
-            BuiltinMesh::Ball.id(),
-            [0.0; 3],
-            GroupTransform::identity().rotation,
-            [1.0; 3],
-            Color::WHITE,
-            Some(BuiltinTexture::Ball.id().into()),
-            DepthMode::Test,
-        );
-        r.replace_group("builtin", builtin, GroupOptions::default())
-            .unwrap();
-        assert!(!r.snapshot().meshes.contains_key(BuiltinMesh::Ball.id()));
-
-        let reserved_mesh = MeshResource::new(
-            BuiltinMesh::Ball.id(),
-            vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            vec![Color::WHITE; 3],
-            None,
-            None,
-            vec![0, 1, 2],
-        );
-        assert!(matches!(
-            reserved_mesh,
-            Err(DebugError::ReservedResourceId(_))
-        ));
-        let reserved_texture =
-            TextureResource::new(BuiltinTexture::Ball.id(), 1, 1, vec![255, 255, 255, 255]);
-        assert!(matches!(
-            reserved_texture,
-            Err(DebugError::ReservedResourceId(_))
-        ));
     }
 }

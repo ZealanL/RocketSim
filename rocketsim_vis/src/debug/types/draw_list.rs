@@ -702,10 +702,8 @@ mod tests {
             first.end,
             [origin[0] - extent, origin[1] + extent, origin[2]]
         );
-    }
 
-    #[test]
-    fn grid_preserves_step_caps_and_ignores_invalid_dimensions() {
+        // Invalid dimensions add nothing; the step count is capped.
         let mut list = DrawList::new();
         list.grid(
             [0.0; 3],

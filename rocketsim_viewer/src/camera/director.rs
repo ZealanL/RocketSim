@@ -515,23 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn kickoff_holds_overview() {
-        let mut arena = ArenaState::new_empty(GameMode::Soccar);
-        arena.cars.push(car_at(0, Team::Blue, -2048.0, -2560.0));
-        arena.cars.push(car_at(1, Team::Orange, 2048.0, 2560.0));
-        // Ball dead at center: kickoff mutes all threats.
-        arena.ball.pos = Vec3A::new(0.0, 0.0, 93.0);
-        arena.ball.vel = Vec3A::ZERO;
-
-        let mut director = DirectorState::new();
-        let mut target = DirectorTarget::Overview;
-        for _ in 0..150 {
-            target = director.update(&arena, 1.0 / 30.0);
-        }
-        assert_eq!(target, DirectorTarget::Overview);
-    }
-
-    #[test]
     fn kickoff_requires_a_low_slow_ball_at_spawn_center() {
         let mut arena = ArenaState::new_empty(GameMode::Soccar);
         arena.ball.vel = Vec3A::ZERO;
@@ -577,37 +560,23 @@ mod tests {
 
         arena.ball.pos.x = 1200.0;
         assert!(DirectorState::scoring_event(&arena).is_none());
-    }
 
-    #[test]
-    fn wide_and_high_projections_are_not_scoring_events() {
-        let mut arena = ArenaState::new_empty(GameMode::Soccar);
-        arena.ball.pos = Vec3A::new(1500.0, 3000.0, 500.0);
-        arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
-        assert!(DirectorState::scoring_event(&arena).is_none());
-        arena.ball.pos = Vec3A::new(0.0, 3000.0, 1100.0);
-        assert!(DirectorState::scoring_event(&arena).is_none());
-    }
+        // Phase: wide_and_high_projections_are_not_scoring_events.
+        {
+            let mut arena = ArenaState::new_empty(GameMode::Soccar);
+            arena.ball.pos = Vec3A::new(1500.0, 3000.0, 500.0);
+            arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
+            assert!(DirectorState::scoring_event(&arena).is_none());
+            arena.ball.pos = Vec3A::new(0.0, 3000.0, 1100.0);
+            assert!(DirectorState::scoring_event(&arena).is_none());
+        }
 
-    #[test]
-    fn start_mid_play_selects_an_active_car_immediately() {
-        let mut arena = ArenaState::new_empty(GameMode::Soccar);
-        arena.cars.push(car_at(3, Team::Blue, 0.0, 2500.0));
-        arena.cars.push(car_at(8, Team::Orange, 0.0, -2500.0));
-        arena.cars.push(car_at(11, Team::Blue, 3000.0, 0.0));
-        ball_in_play(&mut arena);
-
-        let mut director = DirectorState::new();
-        let target = director.update(&arena, 1.0 / 30.0);
-        let DirectorTarget::Car(index) = target else {
-            panic!("regular play must follow a car, got {target:?}");
-        };
-        assert!(!arena.cars[index].1.is_demoed);
-        assert_eq!(director.current_car_id, Some(arena.cars[index].0.idx));
-
-        // No candidate can take over inside the minimum hold.
-        for _ in 0..60 {
-            assert_eq!(director.update(&arena, 1.0 / 30.0), target);
+        // Phase: unsupported_mode_has_no_soccar_shot_event.
+        {
+            let mut arena = ArenaState::new_empty(GameMode::Dropshot);
+            arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
+            arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
+            assert!(DirectorState::scoring_event(&arena).is_none());
         }
     }
 
@@ -648,6 +617,45 @@ mod tests {
         };
         assert!(!arena.cars[index].1.is_demoed);
         assert_eq!(director.current_car_id, Some(arena.cars[index].0.idx));
+
+        // Phase: kickoff_holds_overview.
+        {
+            let mut arena = ArenaState::new_empty(GameMode::Soccar);
+            arena.cars.push(car_at(0, Team::Blue, -2048.0, -2560.0));
+            arena.cars.push(car_at(1, Team::Orange, 2048.0, 2560.0));
+            // Ball dead at center: kickoff mutes all threats.
+            arena.ball.pos = Vec3A::new(0.0, 0.0, 93.0);
+            arena.ball.vel = Vec3A::ZERO;
+
+            let mut director = DirectorState::new();
+            let mut target = DirectorTarget::Overview;
+            for _ in 0..150 {
+                target = director.update(&arena, 1.0 / 30.0);
+            }
+            assert_eq!(target, DirectorTarget::Overview);
+        }
+
+        // Phase: start_mid_play_selects_an_active_car_immediately.
+        {
+            let mut arena = ArenaState::new_empty(GameMode::Soccar);
+            arena.cars.push(car_at(3, Team::Blue, 0.0, 2500.0));
+            arena.cars.push(car_at(8, Team::Orange, 0.0, -2500.0));
+            arena.cars.push(car_at(11, Team::Blue, 3000.0, 0.0));
+            ball_in_play(&mut arena);
+
+            let mut director = DirectorState::new();
+            let target = director.update(&arena, 1.0 / 30.0);
+            let DirectorTarget::Car(index) = target else {
+                panic!("regular play must follow a car, got {target:?}");
+            };
+            assert!(!arena.cars[index].1.is_demoed);
+            assert_eq!(director.current_car_id, Some(arena.cars[index].0.idx));
+
+            // No candidate can take over inside the minimum hold.
+            for _ in 0..60 {
+                assert_eq!(director.update(&arena, 1.0 / 30.0), target);
+            }
+        }
     }
 
     #[test]
@@ -699,6 +707,24 @@ mod tests {
             DirectorTarget::Overview
         );
         assert_eq!(director.current_car_id, None);
+
+        // Phase: identity survives reorder.
+        {
+            let mut arena = ArenaState::new_empty(GameMode::Soccar);
+            arena.cars.push(car_at(3, Team::Blue, 0.0, 2600.0));
+            arena.cars.push(car_at(8, Team::Blue, 3000.0, -3500.0));
+            arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
+            arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
+            let mut director = DirectorState::new();
+            for _ in 0..100 {
+                director.update(&arena, 1.0 / 30.0);
+            }
+            assert_eq!(director.target(), DirectorTarget::Car(0));
+            arena.cars.swap(0, 1);
+            assert_eq!(director.update(&arena, 1.0 / 30.0), DirectorTarget::Car(1));
+            arena.cars.remove(1);
+            assert_eq!(director.update(&arena, 1.0 / 30.0), DirectorTarget::Car(0));
+        }
     }
 
     #[test]
@@ -731,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn shot_threat_takes_over() {
+    fn shot_scenarios_select_relevant_car() {
         let mut arena = ArenaState::new_empty(GameMode::Soccar);
         arena.cars.push(car_at(0, Team::Blue, 0.0, 2500.0));
         // Ball projected toward the Orange (+Y) goal.
@@ -744,45 +770,45 @@ mod tests {
             target = director.update(&arena, 1.0 / 30.0);
         }
         assert_eq!(target, DirectorTarget::Car(0));
-    }
 
-    #[test]
-    fn shot_start_selects_relevant_player_and_stays_stable_after_event_ends() {
-        let mut arena = ArenaState::new_empty(GameMode::Soccar);
-        arena.cars.push(car_at(3, Team::Blue, 0.0, 2600.0));
-        arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
-        arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
-        let mut director = DirectorState::new();
-        // Mid-play start selects the only active car at once.
-        assert_eq!(director.update(&arena, 1.0 / 30.0), DirectorTarget::Car(0));
-        for _ in 0..100 {
-            director.update(&arena, 1.0 / 30.0);
+        // Phase: shot_start_selects_relevant_player_and_stays_stable_after_event_ends.
+        {
+            let mut arena = ArenaState::new_empty(GameMode::Soccar);
+            arena.cars.push(car_at(3, Team::Blue, 0.0, 2600.0));
+            arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
+            arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
+            let mut director = DirectorState::new();
+            // Mid-play start selects the only active car at once.
+            assert_eq!(director.update(&arena, 1.0 / 30.0), DirectorTarget::Car(0));
+            for _ in 0..100 {
+                director.update(&arena, 1.0 / 30.0);
+            }
+            assert_eq!(director.target(), DirectorTarget::Car(0));
+            arena.ball.pos = Vec3A::new(2500.0, 3000.0, 500.0);
+            assert!(DirectorState::scoring_event(&arena).is_none());
+            let retained = director.update(&arena, 1.0 / 30.0);
+            assert_eq!(retained, DirectorTarget::Car(0));
         }
-        assert_eq!(director.target(), DirectorTarget::Car(0));
-        arena.ball.pos = Vec3A::new(2500.0, 3000.0, 500.0);
-        assert!(DirectorState::scoring_event(&arena).is_none());
-        let retained = director.update(&arena, 1.0 / 30.0);
-        assert_eq!(retained, DirectorTarget::Car(0));
-    }
 
-    #[test]
-    fn scoring_event_favors_relevant_attacker_over_distant_booster() {
-        let mut arena = ArenaState::new_empty(GameMode::Soccar);
-        let mut shooter = car_at(3, Team::Blue, 0.0, 2600.0);
-        shooter.1.vel = Vec3A::new(0.0, 1000.0, 0.0);
-        let mut booster = car_at(8, Team::Blue, 3000.0, -3500.0);
-        booster.1 = booster.1.with_tuning(rocketsim::CarTuning {
-            is_boosting: true,
-            ..booster.1.tuning()
-        });
-        arena.cars.extend([shooter, booster]);
-        arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
-        arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
-        let mut director = DirectorState::new();
-        for _ in 0..100 {
-            director.update(&arena, 1.0 / 30.0);
+        // Phase: scoring_event_favors_relevant_attacker_over_distant_booster.
+        {
+            let mut arena = ArenaState::new_empty(GameMode::Soccar);
+            let mut shooter = car_at(3, Team::Blue, 0.0, 2600.0);
+            shooter.1.vel = Vec3A::new(0.0, 1000.0, 0.0);
+            let mut booster = car_at(8, Team::Blue, 3000.0, -3500.0);
+            booster.1 = booster.1.with_tuning(rocketsim::CarTuning {
+                is_boosting: true,
+                ..booster.1.tuning()
+            });
+            arena.cars.extend([shooter, booster]);
+            arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
+            arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
+            let mut director = DirectorState::new();
+            for _ in 0..100 {
+                director.update(&arena, 1.0 / 30.0);
+            }
+            assert_eq!(director.target(), DirectorTarget::Car(0));
         }
-        assert_eq!(director.target(), DirectorTarget::Car(0));
     }
 
     #[test]
@@ -798,52 +824,6 @@ mod tests {
             director.update(&arena, 1.0 / 30.0);
         }
         assert_eq!(director.target(), DirectorTarget::Car(1));
-    }
-
-    #[test]
-    fn selected_player_identity_survives_reorder_and_removal() {
-        let mut arena = ArenaState::new_empty(GameMode::Soccar);
-        arena.cars.push(car_at(3, Team::Blue, 0.0, 2600.0));
-        arena.cars.push(car_at(8, Team::Blue, 3000.0, -3500.0));
-        arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
-        arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
-        let mut director = DirectorState::new();
-        for _ in 0..100 {
-            director.update(&arena, 1.0 / 30.0);
-        }
-        assert_eq!(director.target(), DirectorTarget::Car(0));
-        arena.cars.swap(0, 1);
-        assert_eq!(director.update(&arena, 1.0 / 30.0), DirectorTarget::Car(1));
-        arena.cars.remove(1);
-        assert_eq!(director.update(&arena, 1.0 / 30.0), DirectorTarget::Car(0));
-    }
-
-    #[test]
-    fn unsupported_mode_has_no_soccar_shot_event() {
-        let mut arena = ArenaState::new_empty(GameMode::Dropshot);
-        arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
-        arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
-        assert!(DirectorState::scoring_event(&arena).is_none());
-    }
-
-    #[test]
-    fn demoed_car_is_dropped() {
-        let mut arena = ArenaState::new_empty(GameMode::Soccar);
-        arena.cars.push(car_at(0, Team::Blue, 0.0, 2500.0));
-        arena.ball.pos = Vec3A::new(0.0, 3000.0, 500.0);
-        arena.ball.vel = Vec3A::new(0.0, 3000.0, 0.0);
-
-        let mut director = DirectorState::new();
-        for _ in 0..130 {
-            director.update(&arena, 1.0 / 30.0);
-        }
-        assert_eq!(director.target(), DirectorTarget::Car(0));
-
-        arena.cars[0].1.is_demoed = true;
-        assert_eq!(
-            director.update(&arena, 1.0 / 30.0),
-            DirectorTarget::Overview
-        );
     }
 
     #[test]

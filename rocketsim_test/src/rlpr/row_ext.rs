@@ -666,7 +666,8 @@ mod tests {
     }
 
     #[test]
-    fn empty_extension_has_no_fields() {
+    fn absent_groups_and_fields_stay_none_or_empty() {
+        // No groups at all.
         let ext = read_row_ext(&header(EXT_VERSION, 0, 0), 1).unwrap();
         assert_eq!(
             ext,
@@ -680,15 +681,12 @@ mod tests {
                 collision_snapshot: None,
             }
         );
-    }
 
-    #[test]
-    fn missing_fields_stay_none() {
+        // One car field present; every other car field stays absent.
         let mut fields = Vec::new();
         push_u32(&mut fields, (-7i32) as u32);
         let bytes = payload(&[(GROUP_CARS, car_group(&[record(CAR_UPDATE_TAG, &fields)]))]);
         let ext = read_row_ext(&bytes, 1).unwrap();
-
         let car = &ext.cars[0];
         assert_eq!(car.update_tag, Some(-7));
         assert_eq!(car.field_mask, CAR_UPDATE_TAG);
@@ -700,10 +698,8 @@ mod tests {
         assert_eq!(car.wheel_contacts, None);
         assert_eq!(ext.ball, None);
         assert_eq!(ext.global, None);
-    }
 
-    #[test]
-    fn zero_masks_yield_empty_records() {
+        // Groups present with zero masks yield empty records.
         let bytes = payload(&[
             (GROUP_CARS, car_group(&[record(0, &[])])),
             (GROUP_BALL, record(0, &[])),

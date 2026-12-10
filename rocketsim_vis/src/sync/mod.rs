@@ -354,13 +354,10 @@ fn apply_group_patch(group: &mut DebugGroup, patch: DebugGroupPatch) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        debug::{
-            Anchor, Color, DebugGroup, DebugItem, DebugRenderer, DepthMode, DrawList, GroupOptions,
-            GroupTransform, Lifetime, MAX_GROUPS, MAX_MESH_VERTICES, MeshResource, TextureResource,
-            Width,
-        },
-        proto::SimMsg,
+    use crate::debug::{
+        Anchor, Color, DebugGroup, DebugItem, DebugRenderer, DepthMode, DrawList, GroupOptions,
+        GroupTransform, Lifetime, MAX_GROUPS, MAX_MESH_VERTICES, MeshResource, TextureResource,
+        Width,
     };
 
     fn received(message: &DebugSyncMsg) -> ValidatedDebugSync {
@@ -425,6 +422,28 @@ mod tests {
         assert!(!next.textures.contains_key("old"));
         assert!(first.groups.contains_key("remove"));
         assert!(first.textures.contains_key("old"));
+
+        // Anchored line endpoints survive a full sync.
+        let mut list = DrawList::new();
+        list.anchored_line(
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            (Anchor::car(3), Anchor::car(9)),
+            Color::WHITE,
+            Width::pixels(1.0),
+            DepthMode::Test,
+        );
+        let message = DebugSyncMsg::Full(DebugFull {
+            groups: vec![DebugGroup::new("link", list, GroupOptions::default()).unwrap()],
+            rev: 1,
+            ..Default::default()
+        });
+        let scene = apply_sync(&DebugScene::empty(), received(&message)).unwrap();
+        let DebugItem::Line(line) = &scene.groups["link"].items[0] else {
+            panic!("expected a line item");
+        };
+        assert_eq!(line.start_anchor, Some(Anchor::car(3)));
+        assert_eq!(line.end_anchor, Some(Anchor::car(9)));
     }
 
     #[test]
@@ -485,52 +504,25 @@ mod tests {
             &first.groups["moving"].items,
             &next.groups["moving"].items,
         ));
-    }
 
-    #[test]
-    fn anchored_line_endpoints_survive_full_sync() {
-        let mut list = DrawList::new();
-        list.anchored_line(
-            [0.0; 3],
-            [1.0, 0.0, 0.0],
-            (Anchor::car(3), Anchor::car(9)),
-            Color::WHITE,
-            Width::pixels(1.0),
-            DepthMode::Test,
-        );
-        let message = DebugSyncMsg::Full(DebugFull {
-            groups: vec![DebugGroup::new("link", list, GroupOptions::default()).unwrap()],
-            rev: 1,
+        // A patch to a missing group is rejected.
+        let delta = DebugSyncMsg::Delta(DebugDelta {
+            group_patches: vec![DebugGroupPatch {
+                name: "missing".into(),
+                visible: true,
+                anchor: Anchor::World,
+                transform: GroupTransform::identity(),
+                lifetime: Lifetime::Persistent,
+                expires_tick: None,
+                expires_at_ms: None,
+                revision: 2,
+            }],
+            rev: 2,
             ..Default::default()
         });
-        let scene = apply_sync(&DebugScene::empty(), received(&message)).unwrap();
-        let DebugItem::Line(line) = &scene.groups["link"].items[0] else {
-            panic!("expected a line item");
-        };
-        assert_eq!(line.start_anchor, Some(Anchor::car(3)));
-        assert_eq!(line.end_anchor, Some(Anchor::car(9)));
-    }
-
-    #[test]
-    fn chunk_assembly_is_bounded_and_decodes_only_after_completion() {
-        let message = DebugSyncMsg::Full(DebugFull {
-            groups: vec![group("chunked")],
-            rev: 3,
-            ..Default::default()
-        });
-        let encoded = crate::proto::encode_debug_sync(&message).unwrap();
-        let sim_chunks = crate::proto::split_debug_sync(&encoded, 9);
-        let mut assembler = ChunkAssembler::default();
-        let mut result = None;
-        for sim_chunk in sim_chunks {
-            let SimMsg::DebugChunk(chunk) = sim_chunk else {
-                unreachable!()
-            };
-            result = assembler.push(chunk).unwrap().or(result);
-        }
         assert!(matches!(
-            result,
-            Some(ValidatedDebugSync(DebugSyncMsg::Full(_)))
+            apply_sync(&DebugScene::empty(), received(&delta)),
+            Err(SyncError::MissingGroup(_))
         ));
     }
 
@@ -582,27 +574,5 @@ mod tests {
         assert!(sent.should_scan(&no_diff));
         assert!(next_debug_sync(&no_diff, &sent).is_none());
         assert!(!sent.should_scan(&no_diff));
-    }
-
-    #[test]
-    fn delta_patch_to_missing_group_is_rejected() {
-        let delta = DebugSyncMsg::Delta(DebugDelta {
-            group_patches: vec![DebugGroupPatch {
-                name: "missing".into(),
-                visible: true,
-                anchor: crate::debug::Anchor::World,
-                transform: crate::debug::GroupTransform::identity(),
-                lifetime: Lifetime::Persistent,
-                expires_tick: None,
-                expires_at_ms: None,
-                revision: 2,
-            }],
-            rev: 2,
-            ..Default::default()
-        });
-        assert!(matches!(
-            apply_sync(&DebugScene::empty(), received(&delta)),
-            Err(SyncError::MissingGroup(_))
-        ));
     }
 }

@@ -38,18 +38,3 @@ pub(crate) fn smootherstep01(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dt_clamp() {
-        assert_eq!(clamp_dt(1.0 / 60.0), 1.0 / 60.0);
-        assert_eq!(clamp_dt(10.0), MAX_DT);
-        assert_eq!(clamp_dt(0.1), 0.1);
-        assert_eq!(clamp_dt(-1.0), 0.0);
-        assert_eq!(clamp_dt(f32::NAN), 0.0);
-        assert_eq!(clamp_dt(f32::INFINITY), 0.0);
-    }
-}

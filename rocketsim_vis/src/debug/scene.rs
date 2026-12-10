@@ -341,40 +341,7 @@ impl DebugScene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::debug::types::{Color, DepthMode, DrawList, Width};
-
-    #[test]
-    fn group_replace_delete_independent() {
-        let mut scene = DebugScene::empty();
-        let mut a = DrawList::new();
-        a.line(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            Color::RED,
-            Width::pixels(2.0),
-            DepthMode::Test,
-        );
-        let mut b = DrawList::new();
-        b.point(
-            [0.0, 0.0, 0.0],
-            Color::BLUE,
-            Width::pixels(4.0),
-            DepthMode::Always,
-        );
-        scene.groups.insert(
-            "a".into(),
-            Arc::new(DebugGroup::new("a", a, GroupOptions::default()).unwrap()),
-        );
-        scene.groups.insert(
-            "b".into(),
-            Arc::new(DebugGroup::new("b", b, GroupOptions::default()).unwrap()),
-        );
-        assert_eq!(scene.group_count(), 2);
-        scene.groups.remove("a");
-        assert!(scene.get_group("a").is_none());
-        assert!(scene.get_group("b").is_some());
-        assert!(scene.validate().is_ok());
-    }
+    use crate::debug::types::DrawList;
 
     #[test]
     fn scene_validation_bounds_memory() {

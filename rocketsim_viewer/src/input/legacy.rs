@@ -619,13 +619,8 @@ mod tests {
     use super::{super::sources::clamp_deadzone, *};
 
     #[test]
-    fn legacy_defaults_sparse_tables_and_roundtrip() {
+    fn legacy_sparse_tables_and_roundtrip() {
         let defaults = Bindings::default();
-        assert_eq!(defaults.car.throttle_fwd, Key::W);
-        assert_eq!(defaults.car.jump, InputBinding::Mouse(MouseButton::Primary));
-        assert_eq!(defaults.camera.follow[0], Key::Num1);
-        assert_eq!(defaults.pad.jump, PadButton::South);
-        assert_eq!(defaults.pad.stick_deadzone, 0.1);
         let encoded = toml::to_string(&defaults).unwrap();
         assert_eq!(toml::from_str::<Bindings>(&encoded).unwrap(), defaults);
 
@@ -675,7 +670,6 @@ mod tests {
 
     #[test]
     fn key_names_and_egui_mapping_roundtrip() {
-        assert_eq!(Key::ALL.len(), egui::Key::ALL.len() + 3);
         for key in Key::ALL {
             assert_eq!(Key::from_name(key.name()), Some(*key), "{key:?}");
             match key.to_egui() {

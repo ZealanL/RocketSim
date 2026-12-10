@@ -381,10 +381,7 @@ mod tests {
         };
         assert!(brightness(&damaged) > brightness(&full) * 2.0);
         assert!(full.colors.contains(&SEAM));
-    }
-
-    #[test]
-    fn destroyed_tile_has_a_rim_but_no_surface_over_the_hole() {
+        // Destroyed tile: rim remains, no surface over the hole.
         let broken = tile(TileDamage::Destroyed);
         assert!(!broken.vertices.is_empty());
         assert!(!covers(&broken, Vec3::new(0.0, 0.0, TILE_SURFACE_Z)));

@@ -1158,6 +1158,8 @@ mod tests {
         near(state.phys.vel, Vec3A::new(3.0, 4.0, 0.0));
         near(seed.ball.phys.pos, Vec3A::new(0.0, 0.0, 500.0));
         near(seed.ball.phys.vel, Vec3A::new(7.0, 0.0, 0.0));
+        // No pad group in the row: the seed carries no pads.
+        assert!(seed.pads.is_empty());
     }
 
     #[test]
@@ -1364,19 +1366,6 @@ mod tests {
                 "{reason}"
             );
         }
-    }
-
-    #[test]
-    fn seed_without_pad_group_has_no_pads() {
-        super::super::init();
-        let car = blank_car(0, Vec3A::new(0.0, 0.0, 100.0), Vec3A::ZERO);
-        let ball = blank_phys(0, Vec3A::new(0.0, 0.0, 500.0), Vec3A::ZERO);
-        let ticks = vec![tick(0, vec![car], ball)];
-
-        let history = ReplayHistory::new(&ticks, []);
-        let seed = history.seed(&ticks, 0, 0);
-
-        assert!(seed.pads.is_empty());
     }
 
     #[test]

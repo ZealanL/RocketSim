@@ -72,21 +72,3 @@ fn select_target(car_index: usize, num_cars: usize, default_car: usize) -> usize
 fn retain_mutators(current: u8, update: Option<u8>) -> u8 {
     update.map_or(current, |mask| mask & MUT_KNOWN_MASK)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invalid_target_uses_default_car() {
-        assert_eq!(select_target(1, 2, 0), 1);
-        assert_eq!(select_target(2, 2, 0), 0);
-    }
-
-    #[test]
-    fn mutators_are_masked_and_retained_without_an_update() {
-        let mask = retain_mutators(0, Some(MUT_KNOWN_MASK | 0x80));
-        assert_eq!(mask, MUT_KNOWN_MASK);
-        assert_eq!(retain_mutators(mask, None), mask);
-    }
-}

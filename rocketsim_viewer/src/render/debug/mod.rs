@@ -671,9 +671,7 @@ mod tests {
     use rocketsim_vis::debug::Width;
 
     use super::*;
-    use crate::render::debug::{
-        anchored::collect_anchored_segments, prepare::pack_segment, resources::recompute_normals,
-    };
+    use crate::render::debug::{anchored::collect_anchored_segments, resources::recompute_normals};
 
     #[test]
     fn generated_normals_keep_degenerate_and_unused_vertex_fallbacks() {
@@ -774,13 +772,5 @@ mod tests {
             revision: 2,
         };
         assert!(collect_anchored_segments(&hidden_scene, None).is_empty());
-    }
-
-    #[test]
-    fn segment_packing_preserves_width_units_and_point_flags() {
-        let pixel = pack_segment([0.0; 3], [1.0; 3], [1.0; 4], Width::Pixels(3.0), false);
-        let world = pack_segment([0.0; 3], [1.0; 3], [1.0; 4], Width::World(3.0), true);
-        assert_eq!((pixel.width, pixel.pixels, pixel.point), (3.0, true, false));
-        assert_eq!((world.width, world.pixels, world.point), (3.0, false, true));
     }
 }

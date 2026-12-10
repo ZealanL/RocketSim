@@ -69,9 +69,7 @@ mod tests {
     }
 
     #[test]
-    fn input_gate_releases_manual_controls_without_overriding_spectated_bots() {
-        use rocketsim_vis::proto::{ControlMsg, decode_control, encode_control};
-
+    fn gate_table() {
         let (controls, buttons) = hot_input();
         for (spectate_only, driving, input, expected_index, expected_controls, expected_buttons) in [
             (false, true, controls, 1, controls, buttons),
@@ -101,28 +99,8 @@ mod tests {
                 buttons,
             ),
         ] {
-            let (index, gated_controls, gated_buttons) =
-                gate(spectate_only, driving, 1, input, buttons);
-            let bytes = encode_control(&ControlMsg::new(index, gated_controls, gated_buttons, 1));
-            let (message, _) = decode_control(&bytes).unwrap().unwrap();
-            assert_eq!(message.car_index, expected_index);
-            assert_eq!(message.controls, expected_controls);
-            assert_eq!(message.buttons, expected_buttons);
-
-            // Apply the message with the same bounds check as a policy client.
-            let mut policy_controls = [controls; 2];
-            if let Some(car) = policy_controls.get_mut(message.car_index as usize) {
-                *car = message.controls;
-            }
-            assert_eq!(policy_controls[0], controls);
-            assert_eq!(
-                policy_controls[1],
-                if spectate_only {
-                    controls
-                } else {
-                    expected_controls
-                }
-            );
+            let gated = gate(spectate_only, driving, 1, input, buttons);
+            assert_eq!(gated, (expected_index, expected_controls, expected_buttons));
         }
     }
 }

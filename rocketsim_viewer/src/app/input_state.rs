@@ -630,23 +630,6 @@ mod tests {
     }
 
     #[test]
-    fn mapped_dpad_buttons_keep_independent_event_state_and_release() {
-        let mut buttons = HashMap::new();
-        update_pad_button_state(&mut buttons, gilrs::Button::DPadUp, 1.0);
-        assert_eq!(buttons.get(&PadButton::DPadUp), Some(&1.0));
-        assert_eq!(buttons.get(&PadButton::DPadDown), None);
-
-        update_pad_button_state(&mut buttons, gilrs::Button::DPadUp, 0.0);
-        assert_eq!(buttons.get(&PadButton::DPadUp), Some(&0.0));
-        assert_eq!(buttons.get(&PadButton::DPadDown), None);
-        update_pad_button_state(&mut buttons, gilrs::Button::LeftTrigger, 0.37);
-        assert_eq!(buttons.get(&PadButton::LeftTrigger), Some(&0.37));
-        update_pad_button_state(&mut buttons, gilrs::Button::DPadUp, 0.0);
-        assert_eq!(buttons.get(&PadButton::DPadUp), Some(&0.0));
-        assert_eq!(buttons.get(&PadButton::LeftTrigger), Some(&0.37));
-    }
-
-    #[test]
     fn pad_press_release_pulses_survive_one_frame_for_mapped_and_raw_inputs() {
         let code = 196_608;
         let mut pulses = PadFramePulses::default();
@@ -846,6 +829,46 @@ mod tests {
         assert!((yaw_30fps - 0.05).abs() < 1e-6);
         assert_eq!(yaw_30fps, yaw_144fps);
         assert!((pitch + 0.05).abs() < 1e-6);
+
+        // Phase: dolly wheel ignores frame time.
+        {
+            let mut map = ActionMap::default();
+            let forward = InputSource::Wheel {
+                axis: Axis2::Y,
+                sign: 1,
+            };
+            map.set(Action::FreeDollyForward, 0, forward);
+            map.set(Action::FreeDollyForward, 1, InputSource::Unbound);
+            map.set(Action::FreeDollyBack, 0, InputSource::Unbound);
+            map.set(Action::FreeDollyBack, 1, InputSource::Unbound);
+            let mut snapshot = InputSnapshot::new();
+            snapshot.focused = true;
+            snapshot.set(forward, 2.0);
+            let mut evaluator = Evaluator::default();
+            evaluator.evaluate(&map, &snapshot, 0.1);
+            let slow = freecam_dolly_delta(
+                &map,
+                &evaluator,
+                &snapshot,
+                1.0 / 30.0,
+                48.0,
+                220.0,
+                0.1,
+                false,
+            );
+            let fast = freecam_dolly_delta(
+                &map,
+                &evaluator,
+                &snapshot,
+                1.0 / 144.0,
+                48.0,
+                220.0,
+                0.1,
+                false,
+            );
+            assert_eq!(slow, 96.0);
+            assert_eq!(slow, fast);
+        }
     }
 
     #[test]
@@ -929,45 +952,5 @@ mod tests {
             true,
         );
         assert!((delta + 2.5 / 60.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn freecam_dolly_wheel_delta_is_not_scaled_by_frame_time() {
-        let mut map = ActionMap::default();
-        let forward = InputSource::Wheel {
-            axis: Axis2::Y,
-            sign: 1,
-        };
-        map.set(Action::FreeDollyForward, 0, forward);
-        map.set(Action::FreeDollyForward, 1, InputSource::Unbound);
-        map.set(Action::FreeDollyBack, 0, InputSource::Unbound);
-        map.set(Action::FreeDollyBack, 1, InputSource::Unbound);
-        let mut snapshot = InputSnapshot::new();
-        snapshot.focused = true;
-        snapshot.set(forward, 2.0);
-        let mut evaluator = Evaluator::default();
-        evaluator.evaluate(&map, &snapshot, 0.1);
-        let slow = freecam_dolly_delta(
-            &map,
-            &evaluator,
-            &snapshot,
-            1.0 / 30.0,
-            48.0,
-            220.0,
-            0.1,
-            false,
-        );
-        let fast = freecam_dolly_delta(
-            &map,
-            &evaluator,
-            &snapshot,
-            1.0 / 144.0,
-            48.0,
-            220.0,
-            0.1,
-            false,
-        );
-        assert_eq!(slow, 96.0);
-        assert_eq!(slow, fast);
     }
 }

@@ -351,15 +351,6 @@ mod tests {
         assert_eq!(back, names);
         assert_eq!(back.get(3), Some("Bob"));
         assert_eq!(back.get(1), None);
-
-        let duplicate = CarNameDecl {
-            rev: 1,
-            names: vec![(0, "A".into()), (0, "B".into())],
-        };
-        assert!(matches!(
-            decode_sim(&encode_sim(&SimMsg::CarNames(duplicate))),
-            Err(ProtocolError::InvalidData(_))
-        ));
     }
 
     #[test]
@@ -379,10 +370,6 @@ mod tests {
                 },
             ],
         };
-        assert!(matches!(
-            decode_sim(&encode_sim(&SimMsg::CustomActions(duplicate))),
-            Err(ProtocolError::InvalidData(_))
-        ));
         let too_many_keys = CustomActionDecl {
             rev: 1,
             actions: vec![CustomActionDef {
@@ -391,10 +378,6 @@ mod tests {
                 button: None,
             }],
         };
-        assert!(matches!(
-            decode_sim(&encode_sim(&SimMsg::CustomActions(too_many_keys))),
-            Err(ProtocolError::InvalidData(_))
-        ));
         let bad_label = CustomActionDecl {
             rev: 1,
             actions: vec![CustomActionDef {
@@ -405,10 +388,21 @@ mod tests {
                 }),
             }],
         };
-        assert!(matches!(
-            decode_sim(&encode_sim(&SimMsg::CustomActions(bad_label))),
-            Err(ProtocolError::InvalidData(_))
-        ));
+        let duplicate_car = CarNameDecl {
+            rev: 1,
+            names: vec![(0, "A".into()), (0, "B".into())],
+        };
+        for message in [
+            SimMsg::CustomActions(duplicate),
+            SimMsg::CustomActions(too_many_keys),
+            SimMsg::CustomActions(bad_label),
+            SimMsg::CarNames(duplicate_car),
+        ] {
+            assert!(matches!(
+                decode_sim(&encode_sim(&message)),
+                Err(ProtocolError::InvalidData(_))
+            ));
+        }
     }
 
     #[test]
@@ -466,17 +460,11 @@ mod tests {
                 "{deactivation_time}"
             );
         }
-    }
-
-    #[test]
-    fn frame_codec_preserves_dropshot_charge_and_target() {
-        use rocketsim::{ArenaState, GameMode};
 
         for (level, target) in [(1, 0), (1, 1), (2, 1), (3, -1)] {
-            let mut state = ArenaState::new_empty(GameMode::Dropshot);
+            let mut state = rocketsim::ArenaState::new_empty(rocketsim::GameMode::Dropshot);
             state.ball.ds_info.charge_level = level;
             state.ball.ds_info.y_target_dir = target;
-
             let bytes = encode_sim(&SimMsg::Frame(VisFrame::new(state, 1.0 / 120.0)));
             let (message, consumed) = decode_sim(&bytes).unwrap().unwrap();
             assert_eq!(consumed, bytes.len());

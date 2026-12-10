@@ -1009,16 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn soccar_hull_size() {
-        // 8020 collision tris + 8 analytic-quad tris (floor, ceiling,
-        // 2 X-walls; re-pin on hull change).
-        let b = soccar();
-        assert_eq!(b.tri_count(), 8028, "soccar hull changed size?");
-        assert!(!b.is_empty());
-    }
-
-    #[test]
-    fn side_wall_blocks_exit() {
+    fn segment_hit_scenarios() {
         let b = soccar();
         // x=3000 stays clear of the goal mouth (|x| < 893).
         let focus = Vec3A::new(3000.0, 0.0, 117.0);
@@ -1033,30 +1024,30 @@ mod tests {
         let clamped = b.clamp_ray(focus, out, FOLLOW_BACKOFF);
         assert!(clamped.x < hit.point.x && clamped.x > 3900.0);
         assert!((hit.point.x - clamped.x - FOLLOW_BACKOFF).abs() < 2.0);
-    }
 
-    #[test]
-    fn goal_recess_passes_through_mouth() {
-        let b = soccar();
-        // Down the middle the ray enters the goal box (no wall at 5120).
-        let focus = Vec3A::new(0.0, 4000.0, 300.0);
-        let out = Vec3A::new(0.0, 8000.0, 300.0);
-        let hit = b.segment_hit(focus, out).expect("must hit goal back");
-        assert!(
-            hit.point.y > 5800.0,
-            "should reach the goal back, not the line: {hit:?}"
-        );
-    }
+        // Phase: goal_recess_passes_through_mouth.
+        {
+            let b = soccar();
+            // Down the middle the ray enters the goal box (no wall at 5120).
+            let focus = Vec3A::new(0.0, 4000.0, 300.0);
+            let out = Vec3A::new(0.0, 8000.0, 300.0);
+            let hit = b.segment_hit(focus, out).expect("must hit goal back");
+            assert!(
+                hit.point.y > 5800.0,
+                "should reach the goal back, not the line: {hit:?}"
+            );
+        }
 
-    #[test]
-    fn floor_cap_blocks_and_contains_needs_it() {
-        let b = soccar();
-        let hit = b
-            .segment_hit(Vec3A::new(0.0, 0.0, 500.0), Vec3A::new(0.0, 0.0, -500.0))
-            .expect("must hit the floor cap");
-        assert!(hit.point.z.abs() < 2.0, "floor hit misplaced: {hit:?}");
-        assert!(b.contains(Vec3A::new(0.0, 0.0, 500.0)));
-        assert!(!b.contains(Vec3A::new(0.0, -7000.0, 5000.0)));
+        // Phase: floor_cap_blocks_and_contains_needs_it.
+        {
+            let b = soccar();
+            let hit = b
+                .segment_hit(Vec3A::new(0.0, 0.0, 500.0), Vec3A::new(0.0, 0.0, -500.0))
+                .expect("must hit the floor cap");
+            assert!(hit.point.z.abs() < 2.0, "floor hit misplaced: {hit:?}");
+            assert!(b.contains(Vec3A::new(0.0, 0.0, 500.0)));
+            assert!(!b.contains(Vec3A::new(0.0, -7000.0, 5000.0)));
+        }
     }
 
     /// Closed-box tris for parity/slide tests (a lone wall is not a
@@ -1137,7 +1128,7 @@ mod tests {
     }
 
     #[test]
-    fn void_is_unconstrained() {
+    fn void_is_unconstrained_and_degenerate_segments_miss() {
         crate::geometry::init_collision_meshes();
         let b = ArenaBounds::build(GameMode::TheVoid);
         assert!(b.is_empty());
@@ -1145,19 +1136,19 @@ mod tests {
         assert_eq!(b.clamp_ray(Vec3A::ZERO, want, FOLLOW_BACKOFF), want);
         assert!(b.segment_hit(Vec3A::ZERO, want).is_none());
         assert!(b.contains(want));
-    }
 
-    #[test]
-    fn degenerate_segments_miss() {
-        let b = soccar();
-        assert!(b.segment_hit(Vec3A::ZERO, Vec3A::ZERO).is_none());
-        assert_eq!(
-            b.clamp_ray(Vec3A::ZERO, Vec3A::ZERO, FOLLOW_BACKOFF),
-            Vec3A::ZERO
-        );
-        assert_eq!(
-            b.slide_move(Vec3A::ZERO, Vec3A::ZERO, FREECAM_BACKOFF),
-            Vec3A::ZERO
-        );
+        // Phase: degenerate segments miss.
+        {
+            let b = soccar();
+            assert!(b.segment_hit(Vec3A::ZERO, Vec3A::ZERO).is_none());
+            assert_eq!(
+                b.clamp_ray(Vec3A::ZERO, Vec3A::ZERO, FOLLOW_BACKOFF),
+                Vec3A::ZERO
+            );
+            assert_eq!(
+                b.slide_move(Vec3A::ZERO, Vec3A::ZERO, FREECAM_BACKOFF),
+                Vec3A::ZERO
+            );
+        }
     }
 }

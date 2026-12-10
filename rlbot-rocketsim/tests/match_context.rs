@@ -160,12 +160,11 @@ fn assert_matches_control_after_invalid_packet(mut invalid: GamePacket, expected
 }
 
 #[test]
-fn packet_error_with_rollback_gravity_change_and_departure_keeps_populated_enricher_unchanged() {
+fn packet_errors_keep_populated_enricher_unchanged() {
     let mut invalid = valid_packet(1);
     invalid.match_info.world_gravity_z = -500.0;
     invalid.players.clear();
     invalid.boost_pads.clear();
-
     assert_matches_control_after_invalid_packet(
         invalid,
         EnrichmentError::MatchContext(MatchContextError::BoostPadCountMismatch {
@@ -173,14 +172,10 @@ fn packet_error_with_rollback_gravity_change_and_departure_keeps_populated_enric
             arena: 1,
         }),
     );
-}
 
-#[test]
-fn packet_error_after_rebuild_trigger_preserves_populated_state() {
     let mut invalid = valid_packet(1);
     invalid.match_info.world_gravity_z = -500.0;
     invalid.players[0].team = 2;
-
     assert_matches_control_after_invalid_packet(
         invalid,
         EnrichmentError::InvalidTeam {

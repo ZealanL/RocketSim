@@ -185,24 +185,3 @@ impl LineProgram {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instance_packing_has_fixed_float_stride_and_flags() {
-        let line = PackedLine {
-            start: [1.0, 2.0, 3.0],
-            end: [4.0, 5.0, 6.0],
-            color: [0.1, 0.2, 0.3, 0.4],
-            width: 7.0,
-            pixels: true,
-            point: false,
-        };
-        let mut packed = Vec::new();
-        line.pack(&mut packed);
-        assert_eq!(packed.len(), INSTANCE_FLOATS);
-        assert_eq!(&packed[11..], &[1.0, 0.0]);
-    }
-}

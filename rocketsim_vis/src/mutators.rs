@@ -276,45 +276,35 @@ mod tests {
         assert_eq!(after.is_on_ground(), state.is_on_ground());
         assert_eq!(after.wheels_with_contact(), state.wheels_with_contact());
         assert_eq!(after.prev_controls(), state.prev_controls());
-    }
 
-    #[test]
-    fn unlimited_double_jump_reopens_an_expired_jump_window() {
-        let (mut arena, car_idx) = arena_with_car();
+        // An expired double-jump window reopens.
         let mut state = state_with_history();
         state.has_jumped = true;
         state.air_time_since_jump = consts::car::jump::DOUBLEJUMP_MAX_DELAY;
         state.set_contact_flags(false, [false; 4]);
         arena.seed_car_state(car_idx, state);
         assert!(!arena.get_car_state(car_idx).has_flip_or_jump());
-
         Mutators {
             unlimited_double_jumps: true,
             ..Mutators::default()
         }
         .apply_pre_tick(&mut arena, car_idx);
-
         let after = arena.get_car_state(car_idx);
         assert!(after.has_flip_or_jump());
         assert_eq!(after.air_time_since_jump, 0.0);
         assert_eq!(after.tuning().air_time, state.tuning().air_time);
         assert_eq!(after.prev_controls(), state.prev_controls());
         assert_eq!(after.wheels_with_contact(), state.wheels_with_contact());
-    }
 
-    #[test]
-    fn spent_flip_flags_do_not_edit_state_when_nothing_needs_rearming() {
-        let (mut arena, car_idx) = arena_with_car();
+        // Nothing to re-arm: state is unchanged.
         let state = state_with_history();
         arena.seed_car_state(car_idx, state);
-
         Mutators {
             unlimited_flips: true,
             unlimited_double_jumps: true,
             ..Mutators::default()
         }
         .apply_pre_tick(&mut arena, car_idx);
-
         let after = arena.get_car_state(car_idx);
         assert_eq!(after.handbrake_val, state.handbrake_val);
         assert_eq!(after.time_since_boosted, state.time_since_boosted);

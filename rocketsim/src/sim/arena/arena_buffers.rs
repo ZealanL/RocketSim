@@ -33,20 +33,7 @@ use crate::{bullet::dynamics::SeqImpulseConstraintSolver, sim::car::CarPreTick};
 /// first. It then clears the records and temporary rows of the reuse storage.
 /// The next call starts from empty storage. A build with `panic = "abort"`
 /// stops the process, so no arena can reuse the storage.
-///
-/// # Example
-///
-/// ```no_run
-/// use rocketsim::{Arena, ArenaStepBuffers, GameMode};
-///
-/// let mut arenas = [Arena::new(GameMode::TheVoid), Arena::new(GameMode::TheVoid)];
-/// let mut buffers = ArenaStepBuffers::new();
-/// for _ in 0..120 {
-///     for arena in &mut arenas {
-///         arena.step_tick_with_buffers(&mut buffers);
-///     }
-/// }
-/// ```
+/// See [`crate::Arena::step_tick_with_buffers`] for a complete example.
 pub struct ArenaStepBuffers {
     pub(super) solver: SeqImpulseConstraintSolver,
     pub(super) contact_tracker: ArenaContactTracker,

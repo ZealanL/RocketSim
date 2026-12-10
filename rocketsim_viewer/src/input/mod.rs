@@ -189,18 +189,6 @@ mod tests {
     }
 
     #[test]
-    fn default_map_matches_legacy_migration() {
-        assert_eq!(
-            ActionMap::from_legacy(&Bindings::default()),
-            ActionMap::default()
-        );
-        assert_eq!(
-            ActionMap::default().sources(Action::Jump)[0],
-            InputSource::Mouse(MouseButton::Primary)
-        );
-    }
-
-    #[test]
     fn evaluator_edges_focus_and_rebinding() {
         let source = InputSource::Key(Key::A);
         let mut map = ActionMap::unbound();
@@ -248,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_waits_for_release_and_filters_drift() {
+    fn capture_scenarios() {
         let held = InputSource::Mouse(MouseButton::Primary);
         let axis = InputSource::PadRaw { code: 42, sign: -1 };
         let escape = InputSource::Key(Key::Escape);
@@ -261,63 +249,63 @@ mod tests {
         assert_eq!(capture.poll(&snapshot), None);
         snapshot.set_down(escape, true);
         assert_eq!(capture.poll(&snapshot), Some(escape));
-    }
 
-    #[test]
-    fn capture_focus_loss_keeps_the_release_gate() {
-        let held = InputSource::Mouse(MouseButton::Primary);
-        let next = InputSource::Key(Key::X);
-        let mut snapshot = InputSnapshot::new();
-        snapshot.set_down(held, true);
-        let mut capture = Capture::begin(&snapshot);
-        snapshot.focused = false;
-        assert_eq!(capture.poll(&snapshot), None);
-        snapshot.focused = true;
-        assert_eq!(capture.poll(&snapshot), None);
-        snapshot.set_down(held, false);
-        assert_eq!(capture.poll(&snapshot), None);
-        snapshot.set_down(next, true);
-        assert_eq!(capture.poll(&snapshot), Some(next));
-    }
-
-    #[test]
-    fn capture_prefers_physical_modifiers_and_strongest_axis() {
-        for (generic, physicals) in [
-            (Key::Shift, [Key::ShiftLeft, Key::ShiftRight]),
-            (Key::Ctrl, [Key::ControlLeft, Key::ControlRight]),
-            (Key::Alt, [Key::AltLeft, Key::AltRight]),
-        ] {
-            for physical in physicals {
-                let mut snapshot = InputSnapshot::new();
-                snapshot.set_down(InputSource::Key(generic), true);
-                snapshot.set_down(InputSource::Key(physical), true);
-                assert_eq!(
-                    Capture::begin(&InputSnapshot::new()).poll(&snapshot),
-                    Some(InputSource::Key(physical))
-                );
-            }
+        // Phase: capture_focus_loss_keeps_the_release_gate.
+        {
+            let held = InputSource::Mouse(MouseButton::Primary);
+            let next = InputSource::Key(Key::X);
+            let mut snapshot = InputSnapshot::new();
+            snapshot.set_down(held, true);
+            let mut capture = Capture::begin(&snapshot);
+            snapshot.focused = false;
+            assert_eq!(capture.poll(&snapshot), None);
+            snapshot.focused = true;
+            assert_eq!(capture.poll(&snapshot), None);
+            snapshot.set_down(held, false);
+            assert_eq!(capture.poll(&snapshot), None);
+            snapshot.set_down(next, true);
+            assert_eq!(capture.poll(&snapshot), Some(next));
         }
-        let x = InputSource::PadAxis {
-            axis: PadAxis::LeftStickX,
-            sign: 1,
-        };
-        let y = InputSource::PadAxis {
-            axis: PadAxis::LeftStickY,
-            sign: 1,
-        };
-        let mut snapshot = InputSnapshot::new();
-        snapshot.set(x, 0.7);
-        snapshot.set(y, 0.95);
-        assert_eq!(
-            Capture::begin(&InputSnapshot::new()).poll(&snapshot),
-            Some(y)
-        );
-        snapshot.set(x, 0.8);
-        snapshot.set(y, 0.8);
-        assert_eq!(
-            Capture::begin(&InputSnapshot::new()).poll(&snapshot),
-            Some(x)
-        );
+
+        // Phase: capture_prefers_physical_modifiers_and_strongest_axis.
+        {
+            for (generic, physicals) in [
+                (Key::Shift, [Key::ShiftLeft, Key::ShiftRight]),
+                (Key::Ctrl, [Key::ControlLeft, Key::ControlRight]),
+                (Key::Alt, [Key::AltLeft, Key::AltRight]),
+            ] {
+                for physical in physicals {
+                    let mut snapshot = InputSnapshot::new();
+                    snapshot.set_down(InputSource::Key(generic), true);
+                    snapshot.set_down(InputSource::Key(physical), true);
+                    assert_eq!(
+                        Capture::begin(&InputSnapshot::new()).poll(&snapshot),
+                        Some(InputSource::Key(physical))
+                    );
+                }
+            }
+            let x = InputSource::PadAxis {
+                axis: PadAxis::LeftStickX,
+                sign: 1,
+            };
+            let y = InputSource::PadAxis {
+                axis: PadAxis::LeftStickY,
+                sign: 1,
+            };
+            let mut snapshot = InputSnapshot::new();
+            snapshot.set(x, 0.7);
+            snapshot.set(y, 0.95);
+            assert_eq!(
+                Capture::begin(&InputSnapshot::new()).poll(&snapshot),
+                Some(y)
+            );
+            snapshot.set(x, 0.8);
+            snapshot.set(y, 0.8);
+            assert_eq!(
+                Capture::begin(&InputSnapshot::new()).poll(&snapshot),
+                Some(x)
+            );
+        }
     }
 
     #[test]
@@ -391,6 +379,10 @@ mod tests {
 
     #[test]
     fn legacy_pad_fields_migrate_to_controller_slots() {
+        assert_eq!(
+            ActionMap::from_legacy(&Bindings::default()),
+            ActionMap::default()
+        );
         let mut legacy = Bindings::default();
         legacy.pad.camera.follow = [
             PadButton::South,

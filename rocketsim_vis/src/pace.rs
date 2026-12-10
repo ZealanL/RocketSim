@@ -233,56 +233,26 @@ mod tests {
         // The returned drop count includes all excess intervals once, even
         // when the caller re-syncs its deadline after this result.
         assert_eq!(steps_for_lateness(now, base, TICK_INTERVAL, 0), (1, 10));
-    }
-
-    #[test]
-    fn dropped_ticks_are_recorded_once_after_resync() {
-        let base = t0();
-        let now = base + 10 * TICK_INTERVAL;
-        let (steps, dropped) = steps_for_lateness(now, base, TICK_INTERVAL, MAX_CATCH_UP);
+        assert_eq!(
+            steps_for_lateness(base, base, Duration::ZERO, 5),
+            (1, 0),
+            "zero interval"
+        );
+        // Record the 10-interval case once in the stats.
+        let (steps, dropped) =
+            steps_for_lateness(base + 10 * TICK_INTERVAL, base, TICK_INTERVAL, MAX_CATCH_UP);
         let mut stats = PaceStats::default();
         record_steps(&mut stats, steps, dropped);
-
         assert_eq!(stats.ticks, 1 + u64::from(MAX_CATCH_UP));
         assert_eq!(stats.dropped, 10 - u64::from(MAX_CATCH_UP));
         assert_eq!(stats.max_backlog, MAX_CATCH_UP);
-    }
-
-    #[test]
-    fn zero_interval_math_is_safe() {
-        let base = t0();
-        assert_eq!(steps_for_lateness(base, base, Duration::ZERO, 5), (1, 0));
-    }
-
-    #[test]
-    fn stats_accumulate_over_waits() {
-        // Generous interval: under parallel `cargo test` load a 1ms sleep
-        // can overshoot into catch-up, so assert accounting (not exact
-        // steps) — determinism of the step math is covered above.
-        let mut pacer = TickPacer::new(Duration::from_millis(20), 5);
-        let mut total = 0u64;
-        let mut max_bl = 0u32;
-        for _ in 0..2 {
-            let steps = pacer.wait();
-            assert!(steps >= 1, "wait must always run at least one tick");
-            total += u64::from(steps);
-            max_bl = max_bl.max(steps - 1);
-        }
-        let stats = pacer.stats();
-        assert_eq!(stats.ticks, total);
-        assert_eq!(stats.max_backlog, max_bl);
-    }
-
-    #[test]
-    fn stall_resyncs_without_spiral() {
+        // A long stall re-syncs the deadline instead of spiralling.
         let interval = Duration::from_millis(1);
         let first_deadline = t0() + interval;
         let stalled_at = first_deadline + Duration::from_millis(50);
         let (steps, dropped) = steps_for_lateness(stalled_at, first_deadline, interval, 2);
-
         assert_eq!(steps, 3, "capped at 1 + max_catch_up");
         assert_eq!(dropped, 48, "count excess deadlines once");
-
         let next = advance_deadline(first_deadline, stalled_at, interval, steps);
         assert_eq!(next, stalled_at + interval);
         assert_eq!(steps_for_lateness(next, next, interval, 2), (1, 0));

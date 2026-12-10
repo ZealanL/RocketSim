@@ -18,18 +18,6 @@ fn ensure_init() {
 }
 
 #[test]
-fn old_mutator_maps_default_boost_pad_checks_to_enabled() {
-    let mut old = serde_value::to_value(MutatorConfig::new(GameMode::Soccar)).unwrap();
-    let serde_value::Value::Map(fields) = &mut old else {
-        panic!("expected map serialization");
-    };
-    fields.remove(&serde_value::Value::String("boost_pads_enabled".to_owned()));
-
-    let decoded: MutatorConfig = old.deserialize_into().unwrap();
-    assert!(decoded.boost_pads_enabled);
-}
-
-#[test]
 fn refresh_updates_existing_physics_and_future_spawns() {
     ensure_init();
     let mut arena = Arena::new(GameMode::TheVoid);
@@ -204,6 +192,15 @@ fn runtime_mass_updates_require_finite_positive_values() {
 
 #[test]
 fn boost_pad_checks_can_be_disabled_and_reenabled_without_resetting_pads() {
+    // An old mutator map without the field defaults checks to enabled.
+    let mut old = serde_value::to_value(MutatorConfig::new(GameMode::Soccar)).unwrap();
+    let serde_value::Value::Map(fields) = &mut old else {
+        panic!("expected map serialization");
+    };
+    fields.remove(&serde_value::Value::String("boost_pads_enabled".to_owned()));
+    let decoded: MutatorConfig = old.deserialize_into().unwrap();
+    assert!(decoded.boost_pads_enabled);
+
     ensure_init();
     let mut mutators = MutatorConfig::new(GameMode::Soccar);
     mutators.boost_pads_enabled = false;

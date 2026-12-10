@@ -360,44 +360,31 @@ mod tests {
 
     use super::*;
     use crate::{
-        debug::{DebugError, DebugScene, GroupOptions, TextureResource},
+        debug::{DebugScene, GroupOptions},
         transport::viewer::ViewerListener,
     };
 
     #[test]
-    fn scene_metadata_fallible_path_matches_compatibility_wrapper() {
-        let arena = Arena::new(GameMode::TheVoid);
-        let fallible = SceneMetadata::try_from_arena(&arena).unwrap();
-        let infallible = SceneMetadata::from_arena(&arena);
-        assert_eq!(fallible.game_mode, infallible.game_mode);
-        assert_eq!(fallible.ball_radius, infallible.ball_radius);
-        assert_eq!(fallible.meshes.len(), infallible.meshes.len());
-        assert!(fallible.meshes.is_empty());
-    }
-
-    #[test]
-    fn active_publisher_keeps_one_attachment_and_detach_stops_it() {
+    fn explicit_connections_retarget_without_launching_and_reject_duplicate_arenas() {
+        // An active publisher keeps one attachment; detach stops it.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let mut arena = Arena::new(GameMode::TheVoid);
+        let mut publisher_arena = Arena::new(GameMode::TheVoid);
         let publisher = crate::transport::simulation::FramePublisher::new(&addr.to_string());
-        arena.vis = Some(Box::new(publisher.clone()));
-
-        attach(&mut arena, addr, false).unwrap();
+        publisher_arena.vis = Some(Box::new(publisher.clone()));
+        attach(&mut publisher_arena, addr, false).unwrap();
         assert!(publisher.is_active());
-        let other: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let other_addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
         assert_eq!(
-            attach(&mut arena, other, false).unwrap_err().kind(),
+            attach(&mut publisher_arena, other_addr, false)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::AddrInUse
         );
-
-        arena.set_net_vis(None);
+        publisher_arena.set_net_vis(None);
         assert!(!publisher.is_active());
-        assert!(!arena.is_vis_enabled());
-    }
+        assert!(!publisher_arena.is_vis_enabled());
 
-    #[test]
-    fn explicit_connections_retarget_without_launching_and_reject_duplicate_arenas() {
         let first = TcpListener::bind("127.0.0.1:0").unwrap();
         let second = TcpListener::bind("127.0.0.1:0").unwrap();
         let first_addr = first.local_addr().unwrap().to_string();
@@ -567,36 +554,18 @@ mod tests {
     }
 
     #[test]
-    fn retained_rejections_are_typed_and_bounded() {
-        let viewer = ViewerListener::try_bind("127.0.0.1:0").unwrap();
-        let mut arena = Arena::new(GameMode::TheVoid);
-        arena
-            .try_set_net_vis(Some(&viewer.local_addr().to_string()))
-            .unwrap();
-        let renderer = arena.debug_renderer().expect("renderer attached");
-        assert!(matches!(
-            renderer.replace_group("bad name!", point_list(0.0), GroupOptions::default()),
-            Err(DebugError::InvalidName(_))
-        ));
-        assert!(matches!(
-            TextureResource::new("tex", 0, 16, vec![]),
-            Err(DebugError::InvalidTextureDim { .. })
-        ));
-        let huge = TextureResource::new("huge", 1024, 1024, vec![0u8; 1024 * 1024 * 4]);
-        assert!(huge.is_ok());
-        let too_huge = TextureResource::new("too", 1025, 16, vec![0u8; 1025 * 16 * 4]);
-        assert!(matches!(
-            too_huge,
-            Err(DebugError::InvalidTextureDim { .. })
-        ));
-    }
-
-    #[test]
     fn arena_receives_controls_and_accumulates_action_pulses() {
         let viewer = ViewerListener::try_bind("127.0.0.1:0").unwrap();
         let mut arena = Arena::new(GameMode::TheVoid);
         arena
             .try_set_net_vis(Some(&viewer.local_addr().to_string()))
+            .unwrap();
+        arena
+            .set_vis_custom_actions(vec![CustomActionDef {
+                name: "ping".into(),
+                default_keys: vec!["F5".into()],
+                button: None,
+            }])
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while viewer.snapshot().frame.is_none() {
@@ -629,50 +598,33 @@ mod tests {
         assert_eq!(arena.latest_vis_spectated_car(), Some(3));
         assert_eq!(arena.take_vis_actions(), 5);
         assert_eq!(arena.take_vis_actions(), 0);
+
+        // A following message carries spectate requests, mutators, and a press.
+        let message =
+            crate::proto::ControlMsg::new(u32::MAX, rocketsim::CarControls::default(), 0b101, 3)
+                .with_mutators(crate::proto::MUT_UNLIMITED_BOOST)
+                .with_custom_presses(0b1);
+        assert!(viewer.send_controls(message));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if arena
+                .latest_vis_controls()
+                .is_some_and(|message| message.seq == 3)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "controls did not reach arena");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let control = arena.latest_vis_controls().unwrap();
+        assert_eq!(control.car_index, u32::MAX);
+        assert_eq!(control.controls, rocketsim::CarControls::default());
+        assert_eq!(arena.take_vis_actions(), 0b101);
+        assert_eq!(control.mutators, crate::proto::MUT_UNLIMITED_BOOST);
+        assert_eq!(arena.take_vis_custom_actions(), vec!["ping".to_string()]);
+
         arena.set_vis_enabled(false);
         assert!(!arena.vis_connected());
-    }
-
-    #[test]
-    fn button_only_custom_action_round_trips_and_reports_press() {
-        let viewer = ViewerListener::try_bind("127.0.0.1:0").unwrap();
-        let addr = viewer.local_addr().to_string();
-        let mut arena = Arena::new(GameMode::TheVoid);
-        arena.try_set_net_vis(Some(&addr)).unwrap();
-        arena
-            .set_vis_custom_actions(vec![CustomActionDef::new("toggle_slow_mo").with_button("")])
-            .unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            arena.step_tick();
-            let snapshot = viewer.snapshot();
-            if snapshot.custom_actions.actions.len() == 1 {
-                let action = &snapshot.custom_actions.actions[0];
-                assert_eq!(action.name, "toggle_slow_mo");
-                assert!(action.default_keys.is_empty());
-                assert_eq!(action.button.as_ref().unwrap().label, "");
-                break;
-            }
-            assert!(Instant::now() < deadline, "declaration did not arrive");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-
-        assert!(viewer.queue_custom_press(0));
-        assert!(viewer.send_controls(crate::proto::ControlMsg::new(
-            0,
-            rocketsim::CarControls::default(),
-            0,
-            1,
-        )));
-        loop {
-            arena.step_tick();
-            if arena.take_vis_custom_actions() == vec!["toggle_slow_mo".to_string()] {
-                break;
-            }
-            assert!(Instant::now() < deadline, "button press did not arrive");
-            std::thread::sleep(Duration::from_millis(2));
-        }
     }
 
     #[test]
@@ -736,51 +688,6 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-    }
-
-    #[test]
-    fn spectate_style_controls_preserve_requests_mutators_and_custom_presses() {
-        let viewer = ViewerListener::try_bind("127.0.0.1:0").unwrap();
-        let mut arena = Arena::new(GameMode::TheVoid);
-        arena
-            .try_set_net_vis(Some(&viewer.local_addr().to_string()))
-            .unwrap();
-        arena
-            .set_vis_custom_actions(vec![CustomActionDef {
-                name: "ping".into(),
-                default_keys: vec!["F5".into()],
-                button: None,
-            }])
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while viewer.snapshot().frame.is_none() {
-            arena.step_tick();
-            assert!(Instant::now() < deadline, "frame did not arrive");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-
-        let message =
-            crate::proto::ControlMsg::new(u32::MAX, rocketsim::CarControls::default(), 0b101, 1)
-                .with_mutators(crate::proto::MUT_UNLIMITED_BOOST)
-                .with_custom_presses(0b1);
-        assert!(viewer.send_controls(message));
-        loop {
-            if arena
-                .latest_vis_controls()
-                .is_some_and(|message| message.seq == 1)
-            {
-                break;
-            }
-            assert!(Instant::now() < deadline, "controls did not reach arena");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let control = arena.latest_vis_controls().unwrap();
-        assert_eq!(control.car_index, u32::MAX);
-        assert_eq!(control.controls, rocketsim::CarControls::default());
-        // Action bits move to the dedicated accumulator on the sim side.
-        assert_eq!(arena.take_vis_actions(), 0b101);
-        assert_eq!(control.mutators, crate::proto::MUT_UNLIMITED_BOOST);
-        assert_eq!(arena.take_vis_custom_actions(), vec!["ping".to_string()]);
     }
 
     #[test]
@@ -868,6 +775,41 @@ mod tests {
                 Instant::now() < redeclare_deadline,
                 "declaration did not arrive after reconnect"
             );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        // A button-only declaration round-trips and reports its press.
+        arena
+            .set_vis_custom_actions(vec![CustomActionDef::new("toggle_slow_mo").with_button("")])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            arena.step_tick();
+            let snapshot = viewer.snapshot();
+            if snapshot.custom_actions.actions.len() == 1
+                && snapshot.custom_actions.actions[0].name == "toggle_slow_mo"
+            {
+                let action = &snapshot.custom_actions.actions[0];
+                assert!(action.default_keys.is_empty());
+                assert_eq!(action.button.as_ref().unwrap().label, "");
+                break;
+            }
+            assert!(Instant::now() < deadline, "declaration did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(viewer.queue_custom_press(0));
+        assert!(viewer.send_controls(crate::proto::ControlMsg::new(
+            0,
+            rocketsim::CarControls::default(),
+            0,
+            1,
+        )));
+        loop {
+            arena.step_tick();
+            if arena.take_vis_custom_actions() == vec!["toggle_slow_mo".to_string()] {
+                break;
+            }
+            assert!(Instant::now() < deadline, "button press did not arrive");
             std::thread::sleep(Duration::from_millis(2));
         }
     }

@@ -91,30 +91,16 @@ mod tests {
 
     #[test]
     fn maps_representative_product_ids() {
-        assert_eq!(
-            car_body_config_for_product_id(23),
-            Some(CarBodyConfig::OCTANE)
-        );
-        assert_eq!(
-            car_body_config_for_product_id(29),
-            Some(CarBodyConfig::DOMINUS)
-        );
-        assert_eq!(
-            car_body_config_for_product_id(22),
-            Some(CarBodyConfig::BREAKOUT)
-        );
-        assert_eq!(
-            car_body_config_for_product_id(30),
-            Some(CarBodyConfig::MERC)
-        );
-        assert_eq!(
-            car_body_config_for_product_id(24),
-            Some(CarBodyConfig::PLANK)
-        );
-        assert_eq!(
-            car_body_config_for_product_id(28),
-            Some(CarBodyConfig::HYBRID)
-        );
-        assert_eq!(car_body_config_for_product_id(u32::MAX), None);
+        for (product_id, expected) in [
+            (23, Some(CarBodyConfig::OCTANE)),
+            (29, Some(CarBodyConfig::DOMINUS)),
+            (22, Some(CarBodyConfig::BREAKOUT)),
+            (30, Some(CarBodyConfig::MERC)),
+            (24, Some(CarBodyConfig::PLANK)),
+            (28, Some(CarBodyConfig::HYBRID)),
+            (u32::MAX, None),
+        ] {
+            assert_eq!(car_body_config_for_product_id(product_id), expected);
+        }
     }
 }

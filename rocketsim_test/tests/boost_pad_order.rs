@@ -562,6 +562,15 @@ fn full_membership_stable_removal_reentry_demo_clone_serde_and_reset() {
     let decoded: rocketsim::BoostPadState = serialized.deserialize_into().unwrap();
     assert_eq!(decoded.touching_car_idxs, vec![car1, car0]);
 
+    // An old map without membership defaults it to empty.
+    let old_state = serde_value::Value::Map(std::collections::BTreeMap::from([(
+        serde_value::Value::String("cooldown".to_owned()),
+        serde_value::Value::F32(2.5),
+    )]));
+    let state: rocketsim::BoostPadState = old_state.deserialize_into().unwrap();
+    assert_eq!(state.cooldown, 2.5);
+    assert!(state.touching_car_idxs.is_empty());
+
     place(
         &mut arena,
         car1,
@@ -706,18 +715,6 @@ fn natural_big_pad_cooldown_expiry_preserves_the_first_entrant() {
         })
         .collect();
     assert_eq!(pickups, vec![car1]);
-}
-
-#[test]
-fn old_map_pad_state_defaults_membership_to_empty() {
-    use std::collections::BTreeMap;
-    let old_state = serde_value::Value::Map(BTreeMap::from([(
-        serde_value::Value::String("cooldown".to_owned()),
-        serde_value::Value::F32(2.5),
-    )]));
-    let state: rocketsim::BoostPadState = old_state.deserialize_into().unwrap();
-    assert_eq!(state.cooldown, 2.5);
-    assert!(state.touching_car_idxs.is_empty());
 }
 
 #[test]

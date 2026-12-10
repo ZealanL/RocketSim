@@ -79,16 +79,25 @@ impl Arena {
     /// # Example
     ///
     /// ```
+    /// use std::sync::Mutex;
+    ///
     /// use rocketsim::{Arena, CarBodyConfig, CarControls, GameMode, Team};
     ///
     /// let mut arenas = [Arena::new(GameMode::TheVoid), Arena::new(GameMode::TheVoid)];
     /// let car = arenas[0].add_car(Team::Blue, CarBodyConfig::OCTANE);
     /// let controls = CarControls::default().with_throttle(1.0);
+    /// let seen = Mutex::new(Vec::new());
     /// Arena::step_batch_with(&mut arenas, |arena_idx, arena| {
+    ///     seen.lock().unwrap().push(arena_idx);
     ///     if arena_idx == 0 {
     ///         arena.set_car_controls(car, controls);
     ///     }
     /// });
+    /// let mut seen = seen.into_inner().unwrap();
+    /// seen.sort_unstable();
+    /// assert_eq!(seen, [0, 1]);
+    /// assert_eq!(arenas[0].tick_count(), 1);
+    /// assert_eq!(arenas[1].tick_count(), 1);
     /// ```
     pub fn step_batch_with(arenas: &mut [Arena], before_step: impl Fn(usize, &mut Arena) + Sync) {
         if arenas.len() < 2 {

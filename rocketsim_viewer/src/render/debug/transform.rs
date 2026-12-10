@@ -131,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn line_endpoints_follow_separate_cars() {
+    fn line_endpoint_scenarios() {
         let mut state = ArenaState::new_empty(rocketsim::GameMode::Soccar);
         state.cars.push(car(7, 100.0, 200.0));
         state.cars.push(car(9, -300.0, 400.0));
@@ -153,30 +153,30 @@ mod tests {
         // A missing endpoint target removes the whole segment.
         state.cars.remove(1);
         assert!(resolve_line_endpoints(&line, &group, Some(&state)).is_none());
-    }
 
-    #[test]
-    fn line_endpoints_inherit_group_anchor_by_default() {
-        let mut state = ArenaState::new_empty(rocketsim::GameMode::Soccar);
-        state.cars.push(car(7, 100.0, 200.0));
-        let group = DebugGroup::new(
-            "link",
-            DrawList::new(),
-            GroupOptions::new().anchor(Anchor::car(7)),
-        )
-        .unwrap();
-        let line = LineItem {
-            start: [0.0; 3],
-            end: [10.0, 0.0, 0.0],
-            color: Color::WHITE,
-            width: Width::pixels(2.0),
-            depth: DepthMode::Test,
-            start_anchor: None,
-            end_anchor: None,
-        };
+        // Phase: endpoints inherit group anchor.
+        {
+            let mut state = ArenaState::new_empty(rocketsim::GameMode::Soccar);
+            state.cars.push(car(7, 100.0, 200.0));
+            let group = DebugGroup::new(
+                "link",
+                DrawList::new(),
+                GroupOptions::new().anchor(Anchor::car(7)),
+            )
+            .unwrap();
+            let line = LineItem {
+                start: [0.0; 3],
+                end: [10.0, 0.0, 0.0],
+                color: Color::WHITE,
+                width: Width::pixels(2.0),
+                depth: DepthMode::Test,
+                start_anchor: None,
+                end_anchor: None,
+            };
 
-        let (start, end) = resolve_line_endpoints(&line, &group, Some(&state)).unwrap();
-        assert_eq!(start, [100.0, 200.0, 0.0]);
-        assert_eq!(end, [110.0, 200.0, 0.0]);
+            let (start, end) = resolve_line_endpoints(&line, &group, Some(&state)).unwrap();
+            assert_eq!(start, [100.0, 200.0, 0.0]);
+            assert_eq!(end, [110.0, 200.0, 0.0]);
+        }
     }
 }

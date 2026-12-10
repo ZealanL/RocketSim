@@ -225,10 +225,6 @@ mod tests {
                 assert!((Vec3A::from_array(normal).length() - 1.0).abs() < 1e-6);
             }
         }
-    }
-
-    #[test]
-    fn row_major_rotation_turns_x_toward_y() {
         let rows = rotation_z(std::f32::consts::FRAC_PI_2);
         assert!(Vec3A::from_array(rows[0]).abs_diff_eq(Vec3A::NEG_Y, 1e-6));
         let rotation = Mat3A::from_cols_array_2d(&rows).transpose();

@@ -373,7 +373,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovery_supports_regular_examples_and_test_executables() {
+    fn viewer_candidates_prefer_local_and_support_examples_and_tests() {
         let name = binary_name();
         assert_eq!(
             sibling_candidates(Path::new("target/debug/sim")),
@@ -383,10 +383,6 @@ mod tests {
             let exe = Path::new("target/debug").join(dir).join("sim");
             assert!(sibling_candidates(&exe).contains(&Path::new("target/debug").join(name)));
         }
-    }
-
-    #[test]
-    fn local_viewers_precede_path_candidates() {
         let search_path = std::env::join_paths(["installed/bin", "other/bin"]).unwrap();
         let local = Path::new("target/release").join(binary_name());
         let installed = Path::new("installed/bin").join(binary_name());
@@ -437,25 +433,13 @@ mod tests {
             TcpStream::connect(addr).is_ok(),
             "a user-owned listener was closed"
         );
-    }
-
-    #[test]
-    fn dropping_an_unrelated_lease_keeps_the_other_attachment() {
-        let first_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Dropping an unrelated lease keeps the other attachment.
         let second_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let first_addr = first_listener.local_addr().unwrap();
         let second_addr = second_listener.local_addr().unwrap();
-        let first = attach(first_addr, false).unwrap();
+        let first = attach(addr, false).unwrap();
         let second = attach(second_addr, false).unwrap();
         drop(second);
-        assert!(
-            registry()
-                .lock()
-                .unwrap()
-                .get(&first_addr)
-                .unwrap()
-                .attached
-        );
+        assert!(registry().lock().unwrap().get(&addr).unwrap().attached);
         drop(first);
     }
 }

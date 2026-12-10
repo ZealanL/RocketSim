@@ -96,27 +96,6 @@ mod tests {
     }
 
     #[test]
-    fn pad_variant_and_transform_scenarios_preserve_the_model_contract() {
-        for (is_big, is_active, expected, name) in [
-            (true, true, 0, "pad_big_on"),
-            (true, false, 1, "pad_big_off"),
-            (false, true, 2, "pad_small_on"),
-            (false, false, 3, "pad_small_off"),
-        ] {
-            let index = variant_index(is_big, is_active);
-            assert_eq!(index, expected);
-            assert_eq!(PAD_VARIANTS[index], name);
-        }
-
-        let matrix = instance_matrix(Vec3A::new(100.0, -200.0, 70.0));
-        let origin = (matrix * Vec3::ZERO.extend(1.0)).xyz();
-        assert_eq!(origin, Vec3::new(100.0, -200.0, 0.0));
-        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            assert_eq!((matrix * axis.extend(1.0)).xyz() - origin, axis * 2.0);
-        }
-    }
-
-    #[test]
     fn pad_meshes_load() {
         let meshes = load_pad_meshes();
         for (i, mesh) in meshes.iter().enumerate() {
@@ -137,6 +116,13 @@ mod tests {
         for (i, mesh) in meshes.iter().enumerate() {
             let r = variant_radius(mesh);
             assert!(r > 50.0 && r < 1000.0, "{}: radius {r}", PAD_VARIANTS[i]);
+        }
+        // Instance matrix: translate to (x, y, 0) at 2x scale.
+        let matrix = instance_matrix(Vec3A::new(100.0, -200.0, 70.0));
+        let origin = (matrix * Vec3::ZERO.extend(1.0)).xyz();
+        assert_eq!(origin, Vec3::new(100.0, -200.0, 0.0));
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert_eq!((matrix * axis.extend(1.0)).xyz() - origin, axis * 2.0);
         }
     }
 

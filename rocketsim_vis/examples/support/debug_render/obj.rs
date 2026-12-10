@@ -283,6 +283,16 @@ mod tests {
         let mesh = super::super::meshes::make_mesh(&data).unwrap();
         assert_eq!(mesh.indices.len(), 6);
         assert_eq!(mesh.positions.len(), 4);
+
+        // Imported and computed normals share the axis mapping.
+        let vertices = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+        for faces in ["f 1 2 3\n", "vn 0 0 1\nf 1//1 2//1 3//1\n"] {
+            let data = parse_obj(&format!("{vertices}{faces}"), false).unwrap();
+            let mesh = super::super::meshes::make_mesh(&data).unwrap();
+            for normal in mesh.normals.unwrap() {
+                assert_eq!(Vec3A::from_array(normal), Vec3A::X);
+            }
+        }
     }
 
     #[test]
@@ -300,18 +310,6 @@ mod tests {
         );
         let original = parse_obj("v 1 2 3\nv 2 2 3\nv 1 3 3\nf -3 -2 -1\n", true).unwrap();
         assert_eq!(original.positions[0], Vec3A::new(-3290.0, 70.0, 140.0));
-    }
-
-    #[test]
-    fn imported_and_computed_normals_share_the_axis_mapping() {
-        let vertices = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
-        for faces in ["f 1 2 3\n", "vn 0 0 1\nf 1//1 2//1 3//1\n"] {
-            let data = parse_obj(&format!("{vertices}{faces}"), false).unwrap();
-            let mesh = super::super::meshes::make_mesh(&data).unwrap();
-            for normal in mesh.normals.unwrap() {
-                assert_eq!(Vec3A::from_array(normal), Vec3A::X);
-            }
-        }
     }
 
     #[test]

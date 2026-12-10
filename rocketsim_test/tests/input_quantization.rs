@@ -178,203 +178,80 @@ fn controls_stay_raw_after_tick() {
 }
 
 #[test]
-fn air_tiny_throttle_rounds_to_zero() {
-    // Airborne force path. No sticky. No auto-roll. No boost.
-    let start = air_start(Vec3A::new(0.0, 0.0, 1500.0), Vec3A::ZERO);
+fn tiny_and_nonzero_throttle_match_quantized_levels() {
+    // Air and ground, tiny and nonzero: tiny inputs round to zero, nonzero
+    // raw inputs match their explicit quantized levels. Boost stays off.
+    type RunFn = fn(CarState, CarControls, usize) -> CarState;
     let zero = CarControls::DEFAULT;
-    let tiny_pos = CarControls {
-        throttle: 0.002,
-        ..CarControls::DEFAULT
-    };
-    let tiny_neg = CarControls {
-        throttle: -0.002,
-        ..CarControls::DEFAULT
-    };
-
-    let base = run_air_case(start, zero, 60);
-    let got_pos = run_air_case(start, tiny_pos, 60);
-    let got_neg = run_air_case(start, tiny_neg, 60);
-
-    assert!(
-        pos_diff(&got_pos, &base) < 1e-4 && vel_diff(&got_pos, &base) < 1e-4,
-        "tiny positive throttle must match zero in air"
-    );
-    assert!(
-        pos_diff(&got_neg, &base) < 1e-4 && vel_diff(&got_neg, &base) < 1e-4,
-        "tiny negative throttle must match zero in air"
-    );
-
-    // Sanity: full throttle must move the car forward.
-    // This proves the test can see air throttle force.
-    let full = run_air_case(
-        start,
-        CarControls {
-            throttle: 1.0,
+    let cases: [(&str, RunFn, CarState, bool); 4] = [
+        (
+            "air tiny",
+            run_air_case,
+            air_start(Vec3A::new(0.0, 0.0, 1500.0), Vec3A::ZERO),
+            true,
+        ),
+        (
+            "air nonzero",
+            run_air_case,
+            air_start(Vec3A::new(0.0, 0.0, 1500.0), Vec3A::ZERO),
+            false,
+        ),
+        (
+            "ground tiny",
+            run_ground_case,
+            ground_start(Vec3A::new(0.0, 0.0, 17.0), Vec3A::new(800.0, 0.0, 0.0)),
+            true,
+        ),
+        (
+            "ground nonzero",
+            run_ground_case,
+            ground_start(Vec3A::new(0.0, 0.0, 17.0), Vec3A::new(500.0, 0.0, 0.0)),
+            false,
+        ),
+    ];
+    for (label, run, start, tiny) in cases {
+        let tol = if label.starts_with("air") { 1e-4 } else { 1e-3 };
+        let controls = |throttle: f32| CarControls {
+            throttle,
             ..CarControls::DEFAULT
-        },
-        60,
-    );
-    assert!(
-        (full.vel.x - base.vel.x) > 5.0,
-        "full throttle must add forward speed in air"
-    );
-}
-
-#[test]
-fn air_nonzero_throttle_matches_quantized_level() {
-    // Raw inputs must match their explicit quantized levels.
-    // Both signs are covered. Boost stays off.
-    let start = air_start(Vec3A::new(0.0, 0.0, 1500.0), Vec3A::ZERO);
-
-    let raw_pos = 0.5_f32;
-    let q_pos = 64.0_f32 / 127.0_f32;
-    assert!((expected_quantized_axis(raw_pos) - q_pos).abs() < 1e-7);
-
-    let a = run_air_case(
-        start,
-        CarControls {
-            throttle: raw_pos,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    let b = run_air_case(
-        start,
-        CarControls {
-            throttle: q_pos,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    assert!(
-        pos_diff(&a, &b) < 1e-4 && vel_diff(&a, &b) < 1e-4,
-        "raw 0.5 must match 64/127 in air"
-    );
-
-    let raw_neg = -0.6_f32;
-    let q_neg = -77.0_f32 / 128.0_f32;
-    assert!((expected_quantized_axis(raw_neg) - q_neg).abs() < 1e-7);
-
-    let c = run_air_case(
-        start,
-        CarControls {
-            throttle: raw_neg,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    let d = run_air_case(
-        start,
-        CarControls {
-            throttle: q_neg,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    assert!(
-        pos_diff(&c, &d) < 1e-4 && vel_diff(&c, &d) < 1e-4,
-        "raw -0.6 must match -77/128 in air"
-    );
-}
-
-#[test]
-fn ground_tiny_throttle_rounds_to_zero_when_moving() {
-    // Grounded drive and brake paths. Use forward speed above the
-    // stopping threshold. The speed keeps full stick active for both
-    // zero and tiny inputs. This isolates force from gate effects.
-    // Auto-roll stays off with four-wheel contact.
-    let start = ground_start(Vec3A::new(0.0, 0.0, 17.0), Vec3A::new(800.0, 0.0, 0.0));
-
-    let zero = CarControls::DEFAULT;
-    let tiny_pos = CarControls {
-        throttle: 0.002,
-        ..CarControls::DEFAULT
-    };
-    let tiny_neg = CarControls {
-        throttle: -0.002,
-        ..CarControls::DEFAULT
-    };
-
-    let base = run_ground_case(start, zero, 60);
-    let got_pos = run_ground_case(start, tiny_pos, 60);
-    let got_neg = run_ground_case(start, tiny_neg, 60);
-
-    assert!(
-        pos_diff(&got_pos, &base) < 1e-3 && vel_diff(&got_pos, &base) < 1e-3,
-        "tiny positive throttle must match zero on ground when moving"
-    );
-    assert!(
-        pos_diff(&got_neg, &base) < 1e-3 && vel_diff(&got_neg, &base) < 1e-3,
-        "tiny negative throttle must match zero on ground when moving"
-    );
-
-    // Sanity: full throttle must change speed on ground.
-    let full = run_ground_case(
-        start,
-        CarControls {
-            throttle: 1.0,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    assert!(
-        (full.vel.x - base.vel.x).abs() > 10.0,
-        "full throttle must change ground speed"
-    );
-}
-
-#[test]
-fn ground_nonzero_throttle_matches_quantized_level() {
-    // Drive path with positive input. Brake path with negative
-    // input while moving forward. Four-wheel contact keeps
-    // auto-roll off. Both inputs are nonzero, so sticky gates match.
-    let drive_start = ground_start(Vec3A::new(0.0, 0.0, 17.0), Vec3A::new(500.0, 0.0, 0.0));
-
-    let raw_pos = 0.5_f32;
-    let q_pos = 64.0_f32 / 127.0_f32;
-    let a = run_ground_case(
-        drive_start,
-        CarControls {
-            throttle: raw_pos,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    let b = run_ground_case(
-        drive_start,
-        CarControls {
-            throttle: q_pos,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    assert!(
-        pos_diff(&a, &b) < 1e-3 && vel_diff(&a, &b) < 1e-3,
-        "raw 0.5 must match 64/127 on ground"
-    );
-
-    let raw_neg = -0.6_f32;
-    let q_neg = -77.0_f32 / 128.0_f32;
-    let c = run_ground_case(
-        drive_start,
-        CarControls {
-            throttle: raw_neg,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    let d = run_ground_case(
-        drive_start,
-        CarControls {
-            throttle: q_neg,
-            ..CarControls::DEFAULT
-        },
-        60,
-    );
-    assert!(
-        pos_diff(&c, &d) < 1e-3 && vel_diff(&c, &d) < 1e-3,
-        "raw -0.6 must match -77/128 on ground brake path"
-    );
+        };
+        if tiny {
+            let base = run(start, zero, 60);
+            for sign in [0.002_f32, -0.002] {
+                let got = run(start, controls(sign), 60);
+                assert!(
+                    pos_diff(&got, &base) < tol && vel_diff(&got, &base) < tol,
+                    "{label}: tiny throttle {sign} must match zero"
+                );
+            }
+            // Sanity: full throttle must move the car. This proves the
+            // test can see throttle force on this path.
+            let full = run(start, controls(1.0), 60);
+            if label.starts_with("air") {
+                assert!(
+                    (full.vel.x - base.vel.x) > 5.0,
+                    "full throttle must add forward speed in air"
+                );
+            } else {
+                assert!(
+                    (full.vel.x - base.vel.x).abs() > 10.0,
+                    "full throttle must change ground speed"
+                );
+            }
+        } else {
+            for (raw, quantized) in [(0.5_f32, 64.0_f32 / 127.0), (-0.6, -77.0_f32 / 128.0)] {
+                if label.starts_with("air") {
+                    assert!((expected_quantized_axis(raw) - quantized).abs() < 1e-7);
+                }
+                let a = run(start, controls(raw), 60);
+                let b = run(start, controls(quantized), 60);
+                assert!(
+                    pos_diff(&a, &b) < tol && vel_diff(&a, &b) < tol,
+                    "{label}: raw {raw} must match quantized {quantized}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

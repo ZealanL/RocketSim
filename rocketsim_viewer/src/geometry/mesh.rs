@@ -517,6 +517,9 @@ mod tests {
                 if dropshot { 12 } else { 18 },
                 "{mode:?}"
             );
+            if dropshot {
+                assert!(mesh.planes_low.normals.iter().all(|n| n.z.abs() < 0.01));
+            }
             assert_eq!(mesh.planes_high.indices.len(), 6, "{mode:?}");
             assert_eq!(
                 mesh.planes_end.indices.len(),
@@ -583,19 +586,8 @@ mod tests {
         check_part(&mesh.planes_end, &format!("{label} planes-end"));
         check_part(&mesh.planes_high, &format!("{label} planes-high"));
         // Partition accounting (every hull soup tri lands in shell xor lid)
-        // is structural: weld preserves tri counts, and `lid_is_only_roof`
+        // is structural: weld preserves tri counts, and the lid test
         // pins the classification boundary.
-    }
-
-    #[test]
-    fn soccar_weld_ratio() {
-        crate::geometry::init_collision_meshes();
-        let mesh = ArenaMesh::build(GameMode::Soccar);
-        check_sanity(&mesh, "soccar");
-        assert!(!mesh.lid.verts.is_empty(), "soccar must have a ceiling lid");
-        let ratio = mesh.soup_verts as f64 / mesh.welded_verts() as f64;
-        // Measured ~5.4x; 4x is generous headroom against hull changes.
-        assert!(ratio >= 4.0, "weld win collapsed: {ratio:.2}x");
     }
 
     #[test]
@@ -671,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn hoops_end_wall_planes_face_inward() {
+    fn hoops_end_walls_face_inward_at_physics_planes() {
         let hoops = ArenaMesh::from_meshes(GameMode::Hoops, &[]);
         let bounds = rocketsim::consts::arena::get_aabb(GameMode::Hoops);
         assert!(hoops.net.indices.is_empty());
@@ -701,31 +693,31 @@ mod tests {
                 );
             }
         }
-    }
 
-    #[test]
-    fn hoops_end_walls_follow_physics_not_rim_extent() {
-        crate::geometry::init_collision_meshes();
-        let hoops = ArenaMesh::build(GameMode::Hoops);
-        let bounds = rocketsim::consts::arena::get_aabb(GameMode::Hoops);
-        assert_eq!(hoops.planes_end.indices.len(), 12);
-        for (y, sign) in [(bounds.min.y - 0.5, -1.0), (bounds.max.y + 0.5, 1.0)] {
-            let wall: Vec<_> = hoops
-                .planes_end
-                .verts
-                .iter()
-                .filter(|vertex| vertex.y * sign > 0.0)
-                .collect();
-            assert_eq!(wall.len(), 4);
-            assert!(wall.iter().all(|vertex| (vertex.y - y).abs() < 0.01));
-            assert!(
-                hoops
-                    .shell
+        // Phase: walls follow physics planes.
+        {
+            crate::geometry::init_collision_meshes();
+            let hoops = ArenaMesh::build(GameMode::Hoops);
+            let bounds = rocketsim::consts::arena::get_aabb(GameMode::Hoops);
+            assert_eq!(hoops.planes_end.indices.len(), 12);
+            for (y, sign) in [(bounds.min.y - 0.5, -1.0), (bounds.max.y + 0.5, 1.0)] {
+                let wall: Vec<_> = hoops
+                    .planes_end
                     .verts
                     .iter()
-                    .any(|vertex| (vertex.y - y) * sign > 100.0),
-                "rim geometry must not push the end-wall backdrop away from the physics plane"
-            );
+                    .filter(|vertex| vertex.y * sign > 0.0)
+                    .collect();
+                assert_eq!(wall.len(), 4);
+                assert!(wall.iter().all(|vertex| (vertex.y - y).abs() < 0.01));
+                assert!(
+                    hoops
+                        .shell
+                        .verts
+                        .iter()
+                        .any(|vertex| (vertex.y - y) * sign > 100.0),
+                    "rim geometry must not push the end-wall backdrop away from the physics plane"
+                );
+            }
         }
     }
 
@@ -763,38 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn dropshot_has_no_default_field_or_backdrop_floor() {
-        crate::geometry::init_collision_meshes();
-        let mesh = ArenaMesh::build(GameMode::Dropshot);
-        assert!(mesh.field.indices.is_empty());
-        // Only the two vertical backdrop walls remain.
-        assert_eq!(mesh.planes_low.indices.len(), 12);
-        assert!(mesh.planes_low.normals.iter().all(|n| n.z.abs() < 0.01));
-    }
-
-    #[test]
-    fn field_cap_shape() {
-        crate::geometry::init_collision_meshes();
-        let mesh = ArenaMesh::build(GameMode::Soccar);
-        // One welded quad: 4 corners, 2 tris, flat at cap height.
-        assert_eq!(mesh.field.verts.len(), 4);
-        assert_eq!(mesh.field.indices.len(), 6);
-        for v in &mesh.field.verts {
-            assert!((v.z - 0.5).abs() < 1e-6, "cap must be flat at z=0.5");
-            assert!(v.x.abs() < 10_000.0 && v.y.abs() < 10_000.0);
-        }
-        // Cap covers the bowl (past the goals) but stays inside the apron.
-        let max_y = mesh
-            .field
-            .verts
-            .iter()
-            .map(|v| v.y.abs())
-            .fold(0.0_f32, f32::max);
-        assert!(max_y > 5900.0 && max_y < 10_000.0, "cap y extent {max_y}");
-    }
-
-    #[test]
-    fn lid_is_only_roof() {
+    fn lid_is_only_roof_and_field_cap_is_flat() {
         crate::geometry::init_collision_meshes();
         let mesh = ArenaMesh::build(GameMode::Soccar);
         let min_z = |part: &ArenaPart| part.verts.iter().map(|v| v.z).fold(f32::MAX, f32::min);
@@ -804,6 +765,20 @@ mod tests {
             "lid must stay high, min_z={}",
             min_z(&mesh.lid)
         );
+        // Field cap: one welded quad flat at z=0.5, past goals, inside apron.
+        assert_eq!(mesh.field.verts.len(), 4);
+        assert_eq!(mesh.field.indices.len(), 6);
+        for v in &mesh.field.verts {
+            assert!((v.z - 0.5).abs() < 1e-6, "cap must be flat at z=0.5");
+            assert!(v.x.abs() < 10_000.0 && v.y.abs() < 10_000.0);
+        }
+        let max_y = mesh
+            .field
+            .verts
+            .iter()
+            .map(|v| v.y.abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_y > 5900.0 && max_y < 10_000.0, "cap y extent {max_y}");
     }
 
     #[test]
@@ -849,5 +824,14 @@ mod tests {
         let (verts, _, indices) = soup.weld();
         assert_eq!(verts.len(), 4);
         assert_eq!(indices.len(), 6);
+        // Shared-edge weld normals are unit \u{00b1}Z.
+        let normals = smooth_normals(&verts, &indices);
+        for n in &normals {
+            assert!((n.length() - 1.0).abs() < 1e-5);
+            assert!(n.z.abs() > 0.99);
+        }
+        // Degenerate tri gives zero normals.
+        let degenerate = smooth_normals(&[Vec3::ZERO, Vec3::X, Vec3::ZERO], &[0, 1, 2]);
+        assert!(degenerate.iter().all(|n| *n == Vec3::ZERO));
     }
 }

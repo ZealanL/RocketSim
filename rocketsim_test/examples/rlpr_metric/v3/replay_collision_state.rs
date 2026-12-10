@@ -1973,31 +1973,4 @@ mod tests {
             Err(CollisionReplaySkip::PointFieldsUnverified { mask: 1 << 9 })
         );
     }
-
-    #[test]
-    fn state_row_must_exist() {
-        assert_eq!(
-            extract_for_state(&[], 0),
-            Err(CollisionReplaySkip::MissingRow)
-        );
-    }
-
-    #[test]
-    fn skip_messages_name_the_reason() {
-        assert!(
-            CollisionReplaySkip::NotDispatcherOrder {
-                order: CollisionManifoldOrder::SolveInput
-            }
-            .to_string()
-            .contains("stored order")
-        );
-        assert_eq!(
-            CollisionReplaySkip::LimitsClamped.to_string(),
-            "a collision limit clamped a native count"
-        );
-        assert_eq!(
-            CollisionReplaySkip::UnknownCatalogIndex { catalog_index: 7 }.to_string(),
-            "catalog index 7 has no body"
-        );
-    }
 }

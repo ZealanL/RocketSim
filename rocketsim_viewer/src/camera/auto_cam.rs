@@ -398,21 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn ball_cam_is_default() {
-        let arena = arena_with(Vec3A::new(0.0, 2000.0, 93.0));
-        let mut auto = AutoCam::new(0);
-        assert!(auto.update(&arena, 1.0 / 30.0));
-        assert_eq!(auto.off_reason(), None);
-        assert_eq!(auto.blend(), 1.0);
-        // Demoed cars cannot be framed: ball-cam stays on.
-        let mut arena = arena_with(Vec3A::new(200.0, 0.0, 93.0));
-        arena.cars[0].1.is_demoed = true;
-        let mut auto = AutoCam::new(0);
-        assert!(auto.update(&arena, 1.0 / 30.0));
-        assert_eq!(auto.off_reason(), None);
-    }
-
-    #[test]
     fn dribble_turns_off_and_back_on() {
         // Ball pinned in front on the ground: R1 enter.
         let close = arena_with(Vec3A::new(200.0, 0.0, 93.0));
@@ -433,30 +418,34 @@ mod tests {
     }
 
     #[test]
-    fn retreat_fires_driving_away() {
-        let mut arena = arena_with(Vec3A::new(-3000.0, 0.0, 93.0));
-        // Car facing +X at speed, ball far behind.
-        arena.cars[0].1.vel = Vec3A::new(1000.0, 0.0, 0.0);
-        let mut auto = AutoCam::new(0);
-        for _ in 0..30 {
-            auto.update(&arena, 1.0 / 30.0);
+    fn retreat_scenarios() {
+        // (airborne, ball-cam stays on). Car faces +X at speed, ball far behind.
+        for (airborne, expect_ball_cam) in [(false, false), (true, true)] {
+            let mut arena = arena_with(Vec3A::new(-3000.0, 0.0, 93.0));
+            arena.cars[0].1.vel = Vec3A::new(1000.0, 0.0, 0.0);
+            if airborne {
+                arena.cars[0].1.set_contact_flags(false, [false; 4]);
+            }
+            let mut auto = AutoCam::new(0);
+            for _ in 0..30 {
+                auto.update(&arena, 1.0 / 30.0);
+            }
+            assert_eq!(auto.ball_cam(), expect_ball_cam, "airborne={airborne}");
+            assert_eq!(
+                auto.off_reason(),
+                if expect_ball_cam {
+                    None
+                } else {
+                    Some(AutoCamRule::Retreat)
+                }
+            );
         }
-        assert!(!auto.ball_cam());
-        assert_eq!(auto.off_reason(), Some(AutoCamRule::Retreat));
-    }
 
-    #[test]
-    fn retreat_suppressed_while_airborne() {
-        // Same retreat geometry, but airborne: aerial plays keep ball-cam
-        // (RL "focus on aerials") — no other rule fires here either.
-        let mut arena = arena_with(Vec3A::new(-3000.0, 0.0, 93.0));
-        arena.cars[0].1.vel = Vec3A::new(1000.0, 0.0, 0.0);
-        arena.cars[0].1.set_contact_flags(false, [false; 4]);
+        // Demoed cars cannot be framed: ball-cam stays on.
+        let mut arena = arena_with(Vec3A::new(200.0, 0.0, 93.0));
+        arena.cars[0].1.is_demoed = true;
         let mut auto = AutoCam::new(0);
-        for _ in 0..30 {
-            auto.update(&arena, 1.0 / 30.0);
-        }
-        assert!(auto.ball_cam());
+        assert!(auto.update(&arena, 1.0 / 30.0));
         assert_eq!(auto.off_reason(), None);
     }
 }

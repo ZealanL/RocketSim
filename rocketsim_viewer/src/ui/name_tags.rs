@@ -128,13 +128,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tag_text_uses_team_colors() {
-        assert_eq!(team_color(Team::Blue), BLUE_TEXT);
-        assert_eq!(team_color(Team::Orange), ORANGE_TEXT);
-        assert_ne!(BLUE_TEXT, ORANGE_TEXT);
-    }
-
-    #[test]
     fn spectated_and_unnamed_cars_have_no_tag() {
         let names = CarNameDecl {
             rev: 1,

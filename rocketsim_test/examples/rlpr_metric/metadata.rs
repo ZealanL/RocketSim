@@ -271,15 +271,9 @@ mod tests {
         write_metadata(&recording, &sha, &["Octane"], &["purple"], SCHEMA_VERSION);
         assert!(load(&recording, 1).unwrap_err().contains("unknown team"));
 
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn missing_sidecar_has_no_roster() {
-        let dir = temp_dir("absent");
-        let recording = dir.join("x.rlpr");
-        fs::write(&recording, b"recording").unwrap();
+        fs::remove_file(metadata_path(&recording)).unwrap();
         assert!(load(&recording, 2).unwrap().is_none());
+
         fs::remove_dir_all(dir).unwrap();
     }
 }

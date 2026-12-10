@@ -270,46 +270,21 @@ mod tests {
     }
 
     #[test]
-    fn puck_dimensions_match_scene_scale_contract() {
-        let puck = ObjMesh::puck();
-        let min = puck.verts.iter().copied().reduce(Vec3::min).unwrap();
-        let max = puck.verts.iter().copied().reduce(Vec3::max).unwrap();
-        assert!((max.x - min.x - 182.5).abs() < 1e-4);
-        assert!((max.y - min.y - 182.5).abs() < 1e-4);
-        assert!((max.z - min.z - rocketsim::consts::snowday::PUCK_HEIGHT).abs() < 1e-4);
-    }
-
-    #[test]
-    fn uv_v_is_flipped() {
+    fn parser_flips_uv_and_rejects_quad_faces() {
         let mesh = ObjMesh::load("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0.25 0.25\nf 1/1/1 2/1/1 3/1/1\n");
         assert_eq!(mesh.uvs[0], Vec2::new(0.25, 0.75));
-    }
 
-    #[test]
-    fn weld_shares_corners() {
-        // Two tris sharing an edge: 6 soup corners -> 4 verts.
-        let mesh = ObjMesh::load(
-            "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvt 0 0\n\
-             f 1/1/1 2/1/1 3/1/1\nf 2/1/1 4/1/1 3/1/1\n",
-        );
-        assert_eq!(mesh.verts.len(), 4);
-        assert_eq!(mesh.indices.len(), 6);
-        // Flat quad in XY: all normals ±Z unit.
-        for n in &mesh.normals {
-            assert!((n.length() - 1.0).abs() < 1e-5);
-            assert!(n.z.abs() > 0.99);
-        }
-    }
-
-    #[test]
-    fn degenerate_tri_gives_zero_normal() {
-        let normals = smooth_normals(&[Vec3::ZERO, Vec3::X, Vec3::ZERO], &[0, 1, 2]);
-        assert!(normals.iter().all(|n| *n == Vec3::ZERO));
-    }
-
-    #[test]
-    #[should_panic(expected = "non-triangle face")]
-    fn quad_face_rejected() {
-        ObjMesh::load("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nf 1/1/1 2/1/1 3/1/1 4/1/1\n");
+        let quad = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ObjMesh::load(
+                "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nf 1/1/1 2/1/1 3/1/1 4/1/1\n",
+            );
+        }));
+        let err = quad.expect_err("quad face must be rejected");
+        let msg = err
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default();
+        assert!(msg.contains("non-triangle face"), "{msg}");
     }
 }

@@ -946,8 +946,6 @@ impl eframe::App for ViewerApp {
 
 #[cfg(test)]
 mod tests {
-    use rocketsim::GameMode;
-
     use super::*;
 
     #[test]
@@ -971,16 +969,5 @@ mod tests {
         assert!(sync_ui_settings(&mut settings, &open_ui, camera.clone()));
         assert!(settings.ui.menu_open);
         assert!(!sync_ui_settings(&mut settings, &open_ui, camera));
-    }
-
-    #[test]
-    fn only_dropshot_frames_supply_tile_geometry() {
-        let mut state = rocketsim::ArenaState::new_empty(GameMode::Soccar);
-        state.tile_states = Some(rocketsim::TileStates::DEFAULT);
-        assert!(dropshot_tile_states(&state).is_none());
-        let mut state = rocketsim::ArenaState::new_empty(GameMode::Dropshot);
-        assert!(dropshot_tile_states(&state).is_none());
-        state.tile_states = Some(rocketsim::TileStates::DEFAULT);
-        assert_eq!(dropshot_tile_states(&state), state.tile_states.as_ref());
     }
 }

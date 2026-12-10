@@ -204,54 +204,14 @@ mod tests {
         assert!(snapshot_from_tick(&no_ball, 0).is_none());
     }
     #[test]
-    fn reset_mode_from_flags_maps() {
-        assert_eq!(ResetMode::from_flags(false, false), ResetMode::Segmented);
-        assert_eq!(ResetMode::from_flags(true, false), ResetMode::ResetEachTick);
-        assert_eq!(
-            ResetMode::from_flags(false, true),
-            ResetMode::ResetMotionEachTick
-        );
-    }
-
-    #[test]
-    fn reset_mode_from_flags_rejects_both() {
-        let result = std::panic::catch_unwind(|| ResetMode::from_flags(true, true));
-        assert!(result.is_err());
-    }
-    #[test]
-    fn reset_motion_default_panics_without_fallback() {
-        struct NoMotion {
-            snaps: Vec<Snapshot>,
-            cursor: usize,
+    fn reset_mode_from_flags() {
+        for (reset, motion, expected) in [
+            (false, false, ResetMode::Segmented),
+            (true, false, ResetMode::ResetEachTick),
+            (false, true, ResetMode::ResetMotionEachTick),
+        ] {
+            assert_eq!(ResetMode::from_flags(reset, motion), expected);
         }
-        impl ReplayBackend for NoMotion {
-            fn reset(&mut self, _start: &TickRecord) {}
-            fn set_state(&mut self, _state: &TickRecord) {}
-            fn step(&mut self, _controls: &[ControlsRecord]) -> Vec<SimContactEvents> {
-                vec![]
-            }
-            fn snapshot(&mut self, _car_idx: usize) -> Snapshot {
-                self.snaps[self.cursor]
-            }
-        }
-        let body = BodySnapshot {
-            pos: Vec3A::ZERO,
-            vel: Vec3A::ZERO,
-            ang_vel: Vec3A::ZERO,
-            forward: Vec3A::X,
-            up: Vec3A::Z,
-        };
-        let mut backend = NoMotion {
-            snaps: vec![Snapshot {
-                car: body,
-                ball: body,
-            }],
-            cursor: 0,
-        };
-        let tick = quiet_tick(0, 0.0);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            backend.reset_motion(&tick);
-        }));
-        assert!(result.is_err());
+        assert!(std::panic::catch_unwind(|| ResetMode::from_flags(true, true)).is_err());
     }
 }
