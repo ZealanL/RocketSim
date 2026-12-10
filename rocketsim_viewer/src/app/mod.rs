@@ -446,6 +446,7 @@ impl eframe::App for ViewerApp {
         let profile_debug = self.debug_metrics.is_some();
         let show_pads = self.settings.show_pads;
         let show_ball = !self.hide_ball;
+
         let ball_radius_scale = scene_metadata
             .as_ref()
             .map_or(1.0, |m| (m.ball_radius / 91.25).max(0.01));
@@ -853,6 +854,7 @@ impl eframe::App for ViewerApp {
                         debug_visible: show_debug,
                         effect_segments: effect_segments.clone(),
                         dropshot_mesh: dropshot_mesh.clone(),
+
                         camera_position: cam_pos,
                         camera_direction: cam_dir,
                         camera_fov: cam_fov,
@@ -906,6 +908,7 @@ impl eframe::App for ViewerApp {
                         },
                     );
                 }
+
                 // RL-style boost gauge over the 3D view: dim dial, value
                 // arc clockwise from the top, number in the middle.
                 if let Some(m) = &meter {

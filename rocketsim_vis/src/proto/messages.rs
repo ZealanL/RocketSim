@@ -95,6 +95,7 @@ impl From<postcard::Error> for ProtocolError {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct VisFrame {
     /// Arena snapshot for this tick. Positions and velocities use RocketSim world units.
+    /// In Dropshot, the ball state includes the charge level and the damage target.
     pub state: ArenaState,
     /// Tick duration in seconds. The decoder accepts finite values in `0..=1`.
     pub dt: f32,

@@ -3,20 +3,14 @@ use std::{
     time::Instant,
 };
 
-use glam::{Mat3, Vec3};
+use glam::Vec3;
 use glow::HasContext;
-use rocketsim::GameMode;
 use rocketsim_vis::{debug::DebugScene, proto::VisFrame};
 
 use crate::{
     effects::dropshot::DropshotTileMesh,
     geometry::{frustum::frustum_planes, lines::Segment, mesh::ArenaMesh, pads::build_instances},
-    render::{
-        debug::DebugStats,
-        main::{BALL_MODEL, BALL_TEXTURE, PUCK_MODEL, model_matrix},
-        scene::SceneGl,
-        view,
-    },
+    render::{ball::BallDraw, debug::DebugStats, scene::SceneGl, view},
 };
 
 pub struct PreparedRenderFrame {
@@ -32,6 +26,7 @@ pub struct PreparedRenderFrame {
     /// Immutable world-space effects for this snapshot and display settings.
     pub effect_segments: Option<Arc<Vec<Segment>>>,
     pub dropshot_mesh: Arc<DropshotTileMesh>,
+
     pub camera_position: glam::Vec3A,
     pub camera_direction: glam::Vec3A,
     pub camera_fov: f32,
@@ -92,42 +87,18 @@ pub fn paint_callback(rect: egui::Rect, prepared: PreparedRenderFrame) -> egui::
             );
             scene.dropshot.upload_shared(gl, &prepared.dropshot_mesh);
             scene.dropshot.draw(gl, &view_mat, &proj_mat);
-            scene.prog_main.set_view_proj(gl, &view_mat, &proj_mat);
-            if let Some(frame) = &prepared.frame {
-                if prepared.show_ball {
-                    let ball = &frame.state.ball.phys;
-                    let ball_model = if frame.state.game_mode() == GameMode::Snowday {
-                        PUCK_MODEL
-                    } else {
-                        BALL_MODEL
-                    };
-                    let ball_model = scene
-                        .models
-                        .get(ball_model)
-                        .or_else(|| scene.models.get(BALL_MODEL))
-                        .expect("scene has a ball or puck model");
-                    scene.prog_main.draw(
-                        gl,
-                        ball_model,
-                        &scene.textures[BALL_TEXTURE],
-                        &(model_matrix(Vec3::from(ball.pos), Mat3::from(ball.rot_mat))
-                            * glam::Mat4::from_scale(
-                                if frame.state.game_mode() == GameMode::Snowday {
-                                    Vec3::new(
-                                        prepared.ball_radius_scale,
-                                        prepared.ball_radius_scale,
-                                        1.0,
-                                    )
-                                } else {
-                                    Vec3::splat(prepared.ball_radius_scale)
-                                },
-                            )),
-                    );
-                }
+            let ball = prepared
+                .frame
+                .as_deref()
+                .filter(|_| prepared.show_ball)
+                .map(|frame| BallDraw::new(frame, prepared.ball_radius_scale));
+            if let Some(ball) = &ball {
+                ball.draw_opaque(gl, scene, &view_mat, &proj_mat);
+            }
+            if prepared.frame.is_some() {
                 let _ = scene.sync_cars(gl, prepared.frame.as_ref());
                 scene.draw_cars(gl, &view_mat, &proj_mat);
             }
-            scene.prog_main.unbind(gl);
             scene.debug.set_generation(gl, prepared.generation);
             scene.debug.set_visible(prepared.debug_visible);
             scene.debug.sync(gl, &prepared.debug);
@@ -154,6 +125,9 @@ pub fn paint_callback(rect: egui::Rect, prepared: PreparedRenderFrame) -> egui::
             scene
                 .arena
                 .draw_net(gl, &glam::Mat4::IDENTITY, &view_mat, &proj_mat);
+            if let Some(ball) = &ball {
+                ball.draw_translucent(gl, scene, &view_mat, &proj_mat);
+            }
             scene.debug.draw_transparent(gl);
             if let Ok(mut info) = prepared.pads_info.lock() {
                 *info = (instances.iter().map(|values| values.len()).sum(), culled);

@@ -260,6 +260,28 @@ on a trusted network, and restrict access with a firewall.
 Run `rocketsim-viewer --help` for all command options, including the initial
 camera and game mode. Streamed scene data replaces the initial game mode.
 
+## Dropshot ball
+
+A Dropshot ball with a damage target takes the last-touch team's color.
+The shell shows the charge level:
+
+- Level 1: solid shell. It can damage one tile.
+- Level 2: opaque fractured shell with bright seams. It can damage up to seven tiles.
+- Level 3: translucent shell with a bright rim, core, and seams. It can damage up to 19 tiles.
+
+At kickoff and after tile damage, the ball returns to neutral at level 1.
+
+To view a fixed state, start the viewer and run the example below. The example
+needs local Dropshot collision meshes. Use `blue`, `orange`, or `neutral` to
+select the team, and `1`, `2`, or `3` to select the charge level.
+
+```sh
+cargo run --locked -p rocketsim_viewer --example dropshot_charge -- orange 3
+```
+
+The example sends a charge label as a debug overlay. The viewer does not add a
+label during play. Pass `--no-label` to run the example without the overlay.
+
 ## Viewer library modules
 
 See the [0.2-to-0.3 migration guide](https://github.com/ZealanL/RocketSim/blob/v0.3.0/MIGRATING.md)

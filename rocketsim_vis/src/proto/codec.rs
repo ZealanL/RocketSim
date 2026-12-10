@@ -469,6 +469,26 @@ mod tests {
     }
 
     #[test]
+    fn frame_codec_preserves_dropshot_charge_and_target() {
+        use rocketsim::{ArenaState, GameMode};
+
+        for (level, target) in [(1, 0), (1, 1), (2, 1), (3, -1)] {
+            let mut state = ArenaState::new_empty(GameMode::Dropshot);
+            state.ball.ds_info.charge_level = level;
+            state.ball.ds_info.y_target_dir = target;
+
+            let bytes = encode_sim(&SimMsg::Frame(VisFrame::new(state, 1.0 / 120.0)));
+            let (message, consumed) = decode_sim(&bytes).unwrap().unwrap();
+            assert_eq!(consumed, bytes.len());
+            let SimMsg::Frame(decoded) = message else {
+                panic!("expected a frame")
+            };
+            let info = decoded.state.ball.ds_info;
+            assert_eq!((info.charge_level, info.y_target_dir), (level, target));
+        }
+    }
+
+    #[test]
     fn multiplexed_codec_checks_version_and_length() {
         let arena = rocketsim::Arena::new(rocketsim::GameMode::TheVoid);
         let bytes = encode_sim(&SimMsg::Frame(VisFrame::new(

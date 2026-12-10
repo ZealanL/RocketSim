@@ -1,6 +1,7 @@
 //! Renderer implementations and their supported public APIs.
 
 pub mod arena;
+mod ball;
 pub mod debug;
 pub(crate) mod frame;
 pub(crate) mod gl_util;

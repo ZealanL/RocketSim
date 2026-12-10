@@ -172,11 +172,9 @@ impl MainProgram {
     pub fn draw(&self, gl: &glow::Context, model: &ModelGl, texture: &TextureGl, model_mat: &Mat4) {
         unsafe {
             gl.uniform_matrix_4_f32_slice(Some(&self.u_model), false, &model_mat.to_cols_array());
-            texture.bind(gl);
-            gl.bind_vertex_array(Some(model.vao));
-            gl.draw_elements(glow::TRIANGLES, model.n_indices, glow::UNSIGNED_INT, 0);
-            gl.bind_vertex_array(None);
         }
+        texture.bind(gl);
+        model.draw(gl);
     }
 
     /// Unbinds the program. Call after a draw batch.
@@ -248,7 +246,15 @@ impl ModelGl {
         }
     }
 
-    /// Deletes every GL object. Call on the GL thread before dropping.
+    pub(super) fn draw(&self, gl: &glow::Context) {
+        unsafe {
+            gl.bind_vertex_array(Some(self.vao));
+            gl.draw_elements(glow::TRIANGLES, self.n_indices, glow::UNSIGNED_INT, 0);
+            gl.bind_vertex_array(None);
+        }
+    }
+
+    /// Deletes VAO + buffers. Call on the GL thread before dropping.
     pub fn destroy(&self, gl: &glow::Context) {
         unsafe {
             for b in self.vbos {

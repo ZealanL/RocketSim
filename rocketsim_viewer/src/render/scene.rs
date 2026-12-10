@@ -18,6 +18,7 @@ use crate::{
     },
     render::{
         arena::ArenaGl,
+        ball::DropshotBallGl,
         debug::DebugGl,
         lines::LinesGl,
         main::{
@@ -120,6 +121,7 @@ pub struct SceneGl {
     pub pads: PadsGl,
     /// Dynamic Dropshot tile renderer.
     pub dropshot: DropshotTilesGl,
+    pub(super) dropshot_ball: Option<DropshotBallGl>,
     /// Pad culling radii.
     pub pad_radii: [f32; 4],
     /// Debug-line renderer.
@@ -203,6 +205,7 @@ impl SceneGl {
             prog_cars: MainInstProgram::new(gl),
             pads,
             dropshot: DropshotTilesGl::new(gl),
+            dropshot_ball: None,
             pad_radii,
             lines: LinesGl::new(gl),
             debug: DebugGl::new(gl),
@@ -270,6 +273,9 @@ impl SceneGl {
         self.prog_cars.destroy(gl);
         self.pads.destroy(gl);
         self.dropshot.destroy(gl);
+        if let Some(ball) = &self.dropshot_ball {
+            ball.destroy(gl);
+        }
         self.lines.destroy(gl);
         self.debug.destroy(gl);
         for model in self.models.values() {

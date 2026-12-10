@@ -22,6 +22,39 @@ pub struct ObjMesh {
 }
 
 impl ObjMesh {
+    pub(crate) fn sphere(radius: f32) -> Self {
+        const RINGS: u32 = 24;
+        const SIDES: u32 = 48;
+        let vertex_count = ((RINGS + 1) * SIDES) as usize;
+        let mut normals = Vec::with_capacity(vertex_count);
+        let mut indices = Vec::with_capacity((RINGS * SIDES * 6) as usize);
+        for ring in 0..=RINGS {
+            let (sin_theta, cos_theta) =
+                (std::f32::consts::PI * ring as f32 / RINGS as f32).sin_cos();
+            for side in 0..SIDES {
+                let (sin_phi, cos_phi) =
+                    (std::f32::consts::TAU * side as f32 / SIDES as f32).sin_cos();
+                normals.push(Vec3::new(
+                    sin_theta * cos_phi,
+                    sin_theta * sin_phi,
+                    cos_theta,
+                ));
+                if ring < RINGS {
+                    let a = ring * SIDES + side;
+                    let b = ring * SIDES + (side + 1) % SIDES;
+                    indices.extend_from_slice(&[a, a + SIDES, b, b, a + SIDES, b + SIDES]);
+                }
+            }
+        }
+        Self {
+            verts: normals.iter().map(|normal| normal * radius).collect(),
+            uvs: vec![Vec2::ZERO; vertex_count],
+            soup_corners: indices.len(),
+            indices,
+            normals,
+        }
+    }
+
     /// Creates a procedural Snowday puck with a 91.25uu radius and 36uu height.
     pub fn puck() -> Self {
         let sides = 32usize;
