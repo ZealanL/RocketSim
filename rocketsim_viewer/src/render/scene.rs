@@ -23,7 +23,7 @@ use crate::{
         lines::LinesGl,
         main::{
             CAR_INSTANCE_BYTES, CarDrawGroup, InstancedModelGl, MainInstProgram, MainProgram,
-            ModelGl, car_model_name, car_texture_name, group_car_draws, model_matrix,
+            ModelGl, PUCK_TEXTURE, car_model_name, car_texture_name, group_car_draws, model_matrix,
         },
         pads::PadsGl,
         textures::{PngImage, TextureGl},
@@ -187,6 +187,12 @@ impl SceneGl {
                 TextureGl::new(gl, &PngImage::decode(bytes)),
             );
         }
+        let puck_rubber = PngImage {
+            width: 1,
+            height: 1,
+            bytes: vec![42, 42, 43, 255],
+        };
+        textures.insert(PUCK_TEXTURE.to_string(), TextureGl::new(gl, &puck_rubber));
         let mut car_models = HashMap::new();
         for (name, obj) in [
             ("car_octane", include_str!("../models/car_octane.obj")),

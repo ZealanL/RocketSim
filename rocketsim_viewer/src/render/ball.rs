@@ -5,7 +5,7 @@ use rocketsim_vis::proto::VisFrame;
 
 use super::{
     gl_util::{compile_program, uniform_location},
-    main::{BALL_MODEL, BALL_TEXTURE, ModelGl, PUCK_MODEL, model_matrix},
+    main::{BALL_MODEL, BALL_TEXTURE, ModelGl, PUCK_MODEL, PUCK_TEXTURE, model_matrix},
     scene::SceneGl,
 };
 use crate::{
@@ -73,12 +73,16 @@ impl BallDraw {
             unsafe { gl.use_program(None) };
             return;
         }
-        let model = if self.snowday { PUCK_MODEL } else { BALL_MODEL };
+        let (model, texture) = if self.snowday {
+            (PUCK_MODEL, PUCK_TEXTURE)
+        } else {
+            (BALL_MODEL, BALL_TEXTURE)
+        };
         scene.prog_main.set_view_proj(gl, view, proj);
         scene.prog_main.draw(
             gl,
             &scene.models[model],
-            &scene.textures[BALL_TEXTURE],
+            &scene.textures[texture],
             &self.transform,
         );
         scene.prog_main.unbind(gl);

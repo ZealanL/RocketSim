@@ -55,12 +55,14 @@ impl ObjMesh {
         }
     }
 
-    /// Creates a procedural Snowday puck with a 91.25uu radius and 36uu height.
+    /// Creates a Snowday puck with a 91.25 uu base radius and the simulation height.
+    /// The sidewall has radial normals. The caps have flat normals.
     pub fn puck() -> Self {
         let sides = 32usize;
         let half_height = rocketsim::consts::snowday::PUCK_HEIGHT * 0.5;
-        let mut verts = Vec::with_capacity(sides * 6 + 6);
+        let mut verts = Vec::with_capacity(sides * 10);
         let mut uvs = Vec::with_capacity(verts.capacity());
+        let mut normals = Vec::with_capacity(verts.capacity());
         let mut indices = Vec::with_capacity(sides * 12);
         for i in 0..sides {
             let a0 = std::f32::consts::TAU * i as f32 / sides as f32;
@@ -74,6 +76,8 @@ impl ObjMesh {
                 Vec3::new(p1.x, p1.y, half_height),
                 Vec3::new(p0.x, p0.y, half_height),
             ]);
+            let (n0, n1) = (p0.normalize(), p1.normalize());
+            normals.extend_from_slice(&[n0, n1, n1, n0]);
             uvs.extend_from_slice(&[Vec2::ZERO; 4]);
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
             let top = verts.len() as u32;
@@ -82,6 +86,7 @@ impl ObjMesh {
                 Vec3::new(p0.x, p0.y, half_height),
                 Vec3::new(p1.x, p1.y, half_height),
             ]);
+            normals.extend_from_slice(&[Vec3::Z; 3]);
             uvs.extend_from_slice(&[Vec2::ZERO; 3]);
             indices.extend_from_slice(&[top, top + 1, top + 2]);
             let bottom = verts.len() as u32;
@@ -90,10 +95,10 @@ impl ObjMesh {
                 Vec3::new(p1.x, p1.y, -half_height),
                 Vec3::new(p0.x, p0.y, -half_height),
             ]);
+            normals.extend_from_slice(&[Vec3::NEG_Z; 3]);
             uvs.extend_from_slice(&[Vec2::ZERO; 3]);
             indices.extend_from_slice(&[bottom, bottom + 1, bottom + 2]);
         }
-        let normals = smooth_normals(&verts, &indices);
         let soup_corners = indices.len();
         Self {
             verts,
@@ -266,6 +271,27 @@ mod tests {
             ("merc", include_str!("../models/car_merc.obj")),
         ] {
             check_sanity(&ObjMesh::load(obj), label);
+        }
+    }
+
+    #[test]
+    fn puck_smooths_the_sidewall_without_changing_the_triangle_budget() {
+        let puck = ObjMesh::puck();
+        check_sanity(&puck, "puck");
+        assert_eq!(puck.indices.len() / 3, 128);
+        for tri in puck.indices.chunks_exact(3) {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| puck.verts[i as usize]);
+            let face_normal = (b - a).cross(c - a).normalize();
+            for &index in tri {
+                let normal = puck.normals[index as usize];
+                let expected = if face_normal.z.abs() > 0.5 {
+                    Vec3::Z * face_normal.z.signum()
+                } else {
+                    let p = puck.verts[index as usize];
+                    Vec3::new(p.x, p.y, 0.0).normalize()
+                };
+                assert!(normal.abs_diff_eq(expected, 1e-6));
+            }
         }
     }
 

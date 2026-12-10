@@ -90,6 +90,7 @@ pub fn group_car_draws(cars: &[(&'static str, &'static str, Mat4)]) -> Vec<CarDr
 
 /// Texture asset names (bundled PNGs).
 pub const BALL_TEXTURE: &str = "ball";
+pub(super) const PUCK_TEXTURE: &str = "puck";
 /// Arena surface texture (flat white — multiplies the procedural team colors
 /// neutrally; any tint here would tint the whole stadium, see texture test).
 pub const ARENA_TEXTURE: &str = "white";
