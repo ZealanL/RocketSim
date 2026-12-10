@@ -321,7 +321,6 @@ fn hoops_uses_packet_launch_instead_of_starting_a_local_kickoff() {
 fn rejects_unsupported_modes() {
     for mode in [
         GameMode::Rumble,
-        GameMode::Dropshot,
         GameMode::Snowday,
         GameMode::Heatseeker,
         GameMode::Gridiron,

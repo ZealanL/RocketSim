@@ -36,7 +36,7 @@
 //! }
 //! ```
 //!
-//! For Soccar or Hoops matches, build the enricher with
+//! For Soccar, Hoops, or Dropshot matches, build the enricher with
 //! [`GameStateEnricher::from_match_context`] so bodies, boost pads, and the
 //! arena come from [`MatchContext`]. For bots that must
 //! survive reordered packets, look cars up with
@@ -46,12 +46,13 @@ use glam::Vec3A;
 use rlbot::flat::{AirState, CollisionShape, GamePacket, MatchPhase, PlayerInfo};
 use rocketsim::{
     ActivationState, Arena, ArenaConfig, ArenaState, BallState, BoostPadState, CarBodyConfig,
-    CarControls, CarState, GameMode, Team, consts,
+    CarControls, CarState, DropshotInfo, GameMode, Team, consts,
 };
 use thiserror::Error;
 
 use crate::{
     common::{MAX_JUMP_HOLD_TIME, controls_from_rlbot, physics_from_rlbot},
+    dropshot::{DropshotHistory, DropshotUpdate},
     match_context::{MatchContext, MatchContextError},
     to_rlbot::CarConversionHistory,
 };
@@ -59,8 +60,17 @@ use crate::{
 // The RLBot Hoops guide lists a radius of 98.38 uu:
 // https://wiki.rlbot.org/v5/botmaking/hoops/
 const HOOPS_NOMINAL_BALL_DIAMETER: f32 = 2.0 * 98.38;
-const HOOPS_POST_LAUNCH_TICK: u64 =
-    (consts::ball::HOOPS_LAUNCH_DELAY / consts::TICK_TIME).ceil() as u64 + 1;
+// The RLBot Dropshot guide lists a radius of 102.24 uu:
+// https://wiki.rlbot.org/v5/botmaking/dropshot/#ball
+const DROPSHOT_NOMINAL_BALL_DIAMETER: f32 = 2.0 * 102.24;
+
+fn ball_launch_delay(mode: GameMode) -> Option<f32> {
+    match mode {
+        GameMode::Hoops => Some(consts::ball::HOOPS_LAUNCH_DELAY),
+        GameMode::Dropshot => Some(consts::dropshot::BALL_LAUNCH_DELAY),
+        _ => None,
+    }
+}
 
 /// Maps one `GamePacket.players` slot to its RocketSim car.
 ///
@@ -113,7 +123,7 @@ pub enum EnrichmentError {
     #[error("RLBot packet contains duplicate participant ID {player_id}")]
     DuplicatePlayerId { player_id: i32 },
     /// Context-backed enrichment needs exactly one ball; context-free
-    /// enrichment tolerates an empty `balls` list and leaves the ball alone.
+    /// enrichment tolerates an empty `balls` list and keeps the ball's motion.
     #[error("expected exactly one RLBot ball, got {count}")]
     BallCount { count: usize },
     /// Example: a sphere ball in Snowday mode, or a puck outside Snowday.
@@ -122,6 +132,12 @@ pub enum EnrichmentError {
     /// The sphere diameter does not match an accepted diameter within 1 uu.
     #[error("RLBot ball diameter {actual} does not match RocketSim diameter {expected}")]
     BallSize { actual: f32, expected: f32 },
+    /// A nonempty Dropshot tile list does not describe the full arena.
+    #[error("packet has {actual} Dropshot tiles but the RocketSim arena has {expected}")]
+    DropshotTileCount { actual: usize, expected: usize },
+    /// The ball's Dropshot charge is outside the range -1 through 2.
+    #[error("unsupported RLBot Dropshot charge level {level}")]
+    DropshotCharge { level: i32 },
 }
 
 struct TrackedPlayer {
@@ -180,6 +196,7 @@ pub struct GameStateEnricher {
     players: Vec<TrackedPlayer>,
     last_frame: Option<u32>,
     last_phase: Option<MatchPhase>,
+    dropshot: DropshotHistory,
 }
 
 impl GameStateEnricher {
@@ -209,14 +226,15 @@ impl GameStateEnricher {
             players: Vec::new(),
             last_frame: None,
             last_phase: None,
+            dropshot: DropshotHistory::default(),
         }
     }
 
     /// Creates an enricher from static match data (game mode, boost pads,
     /// configured bodies).
     ///
-    /// Use this constructor for Soccar or Hoops matches. The context sets the
-    /// arena, pad layout, and hitboxes. The enricher checks packets against
+    /// Use this constructor for Soccar, Hoops, or Dropshot matches. The context
+    /// sets the arena, pad layout, and hitboxes. The enricher checks packets against
     /// this configuration.
     ///
     /// # Panics
@@ -249,6 +267,7 @@ impl GameStateEnricher {
             players: Vec::new(),
             last_frame: None,
             last_phase: None,
+            dropshot: DropshotHistory::default(),
         }
     }
 
@@ -278,9 +297,9 @@ impl GameStateEnricher {
     }
 
     /// Borrows the enriched ball. Without a [`MatchContext`], an empty
-    /// `GamePacket.balls` list leaves a previous ball untouched.
+    /// `GamePacket.balls` list does not replace the ball's motion.
     ///
-    /// An imported Hoops ball uses the packet's kickoff motion. The packet
+    /// An imported Hoops or Dropshot ball uses the packet's kickoff motion. The packet
     /// does not contain a launch timer, so the state does not schedule a local
     /// kickoff launch when you step a copy of the arena.
     #[must_use]
@@ -395,7 +414,8 @@ impl GameStateEnricher {
     ///
     /// What happens per call:
     /// 1. Validates teams, duplicate IDs, ball shape/size, and (with a
-    ///    [`MatchContext`]) bodies and boost-pad counts.
+    ///    [`MatchContext`]) bodies and boost-pad counts. In Dropshot, it also
+    ///    validates the tile count and ball charge when the packet supplies them.
     /// 2. On a new `Kickoff`/`Active` frame, probes RocketSim once with the
     ///    packet inputs to refresh contacts. Other phases, repeated frames,
     ///    and frame gaps never step more than once.
@@ -529,6 +549,10 @@ impl GameStateEnricher {
             )
         };
 
+        let dropshot = (self.arena.game_mode() == GameMode::Dropshot)
+            .then(|| DropshotUpdate::new(packet, ball))
+            .transpose()?;
+
         Ok(UpdatePlan {
             players,
             arena_config,
@@ -537,6 +561,7 @@ impl GameStateEnricher {
             should_step,
             ball,
             boost_pads,
+            dropshot,
             frame,
             phase: packet.match_info.match_phase,
         })
@@ -559,6 +584,10 @@ impl GameStateEnricher {
             }
         }
         let resolved = self.resolve_players_from_plan(&plan.players);
+        let before_probe = plan
+            .dropshot
+            .as_ref()
+            .map(|_| self.arena.get_ball_state().ds_info);
 
         if plan.should_step {
             for (planned, resolved) in plan.players.iter().zip(&resolved) {
@@ -574,7 +603,14 @@ impl GameStateEnricher {
             plan.reset_history,
             plan.should_step,
         );
-        self.apply_ball_from_plan(plan.ball);
+        let dropshot_info = plan
+            .dropshot
+            .zip(before_probe)
+            .map(|(update, before_probe)| {
+                self.dropshot
+                    .apply(&mut self.arena, update, before_probe, plan.phase)
+            });
+        self.apply_ball_from_plan(plan.ball, dropshot_info);
         self.apply_boost_pads_from_plan(plan.boost_pads.as_deref());
         self.last_frame = Some(plan.frame);
         self.last_phase = Some(plan.phase);
@@ -601,10 +637,15 @@ impl GameStateEnricher {
             (CollisionShape::SphereShape(shape), _) => {
                 let expected = self.arena.mutator_config().ball_radius * 2.0;
                 let matches_collision_diameter = (shape.diameter - expected).abs() <= 1.0;
-                let matches_hoops_nominal_diameter = mode == GameMode::Hoops
-                    && expected == consts::ball::get_radius(GameMode::Hoops) * 2.0
-                    && (shape.diameter - HOOPS_NOMINAL_BALL_DIAMETER).abs() <= 1.0;
-                if matches_collision_diameter || matches_hoops_nominal_diameter {
+                let nominal_diameter = match mode {
+                    GameMode::Hoops => Some(HOOPS_NOMINAL_BALL_DIAMETER),
+                    GameMode::Dropshot => Some(DROPSHOT_NOMINAL_BALL_DIAMETER),
+                    _ => None,
+                };
+                let matches_nominal_diameter = expected == consts::ball::get_radius(mode) * 2.0
+                    && nominal_diameter
+                        .is_some_and(|nominal| (shape.diameter - nominal).abs() <= 1.0);
+                if matches_collision_diameter || matches_nominal_diameter {
                     Ok(())
                 } else {
                     Err(EnrichmentError::BallSize {
@@ -626,6 +667,7 @@ impl GameStateEnricher {
 
     fn rebuild_arena(&mut self) {
         self.arena = Arena::new_with_config(self.arena_config.clone());
+        self.dropshot = DropshotHistory::default();
         self.players.clear();
         self.last_frame = None;
         self.last_phase = None;
@@ -767,21 +809,32 @@ impl GameStateEnricher {
         )
     }
 
-    fn apply_ball_from_plan(&mut self, ball: Option<&rlbot::flat::BallInfo>) {
-        let Some(ball) = ball else {
+    fn apply_ball_from_plan(
+        &mut self,
+        ball: Option<&rlbot::flat::BallInfo>,
+        dropshot_info: Option<DropshotInfo>,
+    ) {
+        if ball.is_none() && dropshot_info.is_none() {
             return;
-        };
+        }
         let mut state = *self.arena.get_ball_state();
-        apply_ball(ball, &mut state);
-        if self.arena.game_mode() == GameMode::Hoops {
-            // Probe ticks are not kickoff ticks. Only RLBot supplies the launch motion.
-            state.tick_count_since_kickoff =
-                state.tick_count_since_kickoff.max(HOOPS_POST_LAUNCH_TICK);
-            if state.activation_state == ActivationState::Sleeping
-                && (state.phys.vel != Vec3A::ZERO || state.phys.ang_vel != Vec3A::ZERO)
-            {
-                state.wake();
+        if let Some(ball) = ball {
+            state.phys = physics_from_rlbot(ball.physics);
+            state.hs_info.cur_target_speed = ball.target_speed;
+            if let Some(delay) = ball_launch_delay(self.arena.game_mode()) {
+                // Probe ticks are not kickoff ticks. Only RLBot supplies the launch motion.
+                let post_launch_tick = (delay / consts::TICK_TIME).ceil() as u64 + 1;
+                state.tick_count_since_kickoff =
+                    state.tick_count_since_kickoff.max(post_launch_tick);
+                if state.activation_state == ActivationState::Sleeping
+                    && (state.phys.vel != Vec3A::ZERO || state.phys.ang_vel != Vec3A::ZERO)
+                {
+                    state.wake();
+                }
             }
+        }
+        if let Some(info) = dropshot_info {
+            state.ds_info = info;
         }
         self.arena.set_ball_state(state);
     }
@@ -814,6 +867,7 @@ struct UpdatePlan<'a> {
     should_step: bool,
     ball: Option<&'a rlbot::flat::BallInfo>,
     boost_pads: Option<Vec<BoostPadState>>,
+    dropshot: Option<DropshotUpdate>,
     frame: u32,
     phase: MatchPhase,
 }
@@ -836,14 +890,6 @@ fn car_conversion_history(player: &TrackedPlayer) -> CarConversionHistory {
 
 fn phase_advances(phase: MatchPhase) -> bool {
     matches!(phase, MatchPhase::Kickoff | MatchPhase::Active)
-}
-
-fn apply_ball(ball: &rlbot::flat::BallInfo, state: &mut BallState) {
-    state.phys = physics_from_rlbot(ball.physics);
-    state.hs_info.cur_target_speed = ball.target_speed;
-    if ball.charge_level >= 0 {
-        state.ds_info.charge_level = (ball.charge_level as u8).saturating_add(1).clamp(1, 3);
-    }
 }
 
 fn team_from_rlbot(player_index: usize, player: &PlayerInfo) -> Result<Team, EnrichmentError> {

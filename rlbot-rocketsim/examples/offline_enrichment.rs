@@ -5,6 +5,7 @@
 //! ```sh
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- hoops
+//! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- dropshot
 //! ```
 //!
 //! This mirrors what a bot does each tick: build a [`MatchContext`] once,
@@ -18,7 +19,7 @@ use rlbot_rocketsim::{
     rlbot::flat::{
         BallInfo, BoostPadState, BoxShape, CollisionShape, CustomBot, FieldInfo,
         GameMode as RlbotMode, GamePacket, MatchConfiguration, MatchPhase, Physics, PlayerClass,
-        PlayerConfiguration, PlayerInfo, PlayerLoadout, SphereShape, Vector3,
+        PlayerConfiguration, PlayerInfo, PlayerLoadout, SphereShape, TileDamageLevel, Vector3,
     },
     rocketsim::{CarBodyConfig, init_from_default},
     to_rlbot::car_to_player_info_with_history,
@@ -73,6 +74,7 @@ fn packet_for_frame(
     frame: u32,
     player: PlayerInfo,
     num_pads: usize,
+    num_tiles: usize,
     ball_diameter: f32,
 ) -> GamePacket {
     let mut packet = GamePacket::default();
@@ -85,7 +87,7 @@ fn packet_for_frame(
         shape: CollisionShape::SphereShape(Box::new(SphereShape {
             diameter: ball_diameter,
         })),
-        charge_level: -1,
+        charge_level: if num_tiles == 0 { -1 } else { 1 },
         target_speed: 0.0,
     });
     packet.boost_pads = (0..num_pads)
@@ -94,6 +96,7 @@ fn packet_for_frame(
             timer: 0.0,
         })
         .collect();
+    packet.tiles = vec![TileDamageLevel::Start; num_tiles];
     packet
 }
 
@@ -101,7 +104,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let game_mode = match std::env::args().nth(1).as_deref() {
         None | Some("soccar") => RlbotMode::Soccar,
         Some("hoops") => RlbotMode::Hoops,
-        Some(_) => return Err("expected soccar or hoops".into()),
+        Some("dropshot") => RlbotMode::Dropshot,
+        Some(_) => return Err("expected soccar, hoops, or dropshot".into()),
     };
     init_from_default(true)?;
 
@@ -114,15 +118,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let context = MatchContext::new(&match_config, &FieldInfo::default())?;
     let mut enricher = GameStateEnricher::from_match_context(context);
     let num_pads = enricher.arena().num_boost_pads();
+    let num_tiles = enricher.arena().num_tiles();
     let ball_diameter = enricher.arena().mutator_config().ball_radius * 2.0;
-    println!("{game_mode:?}: {num_pads} boost pads");
+    println!("{game_mode:?}: {num_pads} boost pads, {num_tiles} tiles");
 
     // 2. One `update` per packet. The first packet restores authoritative
     //    state; the second also probes RocketSim once for contacts.
     for frame in 1..=2 {
-        let packet = packet_for_frame(frame, octane_player(7), num_pads, ball_diameter);
+        let packet = packet_for_frame(frame, octane_player(7), num_pads, num_tiles, ball_diameter);
         let mappings = enricher.update(&packet)?;
         println!("frame {frame}: {mappings:?}");
+    }
+
+    if num_tiles != 0 {
+        let charge = enricher.ball_state().ds_info.charge_level;
+        println!("RocketSim Dropshot charge level: {charge} (1=normal, 2=charged, 3=supercharged)");
     }
 
     // 3. Prefer the `player_id` lookup: packet slots may reorder, IDs do not.

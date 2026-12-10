@@ -10,7 +10,7 @@ use crate::{
     common::vector3_from_rlbot,
 };
 
-/// Static match setup shared by every packet in a Soccar or Hoops game.
+/// Static match setup shared by every packet in a supported game.
 ///
 /// Built once from [`MatchConfiguration`] (game mode + players) and
 /// [`FieldInfo`] (boost-pad layout). The enricher clones it into an
@@ -51,7 +51,7 @@ struct ConfiguredPlayer {
 /// actionable when a lobby changes cars mid-session.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum MatchContextError {
-    /// The game mode is not Soccar or Hoops.
+    /// The game mode is not Soccar, Hoops, or Dropshot.
     #[error("unsupported RLBot game mode {0:?}")]
     UnsupportedGameMode(RlbotGameMode),
     /// The loadout names a car ID with no known hitbox family. See
@@ -96,7 +96,7 @@ impl MatchContext {
     ///
     /// Empty `FieldInfo.boost_pads` uses the selected mode's default layout.
     /// Otherwise, the position and `is_full_boost` flag of each pad define a
-    /// RocketSim [`BoostPadConfig`].
+    /// RocketSim [`BoostPadConfig`]. Dropshot does not use boost pads.
     /// Duplicate `player_id`s and unknown car product IDs return an error.
     ///
     /// Humans (no loadout) resolve their hitbox from the first packet they
@@ -107,7 +107,7 @@ impl MatchContext {
     ) -> Result<Self, MatchContextError> {
         let game_mode = game_mode_from_rlbot(match_config.game_mode)?;
         let mut arena_config = ArenaConfig::new(game_mode);
-        if !field_info.boost_pads.is_empty() {
+        if game_mode != GameMode::Dropshot && !field_info.boost_pads.is_empty() {
             arena_config.custom_boost_pads = Some(
                 field_info
                     .boost_pads
@@ -230,6 +230,7 @@ fn game_mode_from_rlbot(mode: RlbotGameMode) -> Result<GameMode, MatchContextErr
     match mode {
         RlbotGameMode::Soccar => Ok(GameMode::Soccar),
         RlbotGameMode::Hoops => Ok(GameMode::Hoops),
+        RlbotGameMode::Dropshot => Ok(GameMode::Dropshot),
         _ => Err(MatchContextError::UnsupportedGameMode(mode)),
     }
 }
