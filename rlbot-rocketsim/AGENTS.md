@@ -61,9 +61,11 @@ reversibility.
 ## Scope and lifecycle
 
 Unless explicitly requested otherwise, changes should target standard Soccar,
-Hoops, Dropshot, and Snowday without mutators. Do not expand other modes as
-part of unrelated conversion work. Import the Hoops and Dropshot kickoff launches
-from RLBot ball motion. Do not use the probe count to schedule a launch.
+Hoops, Dropshot, Snowday, and Heatseeker without mutators. Do not expand other
+modes as part of unrelated conversion work. Import the Hoops and Dropshot
+kickoff launches from RLBot ball motion. Do not use the probe count to
+schedule a launch. In Heatseeker, use RLBot's target speed. Infer the target
+side from touches and packet motion, not from speculative probe contacts.
 
 `MatchPhase::Kickoff` and `MatchPhase::Active` both have active physics.
 Countdown, replay, pause, and other phases must not advance RocketSim.
@@ -90,7 +92,7 @@ conservative rather than inventing unavailable timing.
 ## Validation
 
 Run from the RocketSim workspace root. Use the workspace's `collision_meshes/`
-for Soccar, Hoops, Dropshot, and Snowday tests. Do not add meshes to this crate.
+for the supported modes. Do not add meshes to this crate.
 
 ```sh
 cargo +nightly fmt -p rlbot-rocketsim -- --check

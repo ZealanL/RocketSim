@@ -102,8 +102,8 @@
 //!   extension inside `dodge_timeout` or a transient `DoubleJumping` force.
 //!   Keep the [`CarConversionHistory`] returned by the enricher for exact
 //!   conversion back to RLBot.
-//! - **Scope:** use standard Soccar, Hoops, Dropshot, or Snowday without
-//!   mutators. See `README.md` for limitations and runnable `examples/`.
+//! - **Scope:** use standard Soccar, Hoops, Dropshot, Snowday, or Heatseeker
+//!   without mutators. See `README.md` for limitations and runnable `examples/`.
 //!
 //! [`rlbot::flat::GamePacket`]: rlbot::flat::GamePacket
 
@@ -114,6 +114,7 @@ pub mod to_rlbot;
 pub mod body;
 mod common;
 mod dropshot;
+mod heatseeker;
 
 pub use from_rlbot::{EnrichedPlayer, EnrichmentError, GameStateEnricher};
 pub use match_context::{MatchContext, MatchContextError};

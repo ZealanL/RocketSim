@@ -1,5 +1,5 @@
 use glam::{EulerRot, Mat3A, Vec3A};
-use rlbot::flat::{ControllerState, Physics, Rotator, Vector2, Vector3};
+use rlbot::flat::{ControllerState, Physics, PlayerInfo, Rotator, Vector2, Vector3};
 use rocketsim::{CarControls, PhysState};
 
 /// Maximum initial-jump hold duration: RocketSim's `jump::MAX_TICKS` (0.2 s at 120 Hz).
@@ -51,6 +51,27 @@ pub(crate) fn physics_from_rlbot(physics: Physics) -> PhysState {
         vel: vector3_from_rlbot(physics.velocity),
         ang_vel: vector3_from_rlbot(physics.angular_velocity),
     }
+}
+
+/// Returns the time of the last touch on ball zero and the opposing goal direction.
+pub(crate) fn latest_ball_touch(players: &[PlayerInfo]) -> Option<(f32, i8)> {
+    players
+        .iter()
+        .filter_map(|player| {
+            let touch = player.latest_touch.as_deref()?;
+            (touch.ball_index == 0 && touch.game_seconds.is_finite())
+                .then_some((touch.game_seconds, if player.team == 0 { 1 } else { -1 }))
+        })
+        .reduce(|a, b| {
+            if a.0 > b.0 {
+                a
+            } else if a.0 < b.0 || a.1 == b.1 {
+                b
+            } else {
+                // The packet does not order simultaneous touches by opposing teams.
+                (a.0, 0)
+            }
+        })
 }
 
 pub(crate) fn controls_to_rlbot(controls: CarControls) -> ControllerState {

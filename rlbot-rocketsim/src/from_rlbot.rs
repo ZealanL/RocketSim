@@ -46,13 +46,14 @@ use glam::Vec3A;
 use rlbot::flat::{AirState, CollisionShape, GamePacket, MatchPhase, PlayerInfo};
 use rocketsim::{
     ActivationState, Arena, ArenaConfig, ArenaState, BallState, BoostPadState, CarBodyConfig,
-    CarControls, CarState, DropshotInfo, GameMode, Team, consts,
+    CarControls, CarState, DropshotInfo, GameMode, HeatseekerInfo, Team, consts,
 };
 use thiserror::Error;
 
 use crate::{
     common::{MAX_JUMP_HOLD_TIME, controls_from_rlbot, physics_from_rlbot},
     dropshot::{DropshotHistory, DropshotUpdate},
+    heatseeker::{HeatseekerHistory, HeatseekerUpdate},
     match_context::{MatchContext, MatchContextError},
     to_rlbot::CarConversionHistory,
 };
@@ -141,6 +142,9 @@ pub enum EnrichmentError {
     /// The ball's Dropshot charge is outside the range -1 through 2.
     #[error("unsupported RLBot Dropshot charge level {level}")]
     DropshotCharge { level: i32 },
+    /// The Heatseeker target speed is negative or not finite.
+    #[error("RLBot Heatseeker target speed {speed} must be finite and nonnegative")]
+    HeatseekerTargetSpeed { speed: f32 },
 }
 
 struct TrackedPlayer {
@@ -200,6 +204,7 @@ pub struct GameStateEnricher {
     last_frame: Option<u32>,
     last_phase: Option<MatchPhase>,
     dropshot: DropshotHistory,
+    heatseeker: HeatseekerHistory,
 }
 
 impl GameStateEnricher {
@@ -230,6 +235,7 @@ impl GameStateEnricher {
             last_frame: None,
             last_phase: None,
             dropshot: DropshotHistory::default(),
+            heatseeker: HeatseekerHistory::default(),
         }
     }
 
@@ -271,6 +277,7 @@ impl GameStateEnricher {
             last_frame: None,
             last_phase: None,
             dropshot: DropshotHistory::default(),
+            heatseeker: HeatseekerHistory::default(),
         }
     }
 
@@ -555,6 +562,19 @@ impl GameStateEnricher {
         let dropshot = (self.arena.game_mode() == GameMode::Dropshot)
             .then(|| DropshotUpdate::new(packet, ball))
             .transpose()?;
+        let heatseeker = if let (GameMode::Heatseeker, Some(ball)) = (self.arena.game_mode(), ball)
+        {
+            let active_ticks = if packet.match_info.match_phase == MatchPhase::Active
+                && self.last_phase.is_some_and(phase_advances)
+            {
+                self.last_frame.map_or(0, |last| frame.saturating_sub(last))
+            } else {
+                0
+            };
+            Some(HeatseekerUpdate::new(packet, ball, active_ticks)?)
+        } else {
+            None
+        };
 
         Ok(UpdatePlan {
             players,
@@ -565,6 +585,7 @@ impl GameStateEnricher {
             ball,
             boost_pads,
             dropshot,
+            heatseeker,
             frame,
             phase: packet.match_info.match_phase,
         })
@@ -613,7 +634,10 @@ impl GameStateEnricher {
                 self.dropshot
                     .apply(&mut self.arena, update, before_probe, plan.phase)
             });
-        self.apply_ball_from_plan(plan.ball, dropshot_info);
+        let heatseeker_info = plan
+            .heatseeker
+            .map(|update| self.heatseeker.apply(update, plan.phase));
+        self.apply_ball_from_plan(plan.ball, dropshot_info, heatseeker_info);
         self.apply_boost_pads_from_plan(plan.boost_pads.as_deref());
         self.last_frame = Some(plan.frame);
         self.last_phase = Some(plan.phase);
@@ -701,6 +725,7 @@ impl GameStateEnricher {
     fn rebuild_arena(&mut self) {
         self.arena = Arena::new_with_config(self.arena_config.clone());
         self.dropshot = DropshotHistory::default();
+        self.heatseeker = HeatseekerHistory::default();
         self.players.clear();
         self.last_frame = None;
         self.last_phase = None;
@@ -846,6 +871,7 @@ impl GameStateEnricher {
         &mut self,
         ball: Option<&rlbot::flat::BallInfo>,
         dropshot_info: Option<DropshotInfo>,
+        heatseeker_info: Option<HeatseekerInfo>,
     ) {
         if ball.is_none() && dropshot_info.is_none() {
             return;
@@ -868,7 +894,8 @@ impl GameStateEnricher {
                     state.tick_count_since_kickoff.max(post_launch_tick);
             }
             if state.activation_state == ActivationState::Sleeping
-                && (launch_delay.is_some() || mode == GameMode::Snowday)
+                && (launch_delay.is_some()
+                    || matches!(mode, GameMode::Snowday | GameMode::Heatseeker))
                 && (moving || moved_puck)
             {
                 state.wake();
@@ -876,6 +903,9 @@ impl GameStateEnricher {
         }
         if let Some(info) = dropshot_info {
             state.ds_info = info;
+        }
+        if let Some(info) = heatseeker_info {
+            state.hs_info = info;
         }
         self.arena.set_ball_state(state);
     }
@@ -909,6 +939,7 @@ struct UpdatePlan<'a> {
     ball: Option<&'a rlbot::flat::BallInfo>,
     boost_pads: Option<Vec<BoostPadState>>,
     dropshot: Option<DropshotUpdate>,
+    heatseeker: Option<HeatseekerUpdate>,
     frame: u32,
     phase: MatchPhase,
 }

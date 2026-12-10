@@ -7,6 +7,7 @@
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- hoops
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- dropshot
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- snowday
+//! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- heatseeker
 //! ```
 //!
 //! This mirrors what a bot does each tick: build a [`MatchContext`] once,
@@ -20,9 +21,14 @@ use rlbot_rocketsim::{
     rlbot::flat::{
         BallInfo, BoostPadState, BoxShape, CollisionShape, CustomBot, CylinderShape, FieldInfo,
         GameMode as RlbotMode, GamePacket, MatchConfiguration, MatchPhase, Physics, PlayerClass,
-        PlayerConfiguration, PlayerInfo, PlayerLoadout, SphereShape, TileDamageLevel, Vector3,
+        PlayerConfiguration, PlayerInfo, PlayerLoadout, SphereShape, TileDamageLevel, Touch,
+        Vector3,
     },
-    rocketsim::{CarBodyConfig, consts::snowday::PUCK_HEIGHT, init_from_default},
+    rocketsim::{
+        CarBodyConfig,
+        consts::{TICK_TIME, heatseeker, snowday::PUCK_HEIGHT},
+        init_from_default,
+    },
     to_rlbot::car_to_player_info_with_history,
 };
 
@@ -80,6 +86,7 @@ fn packet_for_frame(
 ) -> GamePacket {
     let mut packet = GamePacket::default();
     packet.match_info.frame_num = frame;
+    packet.match_info.seconds_elapsed = frame as f32 * TICK_TIME;
     packet.match_info.match_phase = MatchPhase::Active;
     packet.match_info.world_gravity_z = -650.0;
     packet.players.push(player);
@@ -111,7 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("hoops") => RlbotMode::Hoops,
         Some("dropshot") => RlbotMode::Dropshot,
         Some("snowday") => RlbotMode::Snowday,
-        Some(_) => return Err("expected soccar, hoops, dropshot, or snowday".into()),
+        Some("heatseeker") => RlbotMode::Heatseeker,
+        Some(_) => return Err("expected soccar, hoops, dropshot, snowday, or heatseeker".into()),
     };
     init_from_default(true)?;
 
@@ -139,13 +147,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 2. One `update` per packet. The first packet restores authoritative
     //    state; the second also probes RocketSim once for contacts.
     for frame in 1..=2 {
-        let packet = packet_for_frame(
+        let mut packet = packet_for_frame(
             frame,
             octane_player(7),
             num_pads,
             num_tiles,
             ball_shape.clone(),
         );
+        if game_mode == RlbotMode::Heatseeker {
+            packet.balls[0].physics.velocity.y = 1_200.0;
+            packet.balls[0].target_speed =
+                heatseeker::INITIAL_TARGET_SPEED + heatseeker::TARGET_SPEED_INCREMENT;
+            packet.players[0].latest_touch = Some(Box::new(Touch {
+                game_seconds: TICK_TIME,
+                ..Touch::default()
+            }));
+        }
         let mappings = enricher.update(&packet)?;
         println!("frame {frame}: {mappings:?}");
     }
@@ -153,6 +170,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if num_tiles != 0 {
         let charge = enricher.ball_state().ds_info.charge_level;
         println!("RocketSim Dropshot charge level: {charge} (1=normal, 2=charged, 3=supercharged)");
+    }
+    if game_mode == RlbotMode::Heatseeker {
+        let info = enricher.ball_state().hs_info;
+        println!(
+            "Heatseeker target: Y direction {}, speed {} uu/s",
+            info.y_target_dir, info.cur_target_speed
+        );
     }
 
     // 3. Prefer the `player_id` lookup: packet slots may reorder, IDs do not.

@@ -3,7 +3,7 @@
 Convert between RLBot v5 packets and RocketSim state. This crate uses
 RocketSim 0.4 from the same workspace. The core `rocketsim` crate does not
 depend on this adapter or the RLBot client. The adapter supports standard
-Soccar, Hoops, Dropshot, and Snowday matches without mutators.
+Soccar, Hoops, Dropshot, Snowday, and Heatseeker matches without mutators.
 
 ## Enrich an incoming packet
 
@@ -62,6 +62,12 @@ load the Soccar collision meshes. Snowday uses the Soccar boost pads unless
 `Countdown`, or `Kickoff`, it also accepts the default Soccar sphere that
 RLBot can report as a placeholder. The arena still uses the puck.
 
+For Heatseeker, set `MatchConfiguration.game_mode` to `GameMode::Heatseeker`
+and load the Soccar collision meshes. RocketSim uses the Soccar pad layout by
+default and supplies infinite boost. The adapter imports RLBot's target speed.
+It infers the target goal from new touches and observed back-wall rebounds.
+The kickoff serve does not home until a car touches the ball.
+
 ## Export a car to RLBot
 
 - Use `CarInfoExt` or `ArenaExt` for a stateless conversion. A finite
@@ -88,6 +94,7 @@ cargo run --locked -p rlbot-rocketsim --example offline_enrichment
 cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- hoops
 cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- dropshot
 cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- snowday
+cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- heatseeker
 cargo run --locked -p rlbot-rocketsim --example rocketsim_to_rlbot
 cargo run --locked -p rlbot-rocketsim --example rlbot_to_rocketsim
 ```
@@ -95,9 +102,8 @@ cargo run --locked -p rlbot-rocketsim --example rlbot_to_rocketsim
 Run these commands from the RocketSim workspace root. Use the workspace's
 [`collision_meshes/` directory](../README.md#prepare-the-collision-meshes).
 
-- `offline_enrichment`: synthetic Soccar, Hoops, Dropshot, or Snowday packets
-  without a server.
-  The example shows how to update the arena, read wheel contacts on the
+- `offline_enrichment`: synthetic packets for each supported mode without a
+  server. The example shows how to update the arena, read wheel contacts on the
   second frame, look up a car by `player_id`, and export a car with history.
 - `rocketsim_to_rlbot`: export one locally simulated car with a `CarObserver`.
 - `rlbot_to_rocketsim`: live bot against an RLBot server. Needs the server;
@@ -114,6 +120,9 @@ Run these commands from the RocketSim workspace root. Use the workspace's
   the adapter keeps RocketSim's estimate. A new arena starts with undamaged
   tiles. The adapter cannot recover damage from missed frames or the exact
   force within a charge level.
+- RLBot does not send the Heatseeker target goal or the speedup timer. The
+  adapter estimates both from packet history. If you join during play, it
+  needs a touch on the ball to infer the target and may miss earlier rebounds.
 - RLBot `AirState` is not wheel-contact data. Ground and wheel contacts are
   calculated by RocketSim from the car's physics.
 - RLBot's `dodge_timeout` cannot be converted exactly into RocketSim's

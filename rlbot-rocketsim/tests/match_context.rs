@@ -5,7 +5,7 @@ use rlbot_rocketsim::{
     rlbot::flat::{
         BoostPad, BoostPadState, BoxShape, CollisionShape, CustomBot, CylinderShape, FieldInfo,
         GameMode, GamePacket, MatchConfiguration, MatchPhase, Physics, PlayerClass,
-        PlayerConfiguration, PlayerInfo, PlayerLoadout, SphereShape, Vector3,
+        PlayerConfiguration, PlayerInfo, PlayerLoadout, SphereShape, Touch, Vector3,
     },
     rocketsim::{CarBodyConfig, GameMode as SimMode, consts},
 };
@@ -426,14 +426,156 @@ fn snowday_rejects_incompatible_shape_or_dimensions_without_mutating_state() {
     assert_eq!(enricher.ball_state().phys.pos.z, 200.0);
 }
 
+fn heatseeker_enricher() -> GameStateEnricher {
+    support::init_meshes();
+    let mut config = match_config(29);
+    config.game_mode = GameMode::Heatseeker;
+    let mut orange = config.player_configurations[0].clone();
+    orange.team = 1;
+    orange.player_id = 8;
+    config.player_configurations.push(orange);
+    let context = MatchContext::new(&config, &FieldInfo::default()).unwrap();
+    GameStateEnricher::from_match_context(context)
+}
+
+fn heatseeker_packet() -> GamePacket {
+    let mut packet = valid_packet(1_200);
+    packet.match_info.seconds_elapsed = 10.0;
+    packet.players[0].physics.location.y = -2_000.0;
+    let mut orange = packet.players[0].clone();
+    orange.team = 1;
+    orange.player_id = 8;
+    orange.physics.location.y = 2_000.0;
+    packet.players.push(orange);
+    packet.balls[0].physics.location.z = 320.0;
+    packet.balls[0].physics.velocity.y = 1_200.0;
+    packet.balls[0].target_speed = 2_985.0;
+    packet.boost_pads = vec![
+        BoostPadState {
+            is_active: true,
+            timer: 0.0
+        };
+        34
+    ];
+    packet
+}
+
+fn advance_heatseeker_packet(packet: &mut GamePacket, ticks: u32) {
+    packet.match_info.frame_num += ticks;
+    packet.match_info.seconds_elapsed += ticks as f32 * consts::TICK_TIME;
+}
+
+fn ball_touch(game_seconds: f32, ball_index: u32) -> Option<Box<Touch>> {
+    Some(Box::new(Touch {
+        game_seconds,
+        ball_index,
+        ..Touch::default()
+    }))
+}
+
+#[test]
+fn heatseeker_uses_touch_and_observed_rebound_for_homing() {
+    let mut enricher = heatseeker_enricher();
+    let mut packet = heatseeker_packet();
+    packet.players[0].latest_touch = ball_touch(9.75, 0);
+    packet.players[1].latest_touch = ball_touch(9.9, 1);
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.arena().game_mode(), SimMode::Heatseeker);
+    assert_eq!(enricher.arena().mutator_config().boost_used_per_second, 0.0);
+    let ball = enricher.ball_state();
+    assert_eq!(ball.hs_info.y_target_dir, 1);
+    assert_eq!(ball.hs_info.cur_target_speed, 2_985.0);
+    assert_eq!(ball.hs_info.time_since_hit, 0.25);
+    assert_eq!(ball.phys.vel.y, 1_200.0);
+    let mut prediction = enricher.arena().clone();
+    prediction.step_tick();
+    assert!(prediction.get_ball_state().phys.vel.y > 1_600.0);
+
+    advance_heatseeker_packet(&mut packet, 1);
+    packet.balls[0].physics.location.y = 5_000.0;
+    packet.balls[0].physics.velocity.y = -1_400.0;
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.ball_state().hs_info.y_target_dir, -1);
+
+    // The old touch stays in the packet after the rebound and after a slot change.
+    advance_heatseeker_packet(&mut packet, 4);
+    packet.players.swap(0, 1);
+    packet.balls[0].physics.location.y = 4_300.0;
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.ball_state().hs_info.y_target_dir, -1);
+    assert_eq!(enricher.arena().tick_count(), 2);
+
+    advance_heatseeker_packet(&mut packet, 1);
+    packet.players[1].latest_touch = ball_touch(packet.match_info.seconds_elapsed, 0);
+    packet.balls[0].physics.location.y = 3_000.0;
+    packet.balls[0].physics.velocity.y = 900.0;
+    enricher.update(&packet).unwrap();
+    let info = enricher.ball_state().hs_info;
+    assert_eq!(info.y_target_dir, 1);
+    assert!((info.time_since_hit - 0.30).abs() < 0.001);
+
+    advance_heatseeker_packet(&mut packet, 120);
+    packet.players[0].latest_touch = ball_touch(packet.match_info.seconds_elapsed - 0.125, 0);
+    packet.balls[0].target_speed = -1.0;
+    assert_eq!(
+        enricher.update(&packet),
+        Err(EnrichmentError::HeatseekerTargetSpeed { speed: -1.0 })
+    );
+    assert_eq!(enricher.arena().tick_count(), 3);
+    assert_eq!(enricher.ball_state().hs_info.y_target_dir, 1);
+    packet.balls[0].target_speed = 3_070.0;
+    enricher.update(&packet).unwrap();
+    let info = enricher.ball_state().hs_info;
+    assert_eq!(info.y_target_dir, -1);
+    assert_eq!(info.cur_target_speed, 3_070.0);
+    assert_eq!(info.time_since_hit, 0.125);
+    assert_eq!(enricher.arena().tick_count(), 4);
+}
+
+#[test]
+fn heatseeker_kickoff_imports_the_serve_without_homing() {
+    let mut enricher = heatseeker_enricher();
+    let mut packet = heatseeker_packet();
+    packet.players[0].latest_touch = ball_touch(9.75, 0);
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.ball_state().hs_info.y_target_dir, 1);
+
+    advance_heatseeker_packet(&mut packet, 1);
+    packet.match_info.match_phase = MatchPhase::Countdown;
+    packet.balls[0].physics.location.y = -2_220.0;
+    packet.balls[0].physics.velocity = Vector3::default();
+    packet.balls[0].target_speed = 2_900.0;
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.arena().tick_count(), 0);
+    assert_eq!(enricher.ball_state().hs_info.y_target_dir, 0);
+
+    enricher.arena_mut().sleep_ball();
+    advance_heatseeker_packet(&mut packet, 1);
+    packet.match_info.match_phase = MatchPhase::Kickoff;
+    packet.balls[0].physics.velocity.z = 650.0;
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.ball_state().hs_info.y_target_dir, 0);
+    let mut prediction = enricher.arena().clone();
+    prediction.step_tick();
+    let ball = prediction.get_ball_state();
+    assert!(ball.phys.pos.z > 320.0);
+    assert!(ball.phys.vel.length() < 700.0);
+
+    advance_heatseeker_packet(&mut packet, 1);
+    packet.match_info.match_phase = MatchPhase::Active;
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.ball_state().hs_info.y_target_dir, 0);
+
+    advance_heatseeker_packet(&mut packet, 1);
+    packet.players[1].latest_touch = ball_touch(packet.match_info.seconds_elapsed, 0);
+    packet.balls[0].target_speed = 2_985.0;
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.ball_state().hs_info.y_target_dir, -1);
+}
+
 #[test]
 fn rejects_unsupported_modes() {
-    for mode in [
-        GameMode::Rumble,
-        GameMode::Heatseeker,
-        GameMode::Gridiron,
-        GameMode::Knockout,
-    ] {
+    for mode in [GameMode::Rumble, GameMode::Gridiron, GameMode::Knockout] {
         let mut config = match_config(29);
         config.game_mode = mode;
         assert_eq!(

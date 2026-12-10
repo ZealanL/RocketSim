@@ -1,7 +1,7 @@
 use rlbot::flat::{BallInfo, GamePacket, MatchPhase, TileDamageLevel};
 use rocketsim::{Arena, DropshotInfo, TileDamageState, TileStates, consts::dropshot};
 
-use crate::EnrichmentError;
+use crate::{EnrichmentError, common::latest_ball_touch};
 
 const TILE_COUNT: usize = 2 * dropshot::NUM_TILES_PER_TEAM;
 
@@ -48,28 +48,10 @@ impl DropshotUpdate {
             Some(level @ 0..=2) => Some(level as u8 + 1),
             Some(level) => return Err(EnrichmentError::DropshotCharge { level }),
         };
-        let touch = packet
-            .players
-            .iter()
-            .filter_map(|player| {
-                let touch = player.latest_touch.as_deref()?;
-                (touch.ball_index == 0 && touch.game_seconds.is_finite())
-                    .then_some((touch.game_seconds, if player.team == 0 { 1 } else { -1 }))
-            })
-            .reduce(|a, b| {
-                if a.0 > b.0 {
-                    a
-                } else if a.0 < b.0 || a.1 == b.1 {
-                    b
-                } else {
-                    // The packet does not order simultaneous touches by opposing teams.
-                    (a.0, 0)
-                }
-            });
         Ok(Self {
             tiles: tile_states_from_rlbot(&packet.tiles)?,
             charge,
-            touch,
+            touch: latest_ball_touch(&packet.players),
         })
     }
 }
