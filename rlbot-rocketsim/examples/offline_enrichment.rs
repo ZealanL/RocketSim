@@ -4,6 +4,7 @@
 //!
 //! ```sh
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment
+//! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- hoops
 //! ```
 //!
 //! This mirrors what a bot does each tick: build a [`MatchContext`] once,
@@ -68,7 +69,12 @@ fn octane_player(player_id: i32) -> PlayerInfo {
     }
 }
 
-fn packet_for_frame(frame: u32, player: PlayerInfo, num_pads: usize) -> GamePacket {
+fn packet_for_frame(
+    frame: u32,
+    player: PlayerInfo,
+    num_pads: usize,
+    ball_diameter: f32,
+) -> GamePacket {
     let mut packet = GamePacket::default();
     packet.match_info.frame_num = frame;
     packet.match_info.match_phase = MatchPhase::Active;
@@ -76,7 +82,9 @@ fn packet_for_frame(frame: u32, player: PlayerInfo, num_pads: usize) -> GamePack
     packet.players.push(player);
     packet.balls.push(BallInfo {
         physics: Physics::default(),
-        shape: CollisionShape::SphereShape(Box::new(SphereShape { diameter: 182.0 })),
+        shape: CollisionShape::SphereShape(Box::new(SphereShape {
+            diameter: ball_diameter,
+        })),
         charge_level: -1,
         target_speed: 0.0,
     });
@@ -90,22 +98,29 @@ fn packet_for_frame(frame: u32, player: PlayerInfo, num_pads: usize) -> GamePack
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let game_mode = match std::env::args().nth(1).as_deref() {
+        None | Some("soccar") => RlbotMode::Soccar,
+        Some("hoops") => RlbotMode::Hoops,
+        Some(_) => return Err("expected soccar or hoops".into()),
+    };
     init_from_default(true)?;
 
     // 1. Static setup once per match.
     let match_config = MatchConfiguration {
-        game_mode: RlbotMode::Soccar,
+        game_mode,
         player_configurations: vec![octane_config(7)],
         ..MatchConfiguration::default()
     };
     let context = MatchContext::new(&match_config, &FieldInfo::default())?;
     let mut enricher = GameStateEnricher::from_match_context(context);
     let num_pads = enricher.arena().num_boost_pads();
+    let ball_diameter = enricher.arena().mutator_config().ball_radius * 2.0;
+    println!("{game_mode:?}: {num_pads} boost pads");
 
     // 2. One `update` per packet. The first packet restores authoritative
     //    state; the second also probes RocketSim once for contacts.
     for frame in 1..=2 {
-        let packet = packet_for_frame(frame, octane_player(7), num_pads);
+        let packet = packet_for_frame(frame, octane_player(7), num_pads, ball_diameter);
         let mappings = enricher.update(&packet)?;
         println!("frame {frame}: {mappings:?}");
     }

@@ -10,15 +10,14 @@ use crate::{
     common::vector3_from_rlbot,
 };
 
-/// Static match setup shared by every packet in a Soccar game.
+/// Static match setup shared by every packet in a Soccar or Hoops game.
 ///
 /// Built once from [`MatchConfiguration`] (game mode + players) and
 /// [`FieldInfo`] (boost-pad layout). The enricher clones it into an
 /// [`Arena`]. Each packet must contain only configured participants, with
 /// matching teams and hitboxes. Its pad count must match the arena.
 ///
-/// Currently only Soccar is supported; anything else returns
-/// [`MatchContextError::UnsupportedGameMode`].
+/// Other game modes return [`MatchContextError::UnsupportedGameMode`].
 ///
 /// # Example
 ///
@@ -52,8 +51,7 @@ struct ConfiguredPlayer {
 /// actionable when a lobby changes cars mid-session.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum MatchContextError {
-    /// Only `Soccar` is supported. Fails fast in [`MatchContext::new`] so a
-    /// Dropshot/Rumble lobby never silently enriches with the wrong physics.
+    /// The game mode is not Soccar or Hoops.
     #[error("unsupported RLBot game mode {0:?}")]
     UnsupportedGameMode(RlbotGameMode),
     /// The loadout names a car ID with no known hitbox family. See
@@ -96,11 +94,10 @@ pub enum MatchContextError {
 impl MatchContext {
     /// Snapshots the arena config and per-player bodies for a match.
     ///
-    /// Empty `FieldInfo.boost_pads` keeps the default Soccar pads; otherwise
-    /// each pad's position and `is_full_boost` flag becomes a RocketSim
-    /// [`BoostPadConfig`]. Duplicate
-    /// `player_id`s and unknown car product IDs fail here instead of at the
-    /// first packet.
+    /// Empty `FieldInfo.boost_pads` uses the selected mode's default layout.
+    /// Otherwise, the position and `is_full_boost` flag of each pad define a
+    /// RocketSim [`BoostPadConfig`].
+    /// Duplicate `player_id`s and unknown car product IDs return an error.
     ///
     /// Humans (no loadout) resolve their hitbox from the first packet they
     /// appear in; bots resolve it now from their product ID.
@@ -146,6 +143,11 @@ impl MatchContext {
     ///
     /// [`GameStateEnricher`](crate::GameStateEnricher) uses this when you create
     /// an enricher from a match context.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the selected mode's collision meshes are not loaded or the
+    /// arena configuration is invalid.
     #[must_use]
     pub fn create_arena(&self) -> Arena {
         Arena::new_with_config(self.arena_config.clone())
@@ -227,6 +229,7 @@ fn player_loadout(player_class: &PlayerClass) -> Option<&PlayerLoadout> {
 fn game_mode_from_rlbot(mode: RlbotGameMode) -> Result<GameMode, MatchContextError> {
     match mode {
         RlbotGameMode::Soccar => Ok(GameMode::Soccar),
+        RlbotGameMode::Hoops => Ok(GameMode::Hoops),
         _ => Err(MatchContextError::UnsupportedGameMode(mode)),
     }
 }

@@ -4,10 +4,10 @@ use rlbot_rocketsim::{
     EnrichmentError, GameStateEnricher, MatchContext, MatchContextError,
     rlbot::flat::{
         BoostPad, BoostPadState, BoxShape, CollisionShape, CustomBot, FieldInfo, GameMode,
-        GamePacket, MatchConfiguration, Physics, PlayerClass, PlayerConfiguration, PlayerInfo,
-        PlayerLoadout, SphereShape, Vector3,
+        GamePacket, MatchConfiguration, MatchPhase, Physics, PlayerClass, PlayerConfiguration,
+        PlayerInfo, PlayerLoadout, SphereShape, Vector3,
     },
-    rocketsim::CarBodyConfig,
+    rocketsim::{CarBodyConfig, GameMode as SimMode, consts},
 };
 
 fn match_config(car_id: u32) -> MatchConfiguration {
@@ -224,11 +224,103 @@ fn builds_match_from_config_field_and_packet_data() {
     assert_eq!(enricher.arena().get_boost_pad_config(0).pos.x, 100.0);
 }
 
+fn hoops_enricher() -> GameStateEnricher {
+    support::init_meshes();
+    let mut config = match_config(29);
+    config.game_mode = GameMode::Hoops;
+    let context = MatchContext::new(&config, &FieldInfo::default()).unwrap();
+    GameStateEnricher::from_match_context(context)
+}
+
+fn hoops_packet(frame: u32, diameter: f32) -> GamePacket {
+    let mut packet = valid_packet(frame);
+    packet.players[0].physics.location.y = -2_000.0;
+    packet.balls[0].shape = CollisionShape::SphereShape(Box::new(SphereShape { diameter }));
+    packet.balls[0].physics.location.z = consts::ball::REST_Z;
+    packet.boost_pads = vec![
+        BoostPadState {
+            is_active: true,
+            timer: 0.0
+        };
+        20
+    ];
+    packet
+}
+
 #[test]
-fn rejects_non_soccar_modes() {
+fn hoops_context_uses_hoops_pads_ball_and_goals() {
+    let mut enricher = hoops_enricher();
+    let arena = enricher.arena();
+    assert_eq!(arena.game_mode(), SimMode::Hoops);
+    assert_eq!(arena.num_boost_pads(), 20);
+
+    let mut packet = hoops_packet(1, 196.76);
+    packet.boost_pads[0] = BoostPadState {
+        is_active: false,
+        timer: 2.0,
+    };
+    packet.boost_pads[2] = packet.boost_pads[0];
+    packet.balls[0].physics.location = Vector3 {
+        x: 0.0,
+        y: 3_100.0,
+        z: 400.0,
+    };
+    enricher.update(&packet).unwrap();
+    assert!(!enricher.arena().is_ball_scored());
+    assert_eq!(enricher.arena().get_boost_pad_state(0).cooldown, 8.0);
+    assert_eq!(enricher.arena().get_boost_pad_state(2).cooldown, 2.0);
+
+    let mut packet = hoops_packet(2, 192.7662);
+    packet.balls[0].physics.location = Vector3 {
+        x: 0.0,
+        y: 3_100.0,
+        z: 250.0,
+    };
+    enricher.update(&packet).unwrap();
+    assert!(enricher.arena().is_ball_scored());
+    assert_eq!(enricher.arena().get_boost_pad_state(0).cooldown, 0.0);
+
+    assert!(matches!(
+        enricher.update(&hoops_packet(3, 182.5)),
+        Err(EnrichmentError::BallSize { actual: 182.5, .. })
+    ));
+    assert_eq!(enricher.arena().tick_count(), 1);
+    assert!(enricher.arena().is_ball_scored());
+}
+
+#[test]
+fn hoops_uses_packet_launch_instead_of_starting_a_local_kickoff() {
+    let mut enricher = hoops_enricher();
+    let mut packet = hoops_packet(29, 196.76);
+    packet.match_info.match_phase = MatchPhase::Countdown;
+    enricher.update(&packet).unwrap();
+
+    // Step a prediction past the native launch delay without a launch packet.
+    let mut prediction = enricher.arena().clone();
+    for _ in 0..40 {
+        prediction.step_tick();
+        assert!(prediction.get_ball_state().phys.vel.z < 50.0);
+    }
+    assert_eq!(enricher.arena().tick_count(), 0);
+
+    enricher.arena_mut().sleep_ball();
+    packet.match_info.frame_num = 33;
+    packet.match_info.match_phase = MatchPhase::Kickoff;
+    packet.balls[0].physics.location.z = 106.0;
+    packet.balls[0].physics.velocity.z = 1_000.0;
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.arena().tick_count(), 1);
+    assert_eq!(enricher.ball_state().phys.vel.z, 1_000.0);
+
+    let mut prediction = enricher.arena().clone();
+    prediction.step_tick();
+    assert!(prediction.get_ball_state().phys.pos.z > 106.0);
+}
+
+#[test]
+fn rejects_unsupported_modes() {
     for mode in [
         GameMode::Rumble,
-        GameMode::Hoops,
         GameMode::Dropshot,
         GameMode::Snowday,
         GameMode::Heatseeker,

@@ -2,7 +2,8 @@
 
 Convert between RLBot v5 packets and RocketSim state. This crate uses
 RocketSim 0.4 from the same workspace. The core `rocketsim` crate does not
-depend on this adapter or the RLBot client.
+depend on this adapter or the RLBot client. The adapter supports standard
+Soccar and Hoops matches without mutators.
 
 ## Enrich an incoming packet
 
@@ -32,6 +33,14 @@ Adding or removing a participant does not reset the remaining participants'
 history. A packet slot or arena index can change. Use the participant ID to
 track a car across packets.
 
+For Hoops, set `MatchConfiguration.game_mode` to `GameMode::Hoops` and load
+RocketSim's Hoops collision meshes before you create the enricher. RocketSim
+provides the arena geometry and scoring rules. The adapter uses the boost pads
+in `FieldInfo`. If the list is empty, it uses RocketSim's 20 Hoops pads.
+The adapter accepts the RocketSim collision diameter (about 192.77 uu) and the
+[RLBot guide's nominal diameter](https://wiki.rlbot.org/v5/botmaking/hoops/#ball)
+(196.76 uu). Both use the same RocketSim collision geometry.
+
 ## Export a car to RLBot
 
 - Use `CarInfoExt` or `ArenaExt` for a stateless conversion. A finite
@@ -55,6 +64,7 @@ instead of emitting the old pose as a live car. Export again on the next tick.
 
 ```sh
 cargo run --locked -p rlbot-rocketsim --example offline_enrichment
+cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- hoops
 cargo run --locked -p rlbot-rocketsim --example rocketsim_to_rlbot
 cargo run --locked -p rlbot-rocketsim --example rlbot_to_rocketsim
 ```
@@ -62,9 +72,9 @@ cargo run --locked -p rlbot-rocketsim --example rlbot_to_rocketsim
 Run these commands from the RocketSim workspace root. Use the workspace's
 [`collision_meshes/` directory](../README.md#prepare-the-collision-meshes).
 
-- `offline_enrichment`: synthetic Soccar packets without a server. Shows the
-  per-tick `update` loop, why contacts appear on the second frame, the
-  `player_id` lookup, and the history-aware trip back to RLBot.
+- `offline_enrichment`: synthetic Soccar or Hoops packets without a server.
+  The example shows how to update the arena, read wheel contacts on the
+  second frame, look up a car by `player_id`, and export a car with history.
 - `rocketsim_to_rlbot`: export one locally simulated car with a `CarObserver`.
 - `rlbot_to_rocketsim`: live bot against an RLBot server. Needs the server;
   start with `offline_enrichment` otherwise.
@@ -73,6 +83,9 @@ Run these commands from the RocketSim workspace root. Use the workspace's
 
 - RocketSim supports one ball. Context-backed enrichment rejects packets with
   zero or multiple balls.
+- Hoops packets contain ball motion but no kickoff launch timer. The adapter
+  imports the launch when RLBot reports it. A prediction from a packet before
+  the launch does not schedule its own launch.
 - RLBot `AirState` is not wheel-contact data. Ground and wheel contacts are
   calculated by RocketSim from the car's physics.
 - RLBot's `dodge_timeout` cannot be converted exactly into RocketSim's

@@ -36,7 +36,7 @@
 //! }
 //! ```
 //!
-//! For real Soccar matches, build the enricher with
+//! For Soccar or Hoops matches, build the enricher with
 //! [`GameStateEnricher::from_match_context`] so bodies, boost pads, and the
 //! arena come from [`MatchContext`]. For bots that must
 //! survive reordered packets, look cars up with
@@ -45,8 +45,8 @@
 use glam::Vec3A;
 use rlbot::flat::{AirState, CollisionShape, GamePacket, MatchPhase, PlayerInfo};
 use rocketsim::{
-    Arena, ArenaConfig, ArenaState, BallState, BoostPadState, CarBodyConfig, CarControls, CarState,
-    GameMode, Team, consts,
+    ActivationState, Arena, ArenaConfig, ArenaState, BallState, BoostPadState, CarBodyConfig,
+    CarControls, CarState, GameMode, Team, consts,
 };
 use thiserror::Error;
 
@@ -55,6 +55,12 @@ use crate::{
     match_context::{MatchContext, MatchContextError},
     to_rlbot::CarConversionHistory,
 };
+
+// The RLBot Hoops guide lists a radius of 98.38 uu:
+// https://wiki.rlbot.org/v5/botmaking/hoops/
+const HOOPS_NOMINAL_BALL_DIAMETER: f32 = 2.0 * 98.38;
+const HOOPS_POST_LAUNCH_TICK: u64 =
+    (consts::ball::HOOPS_LAUNCH_DELAY / consts::TICK_TIME).ceil() as u64 + 1;
 
 /// Maps one `GamePacket.players` slot to its RocketSim car.
 ///
@@ -113,7 +119,7 @@ pub enum EnrichmentError {
     /// Example: a sphere ball in Snowday mode, or a puck outside Snowday.
     #[error("RLBot ball shape {shape} is incompatible with RocketSim mode {mode:?}")]
     BallShape { shape: &'static str, mode: GameMode },
-    /// The sphere diameter differs from the arena's ball by more than 1 uu.
+    /// The sphere diameter does not match an accepted diameter within 1 uu.
     #[error("RLBot ball diameter {actual} does not match RocketSim diameter {expected}")]
     BallSize { actual: f32, expected: f32 },
 }
@@ -209,9 +215,14 @@ impl GameStateEnricher {
     /// Creates an enricher from static match data (game mode, boost pads,
     /// configured bodies).
     ///
-    /// This is the recommended path for Soccar bots: the arena, pad layout,
-    /// and per-player hitboxes all come from [`MatchContext`], and later
-    /// packets are validated against that configuration.
+    /// Use this constructor for Soccar or Hoops matches. The context sets the
+    /// arena, pad layout, and hitboxes. The enricher checks packets against
+    /// this configuration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the selected mode's collision meshes are not loaded or the
+    /// arena configuration is invalid.
     ///
     /// # Example
     ///
@@ -268,6 +279,10 @@ impl GameStateEnricher {
 
     /// Borrows the enriched ball. Without a [`MatchContext`], an empty
     /// `GamePacket.balls` list leaves a previous ball untouched.
+    ///
+    /// An imported Hoops ball uses the packet's kickoff motion. The packet
+    /// does not contain a launch timer, so the state does not schedule a local
+    /// kickoff launch when you step a copy of the arena.
     #[must_use]
     pub const fn ball_state(&self) -> &BallState {
         self.arena.get_ball_state()
@@ -585,13 +600,17 @@ impl GameStateEnricher {
             }
             (CollisionShape::SphereShape(shape), _) => {
                 let expected = self.arena.mutator_config().ball_radius * 2.0;
-                if (shape.diameter - expected).abs() > 1.0 {
+                let matches_collision_diameter = (shape.diameter - expected).abs() <= 1.0;
+                let matches_hoops_nominal_diameter = mode == GameMode::Hoops
+                    && expected == consts::ball::get_radius(GameMode::Hoops) * 2.0
+                    && (shape.diameter - HOOPS_NOMINAL_BALL_DIAMETER).abs() <= 1.0;
+                if matches_collision_diameter || matches_hoops_nominal_diameter {
+                    Ok(())
+                } else {
                     Err(EnrichmentError::BallSize {
                         actual: shape.diameter,
                         expected,
                     })
-                } else {
-                    Ok(())
                 }
             }
             (CollisionShape::CylinderShape(_), GameMode::Snowday) => Ok(()),
@@ -754,6 +773,16 @@ impl GameStateEnricher {
         };
         let mut state = *self.arena.get_ball_state();
         apply_ball(ball, &mut state);
+        if self.arena.game_mode() == GameMode::Hoops {
+            // Probe ticks are not kickoff ticks. Only RLBot supplies the launch motion.
+            state.tick_count_since_kickoff =
+                state.tick_count_since_kickoff.max(HOOPS_POST_LAUNCH_TICK);
+            if state.activation_state == ActivationState::Sleeping
+                && (state.phys.vel != Vec3A::ZERO || state.phys.ang_vel != Vec3A::ZERO)
+            {
+                state.wake();
+            }
+        }
         self.arena.set_ball_state(state);
     }
 
