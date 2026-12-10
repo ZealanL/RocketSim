@@ -36,7 +36,7 @@
 //! }
 //! ```
 //!
-//! For Soccar, Hoops, or Dropshot matches, build the enricher with
+//! For supported matches, build the enricher with
 //! [`GameStateEnricher::from_match_context`] so bodies, boost pads, and the
 //! arena come from [`MatchContext`]. For bots that must
 //! survive reordered packets, look cars up with
@@ -126,12 +126,15 @@ pub enum EnrichmentError {
     /// enrichment tolerates an empty `balls` list and keeps the ball's motion.
     #[error("expected exactly one RLBot ball, got {count}")]
     BallCount { count: usize },
-    /// Example: a sphere ball in Snowday mode, or a puck outside Snowday.
+    /// The ball shape does not match the selected mode.
     #[error("RLBot ball shape {shape} is incompatible with RocketSim mode {mode:?}")]
     BallShape { shape: &'static str, mode: GameMode },
-    /// The sphere diameter does not match an accepted diameter within 1 uu.
+    /// The sphere or puck diameter does not match an accepted diameter within 1 uu.
     #[error("RLBot ball diameter {actual} does not match RocketSim diameter {expected}")]
     BallSize { actual: f32, expected: f32 },
+    /// The Snowday puck height does not match the RocketSim height within 1 uu.
+    #[error("RLBot puck height {actual} does not match RocketSim height {expected}")]
+    PuckHeight { actual: f32, expected: f32 },
     /// A nonempty Dropshot tile list does not describe the full arena.
     #[error("packet has {actual} Dropshot tiles but the RocketSim arena has {expected}")]
     DropshotTileCount { actual: usize, expected: usize },
@@ -233,9 +236,9 @@ impl GameStateEnricher {
     /// Creates an enricher from static match data (game mode, boost pads,
     /// configured bodies).
     ///
-    /// Use this constructor for Soccar, Hoops, or Dropshot matches. The context
-    /// sets the arena, pad layout, and hitboxes. The enricher checks packets against
-    /// this configuration.
+    /// Use this constructor for supported matches. The context sets the arena,
+    /// pad layout, and hitboxes. The enricher checks packets against this
+    /// configuration.
     ///
     /// # Panics
     ///
@@ -453,7 +456,7 @@ impl GameStateEnricher {
     ) -> Result<UpdatePlan<'a>, EnrichmentError> {
         let ball = match packet.balls.as_slice() {
             [ball] => {
-                self.validate_ball_shape(ball)?;
+                self.validate_ball_shape(ball, packet.match_info.match_phase)?;
                 Some(ball)
             }
             [] if self.match_context.is_none() => None,
@@ -625,18 +628,33 @@ impl GameStateEnricher {
             .collect()
     }
 
-    fn validate_ball_shape(&self, ball: &rlbot::flat::BallInfo) -> Result<(), EnrichmentError> {
+    fn validate_ball_shape(
+        &self,
+        ball: &rlbot::flat::BallInfo,
+        phase: MatchPhase,
+    ) -> Result<(), EnrichmentError> {
         let mode = self.arena.game_mode();
+        let expected = self.arena.mutator_config().ball_radius * 2.0;
+        let matches_dimension = |actual: f32, expected: f32| (actual - expected).abs() <= 1.0;
         match (&ball.shape, mode) {
-            (CollisionShape::SphereShape(_), GameMode::Snowday) => {
-                Err(EnrichmentError::BallShape {
-                    shape: "sphere",
-                    mode,
-                })
+            (CollisionShape::SphereShape(shape), GameMode::Snowday) => {
+                // RLBot can report the default sphere before it reports the puck.
+                let default_diameter = consts::ball::get_radius(GameMode::Soccar) * 2.0;
+                if matches!(
+                    phase,
+                    MatchPhase::Inactive | MatchPhase::Countdown | MatchPhase::Kickoff
+                ) && matches_dimension(shape.diameter, default_diameter)
+                {
+                    Ok(())
+                } else {
+                    Err(EnrichmentError::BallShape {
+                        shape: "sphere",
+                        mode,
+                    })
+                }
             }
             (CollisionShape::SphereShape(shape), _) => {
-                let expected = self.arena.mutator_config().ball_radius * 2.0;
-                let matches_collision_diameter = (shape.diameter - expected).abs() <= 1.0;
+                let matches_collision_diameter = matches_dimension(shape.diameter, expected);
                 let nominal_diameter = match mode {
                     GameMode::Hoops => Some(HOOPS_NOMINAL_BALL_DIAMETER),
                     GameMode::Dropshot => Some(DROPSHOT_NOMINAL_BALL_DIAMETER),
@@ -644,7 +662,7 @@ impl GameStateEnricher {
                 };
                 let matches_nominal_diameter = expected == consts::ball::get_radius(mode) * 2.0
                     && nominal_diameter
-                        .is_some_and(|nominal| (shape.diameter - nominal).abs() <= 1.0);
+                        .is_some_and(|nominal| matches_dimension(shape.diameter, nominal));
                 if matches_collision_diameter || matches_nominal_diameter {
                     Ok(())
                 } else {
@@ -654,7 +672,22 @@ impl GameStateEnricher {
                     })
                 }
             }
-            (CollisionShape::CylinderShape(_), GameMode::Snowday) => Ok(()),
+            (CollisionShape::CylinderShape(shape), GameMode::Snowday) => {
+                let expected_height = consts::snowday::PUCK_HEIGHT;
+                if !matches_dimension(shape.diameter, expected) {
+                    Err(EnrichmentError::BallSize {
+                        actual: shape.diameter,
+                        expected,
+                    })
+                } else if !matches_dimension(shape.height, expected_height) {
+                    Err(EnrichmentError::PuckHeight {
+                        actual: shape.height,
+                        expected: expected_height,
+                    })
+                } else {
+                    Ok(())
+                }
+            }
             (CollisionShape::CylinderShape(_), _) => Err(EnrichmentError::BallShape {
                 shape: "cylinder",
                 mode,
@@ -819,18 +852,26 @@ impl GameStateEnricher {
         }
         let mut state = *self.arena.get_ball_state();
         if let Some(ball) = ball {
-            state.phys = physics_from_rlbot(ball.physics);
+            let mode = self.arena.game_mode();
+            let launch_delay = ball_launch_delay(mode);
+            let phys = physics_from_rlbot(ball.physics);
+            let moving = phys.vel != Vec3A::ZERO || phys.ang_vel != Vec3A::ZERO;
+            // A kickoff can move a stationary puck. Ignore sub-unit rounding.
+            let moved_puck =
+                mode == GameMode::Snowday && phys.pos.distance_squared(state.phys.pos) > 1.0;
+            state.phys = phys;
             state.hs_info.cur_target_speed = ball.target_speed;
-            if let Some(delay) = ball_launch_delay(self.arena.game_mode()) {
+            if let Some(delay) = launch_delay {
                 // Probe ticks are not kickoff ticks. Only RLBot supplies the launch motion.
                 let post_launch_tick = (delay / consts::TICK_TIME).ceil() as u64 + 1;
                 state.tick_count_since_kickoff =
                     state.tick_count_since_kickoff.max(post_launch_tick);
-                if state.activation_state == ActivationState::Sleeping
-                    && (state.phys.vel != Vec3A::ZERO || state.phys.ang_vel != Vec3A::ZERO)
-                {
-                    state.wake();
-                }
+            }
+            if state.activation_state == ActivationState::Sleeping
+                && (launch_delay.is_some() || mode == GameMode::Snowday)
+                && (moving || moved_puck)
+            {
+                state.wake();
             }
         }
         if let Some(info) = dropshot_info {

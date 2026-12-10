@@ -51,7 +51,7 @@ struct ConfiguredPlayer {
 /// actionable when a lobby changes cars mid-session.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum MatchContextError {
-    /// The game mode is not Soccar, Hoops, or Dropshot.
+    /// The game mode is not Soccar, Hoops, Dropshot, or Snowday.
     #[error("unsupported RLBot game mode {0:?}")]
     UnsupportedGameMode(RlbotGameMode),
     /// The loadout names a car ID with no known hitbox family. See
@@ -231,6 +231,7 @@ fn game_mode_from_rlbot(mode: RlbotGameMode) -> Result<GameMode, MatchContextErr
         RlbotGameMode::Soccar => Ok(GameMode::Soccar),
         RlbotGameMode::Hoops => Ok(GameMode::Hoops),
         RlbotGameMode::Dropshot => Ok(GameMode::Dropshot),
+        RlbotGameMode::Snowday => Ok(GameMode::Snowday),
         _ => Err(MatchContextError::UnsupportedGameMode(mode)),
     }
 }

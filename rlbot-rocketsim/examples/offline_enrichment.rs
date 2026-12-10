@@ -6,6 +6,7 @@
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- hoops
 //! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- dropshot
+//! cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- snowday
 //! ```
 //!
 //! This mirrors what a bot does each tick: build a [`MatchContext`] once,
@@ -17,11 +18,11 @@
 use rlbot_rocketsim::{
     GameStateEnricher, MatchContext,
     rlbot::flat::{
-        BallInfo, BoostPadState, BoxShape, CollisionShape, CustomBot, FieldInfo,
+        BallInfo, BoostPadState, BoxShape, CollisionShape, CustomBot, CylinderShape, FieldInfo,
         GameMode as RlbotMode, GamePacket, MatchConfiguration, MatchPhase, Physics, PlayerClass,
         PlayerConfiguration, PlayerInfo, PlayerLoadout, SphereShape, TileDamageLevel, Vector3,
     },
-    rocketsim::{CarBodyConfig, init_from_default},
+    rocketsim::{CarBodyConfig, consts::snowday::PUCK_HEIGHT, init_from_default},
     to_rlbot::car_to_player_info_with_history,
 };
 
@@ -75,7 +76,7 @@ fn packet_for_frame(
     player: PlayerInfo,
     num_pads: usize,
     num_tiles: usize,
-    ball_diameter: f32,
+    ball_shape: CollisionShape,
 ) -> GamePacket {
     let mut packet = GamePacket::default();
     packet.match_info.frame_num = frame;
@@ -83,10 +84,14 @@ fn packet_for_frame(
     packet.match_info.world_gravity_z = -650.0;
     packet.players.push(player);
     packet.balls.push(BallInfo {
-        physics: Physics::default(),
-        shape: CollisionShape::SphereShape(Box::new(SphereShape {
-            diameter: ball_diameter,
-        })),
+        physics: Physics {
+            location: Vector3 {
+                z: 200.0,
+                ..Vector3::default()
+            },
+            ..Physics::default()
+        },
+        shape: ball_shape,
         charge_level: if num_tiles == 0 { -1 } else { 1 },
         target_speed: 0.0,
     });
@@ -105,7 +110,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None | Some("soccar") => RlbotMode::Soccar,
         Some("hoops") => RlbotMode::Hoops,
         Some("dropshot") => RlbotMode::Dropshot,
-        Some(_) => return Err("expected soccar, hoops, or dropshot".into()),
+        Some("snowday") => RlbotMode::Snowday,
+        Some(_) => return Err("expected soccar, hoops, dropshot, or snowday".into()),
     };
     init_from_default(true)?;
 
@@ -119,13 +125,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut enricher = GameStateEnricher::from_match_context(context);
     let num_pads = enricher.arena().num_boost_pads();
     let num_tiles = enricher.arena().num_tiles();
-    let ball_diameter = enricher.arena().mutator_config().ball_radius * 2.0;
+    let diameter = enricher.arena().mutator_config().ball_radius * 2.0;
+    let ball_shape = if game_mode == RlbotMode::Snowday {
+        CollisionShape::CylinderShape(Box::new(CylinderShape {
+            diameter,
+            height: PUCK_HEIGHT,
+        }))
+    } else {
+        CollisionShape::SphereShape(Box::new(SphereShape { diameter }))
+    };
     println!("{game_mode:?}: {num_pads} boost pads, {num_tiles} tiles");
 
     // 2. One `update` per packet. The first packet restores authoritative
     //    state; the second also probes RocketSim once for contacts.
     for frame in 1..=2 {
-        let packet = packet_for_frame(frame, octane_player(7), num_pads, num_tiles, ball_diameter);
+        let packet = packet_for_frame(
+            frame,
+            octane_player(7),
+            num_pads,
+            num_tiles,
+            ball_shape.clone(),
+        );
         let mappings = enricher.update(&packet)?;
         println!("frame {frame}: {mappings:?}");
     }

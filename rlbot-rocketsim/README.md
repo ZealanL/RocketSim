@@ -3,7 +3,7 @@
 Convert between RLBot v5 packets and RocketSim state. This crate uses
 RocketSim 0.4 from the same workspace. The core `rocketsim` crate does not
 depend on this adapter or the RLBot client. The adapter supports standard
-Soccar, Hoops, and Dropshot matches without mutators.
+Soccar, Hoops, Dropshot, and Snowday matches without mutators.
 
 ## Enrich an incoming packet
 
@@ -55,6 +55,13 @@ The adapter converts RLBot charge levels `0..=2` to RocketSim levels `1..=3`.
 It uses the latest touch and observed tile damage to estimate which side can
 take damage.
 
+For Snowday, set `MatchConfiguration.game_mode` to `GameMode::Snowday` and
+load the Soccar collision meshes. Snowday uses the Soccar boost pads unless
+`FieldInfo` supplies a layout. The RocketSim puck is 228.5 uu in diameter and
+62.5 uu high. The adapter checks both packet dimensions. During `Inactive`,
+`Countdown`, or `Kickoff`, it also accepts the default Soccar sphere that
+RLBot can report as a placeholder. The arena still uses the puck.
+
 ## Export a car to RLBot
 
 - Use `CarInfoExt` or `ArenaExt` for a stateless conversion. A finite
@@ -80,6 +87,7 @@ instead of emitting the old pose as a live car. Export again on the next tick.
 cargo run --locked -p rlbot-rocketsim --example offline_enrichment
 cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- hoops
 cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- dropshot
+cargo run --locked -p rlbot-rocketsim --example offline_enrichment -- snowday
 cargo run --locked -p rlbot-rocketsim --example rocketsim_to_rlbot
 cargo run --locked -p rlbot-rocketsim --example rlbot_to_rocketsim
 ```
@@ -87,8 +95,8 @@ cargo run --locked -p rlbot-rocketsim --example rlbot_to_rocketsim
 Run these commands from the RocketSim workspace root. Use the workspace's
 [`collision_meshes/` directory](../README.md#prepare-the-collision-meshes).
 
-- `offline_enrichment`: synthetic Soccar, Hoops, or Dropshot packets without
-  a server.
+- `offline_enrichment`: synthetic Soccar, Hoops, Dropshot, or Snowday packets
+  without a server.
   The example shows how to update the arena, read wheel contacts on the
   second frame, look up a car by `player_id`, and export a car with history.
 - `rocketsim_to_rlbot`: export one locally simulated car with a `CarObserver`.

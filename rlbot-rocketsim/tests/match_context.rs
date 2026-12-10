@@ -3,9 +3,9 @@ mod support;
 use rlbot_rocketsim::{
     EnrichmentError, GameStateEnricher, MatchContext, MatchContextError,
     rlbot::flat::{
-        BoostPad, BoostPadState, BoxShape, CollisionShape, CustomBot, FieldInfo, GameMode,
-        GamePacket, MatchConfiguration, MatchPhase, Physics, PlayerClass, PlayerConfiguration,
-        PlayerInfo, PlayerLoadout, SphereShape, Vector3,
+        BoostPad, BoostPadState, BoxShape, CollisionShape, CustomBot, CylinderShape, FieldInfo,
+        GameMode, GamePacket, MatchConfiguration, MatchPhase, Physics, PlayerClass,
+        PlayerConfiguration, PlayerInfo, PlayerLoadout, SphereShape, Vector3,
     },
     rocketsim::{CarBodyConfig, GameMode as SimMode, consts},
 };
@@ -317,11 +317,119 @@ fn hoops_uses_packet_launch_instead_of_starting_a_local_kickoff() {
     assert!(prediction.get_ball_state().phys.pos.z > 106.0);
 }
 
+fn snowday_enricher() -> GameStateEnricher {
+    support::init_meshes();
+    let mut config = match_config(29);
+    config.game_mode = GameMode::Snowday;
+    let context = MatchContext::new(&config, &FieldInfo::default()).unwrap();
+    GameStateEnricher::from_match_context(context)
+}
+
+fn snowday_packet(frame: u32) -> GamePacket {
+    let mut packet = valid_packet(frame);
+    packet.players[0].physics.location.y = -2_000.0;
+    packet.balls[0].shape = puck_shape(228.5, 62.5);
+    packet.balls[0].physics.location.z = 200.0;
+    packet.boost_pads.resize(
+        34,
+        BoostPadState {
+            is_active: true,
+            timer: 0.0,
+        },
+    );
+    packet.boost_pads[0].timer = 1.5;
+    packet
+}
+
+fn puck_shape(diameter: f32, height: f32) -> CollisionShape {
+    CollisionShape::CylinderShape(Box::new(CylinderShape { diameter, height }))
+}
+
+#[test]
+fn snowday_uses_puck_geometry_and_imports_motion() {
+    let mut enricher = snowday_enricher();
+    let mut packet = snowday_packet(1);
+    packet.match_info.match_phase = MatchPhase::Countdown;
+    packet.balls[0].shape = standard_ball().shape;
+    enricher.update(&packet).unwrap();
+    assert_eq!(enricher.arena().game_mode(), SimMode::Snowday);
+    assert_eq!(enricher.arena().num_boost_pads(), 34);
+    assert_eq!(enricher.arena().get_boost_pad_state(0).cooldown, 2.5);
+
+    // The placeholder must not make the puck rest at the height of a sphere.
+    let mut prediction = enricher.arena().clone();
+    for _ in 0..120 {
+        prediction.step_tick();
+    }
+    assert!((25.0..40.0).contains(&prediction.get_ball_state().phys.pos.z));
+
+    // A stationary puck moved by the game must fall from its new pose.
+    enricher.arena_mut().sleep_ball();
+    packet.match_info.frame_num += 1;
+    packet.match_info.match_phase = MatchPhase::Kickoff;
+    packet.balls[0].shape = puck_shape(228.5, 62.5);
+    packet.balls[0].physics.location.x = 500.0;
+    enricher.update(&packet).unwrap();
+    let mut prediction = enricher.arena().clone();
+    prediction.step_tick();
+    assert!(prediction.get_ball_state().phys.pos.z < 200.0);
+
+    enricher.arena_mut().sleep_ball();
+    packet.match_info.frame_num += 1;
+    packet.match_info.match_phase = MatchPhase::Active;
+    packet.balls[0].physics.velocity.x = 600.0;
+    packet.balls[0].physics.angular_velocity.z = 2.0;
+    packet.balls[0].physics.rotation.yaw = 0.5;
+    enricher.update(&packet).unwrap();
+    let puck = &enricher.ball_state().phys;
+    assert!((puck.vel.x - 600.0).abs() < 0.01);
+    assert_eq!(puck.ang_vel.z, 2.0);
+    assert!((puck.rot_mat.x_axis.y - 0.5f32.sin()).abs() < 0.001);
+    let mut prediction = enricher.arena().clone();
+    prediction.step_tick();
+    assert!(prediction.get_ball_state().phys.pos.x > 500.0);
+}
+
+#[test]
+fn snowday_rejects_incompatible_shape_or_dimensions_without_mutating_state() {
+    let mut enricher = snowday_enricher();
+    enricher.update(&snowday_packet(1)).unwrap();
+    let mut packet = snowday_packet(2);
+    packet.balls[0].physics.location.z = 400.0;
+    for (shape, expected) in [
+        (
+            standard_ball().shape,
+            EnrichmentError::BallShape {
+                shape: "sphere",
+                mode: SimMode::Snowday,
+            },
+        ),
+        (
+            puck_shape(182.5, 62.5),
+            EnrichmentError::BallSize {
+                actual: 182.5,
+                expected: 228.5,
+            },
+        ),
+        (
+            puck_shape(228.5, 125.0),
+            EnrichmentError::PuckHeight {
+                actual: 125.0,
+                expected: 62.5,
+            },
+        ),
+    ] {
+        packet.balls[0].shape = shape;
+        assert_eq!(enricher.update(&packet), Err(expected));
+    }
+    assert_eq!(enricher.arena().tick_count(), 0);
+    assert_eq!(enricher.ball_state().phys.pos.z, 200.0);
+}
+
 #[test]
 fn rejects_unsupported_modes() {
     for mode in [
         GameMode::Rumble,
-        GameMode::Snowday,
         GameMode::Heatseeker,
         GameMode::Gridiron,
         GameMode::Knockout,
