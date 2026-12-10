@@ -18,6 +18,15 @@ float point_segment_dist(vec3 p, vec3 a, vec3 b) {
 }
 
 void main() {
+   if (fs_ribbon > 1.5) {
+      // This profile receives the cross-ribbon coordinate in fs_pa.x.
+      float side = abs(fs_pa.x);
+      float glow = 1.0 - smoothstep(0.0, 1.0, side);
+      float core = 1.0 - smoothstep(0.045, 0.27, side);
+      vec3 color = mix(fs_color.rgb, vec3(1.0), 0.72 * core);
+      out_frag_color = vec4(color, fs_color.a * (0.58 * glow * glow + 0.42 * core));
+      return;
+   }
    // Ribbon quads share edges. Internal round caps would overlap at each join.
    if (fs_ribbon > 0.5) {
       out_frag_color = fs_color;

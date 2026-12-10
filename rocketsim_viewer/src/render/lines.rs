@@ -10,7 +10,7 @@ use glam::{Mat4, Vec3A};
 use glow::HasContext;
 
 use crate::{
-    geometry::lines::{LINE_VERTEX_FLOATS, LineBuffer, Segment},
+    geometry::lines::{EffectLines, LINE_VERTEX_FLOATS, LineBuffer, Segment},
     render::gl_util::{bytes_of, compile_program, uniform_location},
 };
 
@@ -42,7 +42,7 @@ pub struct LinesGl {
     /// Indices staged by the last [`upload`](Self::upload).
     n_drawn: i32,
     packing: LineBuffer,
-    shared_upload: Option<(Weak<Vec<Segment>>, LineView)>,
+    shared_upload: Option<(Weak<EffectLines>, LineView)>,
     /// Segments dropped by the [`MAX_LINES`] cap (overlay diagnostics).
     pub truncated: usize,
 }
@@ -104,7 +104,7 @@ impl LinesGl {
     pub(crate) fn upload_shared(
         &mut self,
         gl: &glow::Context,
-        segments: Option<&Arc<Vec<Segment>>>,
+        segments: Option<&Arc<EffectLines>>,
         eye: Vec3A,
         view: &Mat4,
         proj11: f32,
@@ -129,7 +129,15 @@ impl LinesGl {
         {
             return;
         }
-        self.upload(gl, segments, eye, view, proj11, screen_h);
+        self.packing.prepare_with_glow(
+            &segments.segments,
+            eye,
+            view,
+            proj11,
+            screen_h,
+            (MAX_LINES, segments.glow_prefix),
+        );
+        self.upload_prepared(gl);
         self.shared_upload = Some((Arc::downgrade(segments), camera));
     }
 
@@ -147,6 +155,10 @@ impl LinesGl {
         self.shared_upload = None;
         self.packing
             .prepare(segs, eye, view, proj11, screen_h, MAX_LINES);
+        self.upload_prepared(gl);
+    }
+
+    fn upload_prepared(&mut self, gl: &glow::Context) {
         self.truncated = self.packing.truncated;
         self.n_drawn = (self.packing.drawn * 6) as i32;
         if self.packing.vertices.is_empty() {

@@ -9,7 +9,9 @@ use rocketsim_vis::{debug::DebugScene, proto::VisFrame};
 
 use crate::{
     effects::dropshot::DropshotTileMesh,
-    geometry::{frustum::frustum_planes, lines::Segment, mesh::ArenaMesh, pads::build_instances},
+    geometry::{
+        frustum::frustum_planes, lines::EffectLines, mesh::ArenaMesh, pads::build_instances,
+    },
     render::{ball::BallDraw, debug::DebugStats, scene::SceneGl, view},
 };
 
@@ -24,7 +26,7 @@ pub struct PreparedRenderFrame {
     /// empty scene to hide debug rendering.
     pub debug_visible: bool,
     /// Immutable world-space effects for this snapshot and display settings.
-    pub effect_segments: Option<Arc<Vec<Segment>>>,
+    pub(crate) effect_segments: Option<Arc<EffectLines>>,
     pub dropshot_mesh: Arc<DropshotTileMesh>,
 
     pub camera_position: glam::Vec3A,

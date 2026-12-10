@@ -8,12 +8,18 @@ use super::{
     main::{BALL_MODEL, BALL_TEXTURE, ModelGl, PUCK_MODEL, model_matrix},
     scene::SceneGl,
 };
-use crate::{effects::dropshot_ball::DropshotBall, geometry::obj::ObjMesh};
+use crate::{
+    effects::{dropshot_ball::DropshotBall, heatseeker_ball::HeatseekerBall},
+    geometry::obj::ObjMesh,
+};
+
+const BALL_EFFECT_VERT: &str = include_str!("../shaders/dropshot_ball_vert.glsl");
 
 pub(super) struct BallDraw {
     transform: Mat4,
     snowday: bool,
     dropshot: Option<(Team, u8)>,
+    heatseeker: Option<HeatseekerBall>,
     time: f32,
 }
 
@@ -32,6 +38,7 @@ impl BallDraw {
             snowday,
             dropshot: DropshotBall::from_state(&frame.state)
                 .and_then(|ball| ball.team.map(|team| (team, ball.charge))),
+            heatseeker: HeatseekerBall::from_state(&frame.state),
             // Use the snapshot clock so a paused or repeated frame keeps the same effect.
             time: (frame.state.tick_count % 65_536) as f32 * frame.dt,
         }
@@ -54,6 +61,16 @@ impl BallDraw {
             };
             program.draw(gl, model, &self.transform, charge);
             DropshotBallGl::unbind(gl);
+            return;
+        }
+        if let Some(style) = self.heatseeker {
+            let program = scene
+                .heatseeker_ball
+                .get_or_insert_with(|| HeatseekerBallGl::new(gl));
+            program.bind(gl, view, proj, &self.transform, style);
+            scene.textures[BALL_TEXTURE].bind(gl);
+            scene.models[BALL_MODEL].draw(gl);
+            unsafe { gl.use_program(None) };
             return;
         }
         let model = if self.snowday { PUCK_MODEL } else { BALL_MODEL };
@@ -122,7 +139,7 @@ impl DropshotBallGl {
         let program = compile_program(
             gl,
             NAME,
-            include_str!("../shaders/dropshot_ball_vert.glsl"),
+            BALL_EFFECT_VERT,
             include_str!("../shaders/dropshot_ball_frag.glsl"),
         );
         unsafe {
@@ -171,6 +188,67 @@ impl DropshotBallGl {
 
     pub fn destroy(&self, gl: &glow::Context) {
         self.shell.destroy(gl);
+        unsafe { gl.delete_program(self.program) };
+    }
+}
+
+pub(super) struct HeatseekerBallGl {
+    program: glow::Program,
+    model: glow::UniformLocation,
+    view: glow::UniformLocation,
+    proj: glow::UniformLocation,
+    color: glow::UniformLocation,
+    pace: glow::UniformLocation,
+    capped: glow::UniformLocation,
+}
+
+impl HeatseekerBallGl {
+    fn new(gl: &glow::Context) -> Self {
+        const NAME: &str = "Heatseeker ball";
+        let program = compile_program(
+            gl,
+            NAME,
+            BALL_EFFECT_VERT,
+            include_str!("../shaders/heatseeker_ball_frag.glsl"),
+        );
+        let texture = uniform_location(gl, program, NAME, "u_texture");
+        unsafe {
+            gl.use_program(Some(program));
+            gl.uniform_1_i32(Some(&texture), 0);
+            gl.use_program(None);
+        }
+        Self {
+            program,
+            model: uniform_location(gl, program, NAME, "u_model"),
+            view: uniform_location(gl, program, NAME, "u_view"),
+            proj: uniform_location(gl, program, NAME, "u_proj"),
+            color: uniform_location(gl, program, NAME, "u_shot_color"),
+            pace: uniform_location(gl, program, NAME, "u_pace"),
+            capped: uniform_location(gl, program, NAME, "u_capped"),
+        }
+    }
+
+    fn bind(
+        &self,
+        gl: &glow::Context,
+        view: &Mat4,
+        proj: &Mat4,
+        model: &Mat4,
+        style: HeatseekerBall,
+    ) {
+        let color = style.color;
+        unsafe {
+            gl.use_program(Some(self.program));
+            gl.uniform_matrix_4_f32_slice(Some(&self.model), false, &model.to_cols_array());
+            gl.uniform_matrix_4_f32_slice(Some(&self.view), false, &view.to_cols_array());
+            gl.uniform_matrix_4_f32_slice(Some(&self.proj), false, &proj.to_cols_array());
+            gl.uniform_3_f32(Some(&self.color), color.r, color.g, color.b);
+            gl.uniform_1_f32(Some(&self.pace), style.pace);
+            gl.uniform_1_i32(Some(&self.capped), i32::from(style.capped));
+        }
+    }
+
+    pub fn destroy(&self, gl: &glow::Context) {
         unsafe { gl.delete_program(self.program) };
     }
 }

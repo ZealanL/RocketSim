@@ -18,7 +18,7 @@ use crate::{
     },
     render::{
         arena::ArenaGl,
-        ball::DropshotBallGl,
+        ball::{DropshotBallGl, HeatseekerBallGl},
         debug::DebugGl,
         lines::LinesGl,
         main::{
@@ -122,6 +122,7 @@ pub struct SceneGl {
     /// Dynamic Dropshot tile renderer.
     pub dropshot: DropshotTilesGl,
     pub(super) dropshot_ball: Option<DropshotBallGl>,
+    pub(super) heatseeker_ball: Option<HeatseekerBallGl>,
     /// Pad culling radii.
     pub pad_radii: [f32; 4],
     /// Debug-line renderer.
@@ -206,6 +207,7 @@ impl SceneGl {
             pads,
             dropshot: DropshotTilesGl::new(gl),
             dropshot_ball: None,
+            heatseeker_ball: None,
             pad_radii,
             lines: LinesGl::new(gl),
             debug: DebugGl::new(gl),
@@ -274,6 +276,9 @@ impl SceneGl {
         self.pads.destroy(gl);
         self.dropshot.destroy(gl);
         if let Some(ball) = &self.dropshot_ball {
+            ball.destroy(gl);
+        }
+        if let Some(ball) = &self.heatseeker_ball {
             ball.destroy(gl);
         }
         self.lines.destroy(gl);

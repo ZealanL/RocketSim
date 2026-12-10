@@ -77,6 +77,13 @@ pub struct Segment {
     pub ribbon: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct EffectLines {
+    pub segments: Vec<Segment>,
+    /// The first segments use the soft glow profile.
+    pub glow_prefix: usize,
+}
+
 impl Segment {
     /// Flat segment (same color/width both ends).
     pub fn flat(a: Vec3A, b: Vec3A, color: Color, width: f32) -> Self {
@@ -193,12 +200,12 @@ pub fn expand_segment(
 
 fn ribbon_offset(
     point: Vec3A,
-    incoming: Vec3A,
-    outgoing: Vec3A,
+    [incoming, outgoing]: [Vec3A; 2],
     width: f32,
     eye: Vec3A,
     view: &glam::Mat4,
     pixel_scale: f32,
+    glow: bool,
 ) -> Vec3A {
     let fallback = Vec3A::from(view.row(0).truncate());
     let normal = |direction: Vec3A| {
@@ -218,7 +225,14 @@ fn ribbon_offset(
     } else {
         0.0
     };
-    miter * (half_width / scale)
+    if glow {
+        // Pinch the shared edge at a reversal. A wide miter there folds the
+        // soft profile back over the older trail and makes a bright spike.
+        let pinch = (1.0 + before.dot(after)).clamp(0.0, 1.0);
+        miter * (half_width * pinch / scale.max(0.70))
+    } else {
+        miter * (half_width / scale)
+    }
 }
 
 fn expand_ribbon(
@@ -227,8 +241,8 @@ fn expand_ribbon(
     next: Option<&Segment>,
     eye: Vec3A,
     view: &glam::Mat4,
-    proj11: f32,
-    screen_h: f32,
+    pixel_scale: f32,
+    glow: bool,
 ) -> [LineCorner; 4] {
     let direction = (segment.b - segment.a).normalize_or_zero();
     let incoming = previous.map_or(direction, |segment| {
@@ -237,24 +251,23 @@ fn expand_ribbon(
     let outgoing = next.map_or(direction, |segment| {
         (segment.b - segment.a).normalize_or_zero()
     });
-    let pixel_scale = 2.0 / (proj11 * screen_h);
     let start = ribbon_offset(
         segment.a,
-        incoming,
-        direction,
+        [incoming, direction],
         segment.width_a,
         eye,
         view,
         pixel_scale,
+        glow,
     );
     let end = ribbon_offset(
         segment.b,
-        direction,
-        outgoing,
+        [direction, outgoing],
         segment.width_b,
         eye,
         view,
         pixel_scale,
+        glow,
     );
     std::array::from_fn(|index| {
         let (side, along) = CORNERS[index];
@@ -297,11 +310,24 @@ impl LineBuffer {
         screen_h: f32,
         limit: usize,
     ) {
+        self.prepare_with_glow(segments, eye, view, proj11, screen_h, (limit, 0));
+    }
+
+    pub(crate) fn prepare_with_glow(
+        &mut self,
+        segments: &[Segment],
+        eye: Vec3A,
+        view: &glam::Mat4,
+        proj11: f32,
+        screen_h: f32,
+        (limit, glow_prefix): (usize, usize),
+    ) {
         self.vertices.clear();
         self.drawn = 0;
         self.truncated = 0;
         self.vertices
             .reserve(segments.len().min(limit) * 4 * LINE_VERTEX_FLOATS);
+        let pixel_scale = 2.0 / (proj11 * screen_h);
         for (index, segment) in segments.iter().enumerate() {
             if segment.is_invisible() {
                 continue;
@@ -312,25 +338,37 @@ impl LineBuffer {
             }
             let start = segment.a.to_array();
             let end = segment.b.to_array();
+            let glow = segment.ribbon && index < glow_prefix;
             let corners = if segment.ribbon {
                 let previous = index
                     .checked_sub(1)
-                    .and_then(|index| segments.get(index))
+                    .filter(|&neighbor| (neighbor < glow_prefix) == glow)
+                    .and_then(|neighbor| segments.get(neighbor))
                     .filter(|previous| previous.ribbon && previous.b == segment.a);
-                let next = segments
-                    .get(index + 1)
-                    .filter(|next| next.ribbon && segment.b == next.a);
-                expand_ribbon(segment, previous, next, eye, view, proj11, screen_h)
+                let next = segments.get(index + 1).filter(|next| {
+                    (index + 1 < glow_prefix) == glow && next.ribbon && segment.b == next.a
+                });
+                expand_ribbon(segment, previous, next, eye, view, pixel_scale, glow)
             } else {
                 expand_segment(segment, eye, view, proj11, screen_h)
             };
-            for corner in corners {
+            let profile = if glow {
+                2.0
+            } else if segment.ribbon {
+                1.0
+            } else {
+                0.0
+            };
+            for (corner, (side, _)) in corners.into_iter().zip(CORNERS) {
                 self.vertices.extend_from_slice(&corner.world.to_array());
-                self.vertices.extend_from_slice(&start);
+                // The glow profile uses the cross-ribbon coordinate instead of
+                // the start point used by lines with round caps.
+                self.vertices
+                    .extend_from_slice(&if glow { [side, 0.0, 0.0] } else { start });
                 self.vertices.extend_from_slice(&end);
                 self.vertices.extend_from_slice(&corner.color.to_array());
                 self.vertices.push(corner.width);
-                self.vertices.push(if segment.ribbon { 1.0 } else { 0.0 });
+                self.vertices.push(profile);
             }
             self.drawn += 1;
         }
