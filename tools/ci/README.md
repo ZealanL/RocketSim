@@ -56,7 +56,7 @@ The Python job uses the reusable wheel and sdist checks in
 `.github/workflows/python.yml`. It publishes the `rocketsim` distribution with
 Trusted Publishing. It does not download or run a viewer binary.
 
-The Python version is `3.0.0a3`. The Rust workspace version is `0.4.2`. The
+The Python version is `3.0.0a4`. The Rust workspace version is `0.4.3`. The
 two numbers are independent. Do not change one to match the other. The tag
 always uses the Rust form, such as `v0.4.0`.
 
@@ -155,7 +155,7 @@ a transaction.
 2. Check the version that already exists:
 
    ```sh
-   curl -fsS https://pypi.org/pypi/rocketsim/3.0.0a3/json
+   curl -fsS https://pypi.org/pypi/rocketsim/3.0.0a4/json
    curl -fsS -A 'RocketSim release check' https://crates.io/api/v1/crates/rocketsim/0.4.0
    ```
 
@@ -258,7 +258,7 @@ and `--help` without opening a window. It checks the archive contents and
 checksums before it creates or updates a draft GitHub release.
 
 The tag must equal `v` plus the workspace version. It does not contain the
-Python version. One tag can publish Python `3.0.0a3` and Rust `0.4.2`.
+Python version. One tag can publish Python `3.0.0a4` and Rust `0.4.3`.
 
 A failure in the Python lane does not stop the Rust lane. A failure in the Rust
 lane does not stop the Python lane.
@@ -308,7 +308,7 @@ rocketsim-viewer --version
 Verify the Python distribution and the headless crates:
 
 ```sh
-uv pip install rocketsim==3.0.0a3
+uv pip install rocketsim==3.0.0a4
 cargo info rocketsim@0.4.0
 cargo info rocketsim_vis@0.4.0
 cargo info rlbot-rocketsim@0.4.0

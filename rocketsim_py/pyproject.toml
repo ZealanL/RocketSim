@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "rocketsim"
-version = "3.0.0a3"
+version = "3.0.0a4"
 requires-python = ">=3.11"
 description = "RocketSim v3 physics and detached viewer integration"
 readme = "README.md"
