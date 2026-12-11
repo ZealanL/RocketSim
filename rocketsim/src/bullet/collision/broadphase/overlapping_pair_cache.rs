@@ -51,6 +51,13 @@ impl OverlappingPairCache {
         proxy1: &BroadphaseProxy,
         proxy1_idx: usize,
     ) -> bool {
+        // Two static bodies never move relative to each other. Do not
+        // retain the pair. Static groups with a custom bit pass the
+        // filter test against each other, so check this first.
+        if proxy0.is_static() && proxy1.is_static() {
+            return false;
+        }
+
         if !Self::needs_broadphase_collision(proxy0, proxy1) {
             return false;
         }
@@ -276,24 +283,26 @@ impl OverlappingPairCache {
             );
             return;
         };
-        if self.overlapping_pair_array.len() <= 1 {
-            self.dispatch_retained_order(
-                collision_objs,
-                dispatcher,
-                handles,
-                contact_added_callback,
-            );
-            return;
-        }
         let pairs = &self.overlapping_pair_array;
         self.dispatch_order.clear();
-        self.dispatch_order.extend(0..pairs.len());
-        self.dispatch_order.sort_by_key(|&i| {
-            let pair = &pairs[i];
+        // Only the ball moves. Pairs without the ball cannot make a
+        // contact that affects the ball. Skip them. This also keeps the
+        // sort small when many static bodies overlap each other.
+        for (index, pair) in pairs.iter().enumerate() {
             let a = handles[pair.proxy0].client_obj_idx as usize;
             let b = handles[pair.proxy1].client_obj_idx as usize;
-            if a == ball_idx { b } else { a }
-        });
+            if a == ball_idx || b == ball_idx {
+                self.dispatch_order.push(index);
+            }
+        }
+        if self.dispatch_order.len() > 1 {
+            self.dispatch_order.sort_by_key(|&i| {
+                let pair = &pairs[i];
+                let a = handles[pair.proxy0].client_obj_idx as usize;
+                let b = handles[pair.proxy1].client_obj_idx as usize;
+                if a == ball_idx { b } else { a }
+            });
+        }
         for &i in &self.dispatch_order {
             let pair = &pairs[i];
             dispatcher.near_callback_with_cached_bounds(
