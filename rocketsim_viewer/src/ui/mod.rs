@@ -14,8 +14,25 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CameraChoice {
+    Wide,
     Follow,
+    Auto,
     Director,
+    Free,
+}
+
+impl CameraChoice {
+    pub(crate) const BUTTONS: [(Self, &'static str, &'static str); 5] = [
+        (Self::Wide, "Wide view", "cam.wide"),
+        (Self::Follow, "Follow", "cam.follow"),
+        (Self::Auto, "Auto camera", "cam.auto"),
+        (Self::Director, "Director", "cam.director"),
+        (Self::Free, "Free camera", "cam.free"),
+    ];
+
+    pub(crate) fn needs_car(self) -> bool {
+        matches!(self, Self::Follow | Self::Auto)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

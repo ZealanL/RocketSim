@@ -28,7 +28,8 @@ pub(crate) struct SettingsView<'a> {
     pub(crate) connected_pads: &'a [(gilrs::GamepadId, String)],
     pub(crate) cam_line: &'a str,
     pub(crate) drive_line: &'a str,
-    pub(crate) driven_car: u32,
+    pub(crate) has_cars: bool,
+    pub(crate) remote_spectate_only: bool,
     pub(crate) rebinding: bool,
     pub(crate) custom_registry: &'a CustomActionRegistry,
 }
@@ -43,7 +44,8 @@ pub(crate) fn show_settings(view: SettingsView<'_>) -> Vec<UiAction> {
         connected_pads,
         cam_line,
         drive_line,
-        driven_car,
+        has_cars,
+        remote_spectate_only,
         rebinding,
         custom_registry,
     } = view;
@@ -95,17 +97,17 @@ pub(crate) fn show_settings(view: SettingsView<'_>) -> Vec<UiAction> {
                     .show(ui, |ui| {
                 if ui_state.settings_tab == 0 {
                 ui.scope(|ui| {
-                        ui.horizontal(|ui| {
-                            let r = ui.button("Wide view");
-                            if r.clicked() {
-                                menu_actions.push(UiAction::SetCamera(CameraChoice::Follow));
+                        ui.horizontal_wrapped(|ui| {
+                            for (choice, label, id) in CameraChoice::BUTTONS {
+                                let enabled = has_cars || !choice.needs_car();
+                                let r = ui.add_enabled(enabled, egui::Button::new(label));
+                                if r.clicked() {
+                                    menu_actions.push(UiAction::SetCamera(choice));
+                                }
+                                if enabled {
+                                    nav_row(ui, &r, ids, id.to_owned(), focus, active, moved);
+                                }
                             }
-                            nav_row(ui, &r, ids, "cam.wide".to_string(), focus, active, moved);
-                            let r = ui.button("Director");
-                            if r.clicked() {
-                                menu_actions.push(UiAction::SetCamera(CameraChoice::Director));
-                            }
-                            nav_row(ui, &r, ids, "cam.director".to_string(), focus, active, moved);
                         });
                         ui.label(format!("View: {cam_line}"));
                         ui.label(format!(
@@ -117,7 +119,6 @@ pub(crate) fn show_settings(view: SettingsView<'_>) -> Vec<UiAction> {
                             ui_action_map.sources(Action::NextCam)[0].name(),
                             ui_action_map.sources(Action::BallCam)[0].name(),
                         ));
-                        ui.label(format!("You drive car {driven_car}."));
                         ui.label(drive_line);
                         // One focus stop per slider (pad ◀▶ adjusts).
                         let r = ui.add(
@@ -206,10 +207,14 @@ pub(crate) fn show_settings(view: SettingsView<'_>) -> Vec<UiAction> {
                 if ui_state.settings_tab == 3 {
                 ui.scope(|ui| {
                         ui.label("The simulation must apply controls and mutators. The drive example does this.");
-                        let spectate = ui.checkbox(&mut settings.spectate_only, "Spectate only (no inputs)")
-                            .on_hover_text("Blocks driving the spectated car only. Camera, action requests, mutators, and custom actions still work.");
-                        if spectate.changed() { settings.mark_dirty(); }
-                        nav_row(ui, &spectate, ids, "input.spectate".into(), focus, active, moved);
+                        if remote_spectate_only {
+                            ui.label("Spectate only: the simulation has disabled driving.");
+                        } else {
+                            let spectate = ui.checkbox(&mut settings.spectate_only, "Spectate only (no inputs)")
+                                .on_hover_text("Blocks driving the spectated car only. Camera, action requests, mutators, and custom actions still work.");
+                            if spectate.changed() { settings.mark_dirty(); }
+                            nav_row(ui, &spectate, ids, "input.spectate".into(), focus, active, moved);
+                        }
                         ui.separator();
                         let reset_play = ui.button("Reset play");
                         if reset_play.clicked() { menu_actions.push(UiAction::ResetPlay); }

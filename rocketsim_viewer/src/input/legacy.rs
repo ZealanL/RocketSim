@@ -124,10 +124,11 @@ impl Default for ActionBindings {
 
 /// Camera shortcut keys.
 ///
-/// Defaults copy today's mapping: `1`-`8` follow, `9` director,
-/// `0` auto-cam, `F` free camera, `C` next car, `Space` ball cam.
-/// Free-camera flight reuses the car keys (`WASD` fly, `Space` up,
-/// `Shift` down), so it needs no extra fields.
+/// Defaults: `1`-`8` follow, `9` director, `0` free camera, `C` next car,
+/// `Space` ball cam. `F` stays as the second free-camera key. Auto camera
+/// has no default key; assign one in the viewer. Free-camera flight reuses
+/// the car keys (`WASD` fly, `Space` up, `Shift` down), so it needs no
+/// extra fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraBindings {
     #[serde(default = "default_follow")]
@@ -162,6 +163,8 @@ fn default_director() -> Key {
 }
 
 fn default_autocam() -> Key {
+    // Retired default. Legacy migration skips this value because `0` now
+    // selects the free camera.
     Key::Num0
 }
 
@@ -502,13 +505,21 @@ impl ActionMap {
             (Action::Dribble, b.actions.dribble),
             (Action::Launch, b.actions.launch),
             (Action::Director, b.camera.director),
-            (Action::AutoCam, b.camera.autocam),
-            (Action::FreeCam, b.camera.free),
             (Action::NextCam, b.camera.cycle),
             (Action::BallCam, b.camera.ball_cam),
             (Action::MenuToggle, b.ui.menu_toggle),
         ] {
             put(a, 0, InputSource::Key(k));
+        }
+        // Do not restore the retired Auto camera default to `0`. The `0` key
+        // now selects the free camera. Keep a user-selected Auto camera key.
+        if b.camera.autocam != default_autocam() {
+            put(Action::AutoCam, 0, InputSource::Key(b.camera.autocam));
+        }
+        // Keep a user-selected free-camera key. The default map already has
+        // `0` and `F`, so skip the old default value.
+        if b.camera.free != default_free() {
+            put(Action::FreeCam, 0, InputSource::Key(b.camera.free));
         }
         for (i, k) in b.camera.follow.iter().enumerate() {
             put(ACTIONS[16 + i], 0, InputSource::Key(*k));

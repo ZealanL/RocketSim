@@ -65,7 +65,7 @@ use crate::{
     debug::{DebugScene, Lifetime},
     proto::{
         CarNameDecl, ControlMsg, CustomActionDecl, MAX_CUSTOM_ACTIONS, SceneMetadata, SimMsg,
-        VisFrame, decode_sim, encode_control,
+        ViewerOptions, VisFrame, decode_sim, encode_control,
     },
     sync::{ChunkAssembler, SyncError, ValidatedDebugSync, apply_sync},
 };
@@ -103,6 +103,12 @@ pub struct ViewerSnapshot {
     pub custom_actions: Arc<CustomActionDecl>,
     /// Optional car name tags declared for this session.
     pub car_names: Arc<CarNameDecl>,
+    /// Viewer options from the simulation for this session.
+    ///
+    /// A new connection resets this value to the default and changes the
+    /// snapshot generation. Keep the generation with the options and do not
+    /// apply a camera command from a different connection.
+    pub viewer_options: ViewerOptions,
     /// Total frames decoded since this listener started.
     pub received: u64,
     /// Retained-scene transfers applied in this session.
@@ -131,6 +137,7 @@ struct ClientSession {
     pending_custom_presses: u64,
     custom_actions: Arc<CustomActionDecl>,
     car_names: Arc<CarNameDecl>,
+    viewer_options: ViewerOptions,
     received: u64,
     display_cache: Option<DisplayCache>,
 }
@@ -149,6 +156,7 @@ impl ClientSession {
             pending_custom_presses: 0,
             custom_actions: Arc::new(CustomActionDecl::empty()),
             car_names: Arc::new(CarNameDecl::empty()),
+            viewer_options: ViewerOptions::default(),
             received: 0,
             display_cache: None,
         }
@@ -166,6 +174,7 @@ impl ClientSession {
         self.pending_custom_presses = 0;
         self.custom_actions = Arc::new(CustomActionDecl::empty());
         self.car_names = Arc::new(CarNameDecl::empty());
+        self.viewer_options = ViewerOptions::default();
         self.display_cache = None;
     }
 }
@@ -322,6 +331,7 @@ impl ViewerListener {
                     debug,
                     custom_actions: session.custom_actions.clone(),
                     car_names: session.car_names.clone(),
+                    viewer_options: session.viewer_options,
                     received: session.received,
                     debug_transfers: session.debug_transfers,
                 }
@@ -334,6 +344,7 @@ impl ViewerListener {
                 debug: Arc::new(DebugScene::empty()),
                 custom_actions: Arc::new(CustomActionDecl::empty()),
                 car_names: Arc::new(CarNameDecl::empty()),
+                viewer_options: ViewerOptions::default(),
                 received: 0,
                 debug_transfers: 0,
             })
@@ -588,6 +599,11 @@ fn pump(
                                         && names.rev >= state.car_names.rev
                                     {
                                         state.car_names = Arc::new(names);
+                                    }
+                                }
+                                SimMsg::ViewerOptions(options) => {
+                                    if let Ok(mut state) = session.lock() {
+                                        state.viewer_options = options;
                                     }
                                 }
                             }

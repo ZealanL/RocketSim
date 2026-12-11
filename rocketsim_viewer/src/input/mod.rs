@@ -378,6 +378,50 @@ mod tests {
     }
 
     #[test]
+    fn free_camera_defaults_to_zero_and_keeps_f() {
+        let map = ActionMap::default();
+        assert_eq!(
+            map.sources(Action::FreeCam),
+            &[InputSource::Key(Key::Num0), InputSource::Key(Key::F)]
+        );
+        assert_eq!(map.sources(Action::AutoCam), &[InputSource::Unbound; 2]);
+        assert!(map.conflicts().iter().all(|(a, s, b, t)| {
+            map.sources(*a)[*s] != InputSource::Key(Key::Num0)
+                && map.sources(*b)[*t] != InputSource::Key(Key::Num0)
+        }));
+
+        let mut snapshot = InputSnapshot::new();
+        snapshot.set_down(InputSource::Key(Key::Num0), true);
+        let values = Evaluator::default().evaluate(&map, &snapshot, 0.0);
+        assert!(values[&Action::FreeCam].just_pressed);
+        assert!(!values[&Action::AutoCam].pressed);
+    }
+
+    #[test]
+    fn legacy_camera_migration_keeps_new_free_camera_defaults() {
+        let mut legacy = Bindings::default();
+        let migrated = ActionMap::from_legacy(&legacy);
+        assert_eq!(migrated, ActionMap::default());
+        assert_eq!(
+            migrated.sources(Action::AutoCam),
+            &[InputSource::Unbound; 2]
+        );
+
+        legacy.camera.autocam = Key::V;
+        assert_eq!(
+            ActionMap::from_legacy(&legacy).sources(Action::AutoCam)[0],
+            InputSource::Key(Key::V)
+        );
+
+        legacy = Bindings::default();
+        legacy.camera.free = Key::G;
+        assert_eq!(
+            ActionMap::from_legacy(&legacy).sources(Action::FreeCam),
+            &[InputSource::Key(Key::G), InputSource::Key(Key::F)]
+        );
+    }
+
+    #[test]
     fn legacy_pad_fields_migrate_to_controller_slots() {
         assert_eq!(
             ActionMap::from_legacy(&Bindings::default()),

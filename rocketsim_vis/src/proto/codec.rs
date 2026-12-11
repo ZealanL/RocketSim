@@ -212,6 +212,7 @@ pub fn decode_sim(buf: &[u8]) -> Result<Option<(SimMsg, usize)>, ProtocolError> 
         SimMsg::CarNames(names) => {
             names.validate()?;
         }
+        SimMsg::ViewerOptions(_) => {}
     }
     Ok(Some((msg, 4 + len)))
 }

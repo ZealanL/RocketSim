@@ -39,7 +39,7 @@ use crate::{
     session,
     settings::ViewerSettings,
     ui::{
-        CameraChoice, RebindTarget, SettingsInput, SettingsView, UiAction, ViewerUiState,
+        RebindTarget, SettingsInput, SettingsView, UiAction, ViewerUiState,
         action_buttons::show_action_buttons,
         hud::{boost_meter, spectated_boost},
         menu_nav_step, nav_row, show_settings,
@@ -53,7 +53,7 @@ use crate::{
 fn sync_ui_settings(
     settings: &mut ViewerSettings,
     ui: &ViewerUiState,
-    camera: (String, bool),
+    camera: Option<(String, bool)>,
 ) -> bool {
     let mut changed = false;
     if settings.ui.menu_open != ui.menu_open {
@@ -72,13 +72,15 @@ fn sync_ui_settings(
         settings.ui.binding_device = ui.binding_device;
         changed = true;
     }
-    if settings.ui.start_camera != camera.0 {
-        settings.ui.start_camera = camera.0;
-        changed = true;
-    }
-    if settings.ui.ball_cam != camera.1 {
-        settings.ui.ball_cam = camera.1;
-        changed = true;
+    if let Some((start, ball_cam)) = camera {
+        if settings.ui.start_camera != start {
+            settings.ui.start_camera = start;
+            changed = true;
+        }
+        if settings.ui.ball_cam != ball_cam {
+            settings.ui.ball_cam = ball_cam;
+            changed = true;
+        }
     }
     changed
 }
@@ -103,6 +105,7 @@ struct ViewerApp {
     camera: CameraState,
     ctrl_seq: u64,
     driven_car: u32,
+    remote_spectate_only: bool,
     /// Custom actions declared by the connected simulation.
     custom_actions: CustomActionRegistry,
 
@@ -144,6 +147,7 @@ impl ViewerApp {
             camera: CameraState::new(init_mode),
             ctrl_seq: 0,
             driven_car: 0,
+            remote_spectate_only: false,
             custom_actions: CustomActionRegistry::default(),
 
             ui_state: ViewerUiState::from_settings(menu_open, &settings.ui),
@@ -158,7 +162,8 @@ impl ViewerApp {
 
     /// Save the UI state changed during this frame.
     fn sync_persisted_state(&mut self) {
-        let camera = self.camera.view_preference(self.settings.ui.ball_cam);
+        let camera = (!self.camera.has_remote_camera())
+            .then(|| self.camera.view_preference(self.settings.ui.ball_cam));
         if sync_ui_settings(&mut self.settings, &self.ui_state, camera) {
             self.settings.mark_dirty();
         }
@@ -258,7 +263,14 @@ impl eframe::App for ViewerApp {
             car_names,
             received,
             debug_transfers,
+            viewer_options,
         } = self.listener.snapshot();
+        if self.remote_spectate_only && !viewer_options.spectate_only {
+            self.input.suppress_until_release(&input_snapshot);
+        }
+        self.remote_spectate_only = viewer_options.spectate_only;
+        let spectate_only = self.settings.spectate_only || self.remote_spectate_only;
+        let arena_state = client_frame.as_deref().map(|frame| &frame.state);
         // Rebuild the custom action registry when the declaration changes and
         // fill in default binds for newly declared names. User rebinds survive.
         if declared_actions.rev != self.custom_actions.rev {
@@ -464,8 +476,15 @@ impl eframe::App for ViewerApp {
             segments
         });
 
+        let camera_requested = arena_state.is_some_and(|state| {
+            self.camera
+                .apply_viewer_camera(viewer_options, state, &self.settings)
+        });
+        if camera_requested {
+            self.input.suppress_until_release(&input_snapshot);
+        }
         let pose = self.camera.update(CameraFrameInput {
-            state: client_frame.as_deref().map(|frame| &frame.state),
+            state: arena_state,
             metadata_mode: scene_metadata.as_ref().map(|metadata| metadata.game_mode),
             mode_changed,
             settings: &self.settings,
@@ -476,7 +495,7 @@ impl eframe::App for ViewerApp {
             dt,
             focused,
             menu_open: self.ui_state.menu_open,
-            action_suppressed,
+            action_suppressed: action_suppressed || camera_requested,
             pointer_busy: ctx.egui_is_using_pointer(),
         });
         let (cam_pos, cam_dir, cam_fov, cam_line) =
@@ -505,12 +524,13 @@ impl eframe::App for ViewerApp {
         // Unfocused, rebinding, or menu-open input is never trusted. (The
         // menu's own Reset-play button bypasses this below.)
         let input_active = focused && !action_suppressed && !self.ui_state.menu_open;
-        let driving = can_drive(
-            spectated.is_some(),
-            focused,
-            action_suppressed,
-            self.ui_state.menu_open,
-        );
+        let driving = !spectate_only
+            && can_drive(
+                spectated.is_some(),
+                focused,
+                action_suppressed || camera_requested,
+                self.ui_state.menu_open,
+            );
         let (controls, buttons) = action_controls(
             &self.input.action_values,
             action_map,
@@ -534,13 +554,8 @@ impl eframe::App for ViewerApp {
         // valid car would replace its policy controls and stop the bot. The
         // gate keeps action requests; mutators, custom presses, and the
         // spectated car are added on every message as well.
-        let (car_index, controls, buttons) = spectate::gate(
-            self.settings.spectate_only,
-            driving,
-            self.driven_car,
-            controls,
-            buttons,
-        );
+        let (car_index, controls, buttons) =
+            spectate::gate(spectate_only, driving, self.driven_car, controls, buttons);
         // The menu's Reset-play button is a deliberate click, not a held
         // movement key: it survives the menu-open neutral above, including in
         // spectate-only mode.
@@ -584,7 +599,9 @@ impl eframe::App for ViewerApp {
                 }
             }
         };
-        let drive_line = if self.settings.spectate_only {
+        let drive_line = if self.remote_spectate_only {
+            "Input: driving disabled by simulation".to_string()
+        } else if self.settings.spectate_only {
             spectate::status_text(true, driving, self.driven_car)
         } else if !focused {
             "Input: paused — click this window to drive".to_string()
@@ -634,7 +651,8 @@ impl eframe::App for ViewerApp {
             connected_pads: &connected_pads,
             cam_line: &cam_line,
             drive_line: &drive_line,
-            driven_car: self.driven_car,
+            has_cars: arena_state.is_some_and(|state| state.num_cars() > 0),
+            remote_spectate_only: self.remote_spectate_only,
             rebinding,
             custom_registry: &self.custom_actions,
         });
@@ -642,16 +660,9 @@ impl eframe::App for ViewerApp {
         for action in menu_actions {
             match action {
                 UiAction::ResetPlay => self.ui_state.reset_requested = true,
-                UiAction::SetCamera(CameraChoice::Follow) => {
-                    self.camera.mode = CamMode::Man;
-                    self.camera.auto_cam = None;
-                    if let Some(manager) = self.camera.manager.as_mut() {
-                        manager.set_wide_view();
-                    }
-                }
-                UiAction::SetCamera(CameraChoice::Director) => {
-                    self.camera.mode = CamMode::Director;
-                    self.camera.auto_cam = None;
+                UiAction::SetCamera(choice) => {
+                    self.camera
+                        .choose_camera(choice, arena_state, &self.settings);
                 }
             }
         }
@@ -780,6 +791,7 @@ impl eframe::App for ViewerApp {
                         &mut self.input,
                         &input_snapshot,
                         &self.custom_actions,
+                        arena_state,
                     ),
                 );
                 if !confirming_reset && self.ui_state.reset_all_confirm {
@@ -952,12 +964,12 @@ mod tests {
     fn ui_state_sync_marks_dirty_only_on_change() {
         let mut settings = ViewerSettings::default();
         let closed_ui = ViewerUiState::new(false);
-        let camera = ("follow3".to_string(), false);
+        let camera = Some(("follow3".to_string(), false));
 
         assert!(!sync_ui_settings(
             &mut settings,
             &closed_ui,
-            ("birds".into(), true)
+            Some(("birds".into(), true))
         ));
         assert!(sync_ui_settings(&mut settings, &closed_ui, camera.clone()));
         assert!(!settings.ui.menu_open);
@@ -969,5 +981,8 @@ mod tests {
         assert!(sync_ui_settings(&mut settings, &open_ui, camera.clone()));
         assert!(settings.ui.menu_open);
         assert!(!sync_ui_settings(&mut settings, &open_ui, camera));
+        assert!(sync_ui_settings(&mut settings, &closed_ui, None));
+        assert_eq!(settings.ui.start_camera, "follow3");
+        assert!(!settings.ui.ball_cam);
     }
 }

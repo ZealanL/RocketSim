@@ -161,6 +161,52 @@ a dribble, and bit 2 a ball launch. Your application must implement those
 requests. See [`examples/drive.rs`](examples/drive.rs) for a complete loop that
 handles controls, actions, mutators, and timing.
 
+## Set viewer options
+
+A simulation can send two viewer options: spectate-only mode and a camera
+request. The viewer applies them. This crate only transports them.
+
+Use `set_vis_spectate_only` to set the driving lock:
+
+```rust
+use rocketsim_vis::ArenaVisExt;
+
+arena.set_vis_spectate_only(true)?;
+```
+
+With `true`, the viewer locks local driving. With `false`, the viewer uses its
+own driving setting again. The lock does not block camera input, action
+requests, custom action presses, or mutator values. To make the simulation
+read-only, do not apply viewer requests to it.
+
+Use `set_vis_camera` to request a camera:
+
+```rust
+use rocketsim_vis::{ArenaVisExt, proto::ViewerCamera};
+
+arena.set_vis_camera(ViewerCamera::Follow(blue as u32))?;
+```
+
+Each call creates a new camera request, even if the mode is unchanged. If
+requests arrive faster than the viewer can apply them, the latest wins.
+Local camera controls remain available after the request. A reconnect
+receives the latest camera request again. The viewer does not save the
+simulation's camera selection or driving lock to its settings file.
+
+Use `ViewerCamera::Birds`, `Follow`, `Auto`, `Director`, or `Free` to select
+one of the five views. To read which car the viewer is watching, use
+`latest_vis_spectated_car`.
+
+`Follow` and `Auto` take a zero-based arena roster index. This is the same
+index as `spectated_car` in a control message. Removing a car can change later
+indices. If the requested index is not present, the viewer waits for it or for
+another camera request.
+
+Both methods return `NotConnected` when no viewer is attached. A slow or
+absent viewer does not block the simulation. The sender keeps the latest
+combined value across skipped physics frames and sends it before the first
+physics frame when it is already set.
+
 ## Read sender diagnostics
 
 Use `arena.vis_diagnostics()` to read frame counters and the last sender error.
@@ -380,6 +426,11 @@ The Rust API and the wire format changed during development. The protocol
 version remains `1` because this format is not released. Rebuild the
 simulation and viewer together. Earlier development binaries are not
 compatible.
+
+`SimMsg` has a `ViewerOptions` message. It carries spectate-only mode, an
+optional camera, and a camera revision. This message was appended without an
+enumerator or protocol version change. A simulation that sends it still needs
+a matching viewer build.
 
 See the [API guide](https://docs.rs/rocketsim_vis) for complete examples of
 connections, controls, and timing. The

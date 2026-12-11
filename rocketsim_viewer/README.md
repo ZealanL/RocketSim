@@ -102,8 +102,9 @@ simulation must accept viewer controls. The `drive` example does this; the
 | Air roll left / right | `Q` / `E` |
 | Follow cars 1 through 8 | `1` through `8` |
 | Toggle ball camera while following | `Space` |
-| Director / Auto camera | `9` / `0` |
-| Free camera / cycle camera mode | `F` / `C` |
+| Director camera | `9` |
+| Free camera | `0` or `F` |
+| Cycle camera mode | `C` |
 | Move the free camera | `W`, `A`, `S`, `D` |
 | Move the free camera up / down | `Space` / `Shift` |
 | Move the free camera faster | Hold `Ctrl` |
@@ -116,6 +117,8 @@ simulation must accept viewer controls. The `drive` example does this; the
 
 The last row sends requests to the simulation. Your simulation decides what
 each request does.
+
+Auto camera has no default key. Assign one in **Bindings** if you need it.
 
 ### Controller defaults
 
@@ -141,6 +144,10 @@ use their physical positions.
 Select the controller in settings if the viewer chooses a different device.
 
 ### Camera modes
+
+Open **Settings → Camera** to select **Wide view**, **Follow**, **Auto camera**,
+**Director**, or **Free camera**. Follow and Auto use the last followed car
+if it is still available. Otherwise they use the first car.
 
 Follow mode keeps one car in view. Ball camera turns that view toward the
 ball. Free camera lets you move without following a car. Auto changes
@@ -181,7 +188,8 @@ settings. Spectate-only mode ("no inputs") blocks only driving controls for the
 spectated car: throttle, steering, jump, boost, and similar car inputs. Camera
 controls keep working, and the viewer still sends action requests, mutator
 values, the spectated car, and custom action presses. The simulation decides
-whether to apply any of them.
+whether to apply any of them. A simulation can also lock driving or request a
+camera for its connection. See [Set viewer options](../rocketsim_vis/README.md#set-viewer-options).
 
 When a simulation declares car names, tags appear above those cars in the 3D
 view. The spectated car has no tag, and a tag keeps a steady screen gap above

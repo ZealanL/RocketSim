@@ -313,8 +313,7 @@ impl Default for ActionMap {
             (Action::Dribble, Key::F2),
             (Action::Launch, Key::F4),
             (Action::Director, Key::Num9),
-            (Action::AutoCam, Key::Num0),
-            (Action::FreeCam, Key::F),
+            (Action::FreeCam, Key::Num0),
             (Action::NextCam, Key::C),
             (Action::BallCam, Key::Space),
             (Action::MenuToggle, Key::Escape),
@@ -336,6 +335,7 @@ impl Default for ActionMap {
         ] {
             m.set(a, 0, InputSource::Key(k));
         }
+        m.set(Action::FreeCam, 1, InputSource::Key(Key::F));
         for (i, a) in [
             Action::Follow1,
             Action::Follow2,

@@ -29,7 +29,7 @@ use crate::{
     debug::{DebugRenderer, DebugScene},
     proto::{
         CarNameDecl, ControlMsg, CustomActionDecl, CustomActionDef, DebugFull, DebugSyncMsg,
-        SceneMetadata, SimMsg, VisFrame, decode_control, encode_sim,
+        SceneMetadata, SimMsg, ViewerCamera, ViewerOptions, VisFrame, decode_control, encode_sim,
     },
     sync::{SentDebug, mark_debug_sent, next_debug_sync},
     transport::OutgoingBuffer,
@@ -269,6 +269,8 @@ pub struct NetVis {
     custom_presses: Arc<AtomicU64>,
     /// Optional car name tags, republished on every connection.
     car_names: Arc<Mutex<CarNameDecl>>,
+    /// Combined viewer options, retained for every connection.
+    viewer_options: Arc<Mutex<ViewerOptions>>,
 
     scene: Arc<Mutex<Option<SceneMetadata>>>,
     retained: DebugRenderer,
@@ -295,6 +297,7 @@ impl NetVis {
         let custom_actions = Arc::new(Mutex::new(CustomActionDecl::empty()));
         let custom_presses = Arc::new(AtomicU64::new(0));
         let car_names = Arc::new(Mutex::new(CarNameDecl::empty()));
+        let viewer_options = Arc::new(Mutex::new(ViewerOptions::default()));
         let connected = Arc::new(AtomicBool::new(false));
 
         let scene = Arc::new(Mutex::new(None));
@@ -309,6 +312,7 @@ impl NetVis {
                 custom_actions: custom_actions.clone(),
                 custom_presses: custom_presses.clone(),
                 car_names: car_names.clone(),
+                viewer_options: viewer_options.clone(),
                 connected: connected.clone(),
                 scene: scene.clone(),
                 retained: retained.clone(),
@@ -322,6 +326,7 @@ impl NetVis {
             custom_actions,
             custom_presses,
             car_names,
+            viewer_options,
 
             scene,
             retained,
@@ -403,13 +408,24 @@ impl NetVis {
         self.publisher.diagnostics.clear_error();
     }
     /// Returns the latest received control message if it arrived within the
-    /// last 250 milliseconds. This does not consume the message.
+    /// last 250 milliseconds. This does not consume the message. In
+    /// spectate-only mode the return value has no driving target. The other
+    /// fields still report the viewer state.
     pub fn latest_controls(&self) -> Option<ControlMsg> {
-        self.controls
+        let (mut message, received_at) = self.controls.lock().ok().and_then(|guard| *guard)?;
+        if received_at.elapsed() > Duration::from_millis(250) {
+            return None;
+        }
+        if self
+            .viewer_options
             .lock()
-            .ok()
-            .and_then(|g| *g)
-            .and_then(|(msg, at)| (at.elapsed() <= Duration::from_millis(250)).then_some(msg))
+            .map_or(true, |options| options.spectate_only)
+        {
+            // Mask input sent before the viewer received the driving lock.
+            message.car_index = u32::MAX;
+            message.controls = rocketsim::CarControls::default();
+        }
+        Some(message)
     }
     /// Return and clear accumulated action requests.
     ///
@@ -455,6 +471,34 @@ impl NetVis {
             *current = next;
         }
         Ok(())
+    }
+
+    /// Set or clear spectate-only mode for the attached viewer.
+    ///
+    /// The sender keeps the latest value across skipped physics frames and
+    /// reconnects. It sends the value before the first physics frame when the
+    /// value is already set. Changing this value does not change
+    /// [`ViewerOptions::camera_revision`].
+    pub fn set_spectate_only(&self, spectate_only: bool) {
+        if let Ok(mut options) = self.viewer_options.lock() {
+            options.spectate_only = spectate_only;
+        }
+    }
+
+    /// Request a camera for the attached viewer.
+    ///
+    /// Each call increases [`ViewerOptions::camera_revision`], including a call
+    /// with the current camera. A viewer applies the camera once for each
+    /// revision on one connection. A reconnect receives the current camera
+    /// again. This does not change [`ViewerOptions::spectate_only`].
+    ///
+    /// [`ViewerCamera::Follow`] and [`ViewerCamera::Auto`] use a zero-based
+    /// arena roster index, as in [`ControlMsg::spectated_car`](crate::proto::ControlMsg::spectated_car).
+    pub fn set_camera(&self, camera: ViewerCamera) {
+        if let Ok(mut options) = self.viewer_options.lock() {
+            options.camera = Some(camera);
+            options.camera_revision = options.camera_revision.wrapping_add(1).max(1);
+        }
     }
 
     /// Return and clear the pressed custom action bitmask.
@@ -529,6 +573,7 @@ struct SenderState {
     custom_actions: Arc<Mutex<CustomActionDecl>>,
     custom_presses: Arc<AtomicU64>,
     car_names: Arc<Mutex<CarNameDecl>>,
+    viewer_options: Arc<Mutex<ViewerOptions>>,
     connected: Arc<AtomicBool>,
     scene: Arc<Mutex<Option<SceneMetadata>>>,
     retained: DebugRenderer,
@@ -623,6 +668,9 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
     let mut queued_custom_rev: Option<u64> = None;
     let mut sent_names_rev = 0u64;
     let mut queued_names_rev: Option<u64> = None;
+    let mut sent_options = ViewerOptions::default();
+    let mut queued_options = None;
+    let mut allow_options = true;
     let mut output = OutgoingBuffer::default();
     let mut sent = SentDebug::default();
     let mut debug_queue = std::collections::VecDeque::<Vec<u8>>::new();
@@ -643,6 +691,9 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
                     }
                     if let Some(rev) = queued_names_rev.take() {
                         sent_names_rev = rev;
+                    }
+                    if let Some(options) = queued_options.take() {
+                        sent_options = options;
                     }
                     if queued_frame {
                         queued_frame = false;
@@ -719,6 +770,34 @@ fn pump(mut stream: TcpStream, shared: &SenderState, latest_frame: &mut Option<V
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
+        // Publish viewer options before the first frame and whenever the value
+        // changes. The initial value is the default, so an untouched simulation
+        // sends no options message. `sent_options` is per connection, so a
+        // reconnect reapplies the retained camera. Polling here also publishes
+        // while physics is paused, and the single queued message keeps changes
+        // latest-only.
+        let options = shared
+            .viewer_options
+            .lock()
+            .map(|options| *options)
+            .unwrap_or_default();
+        if allow_options && sent_options != options {
+            let bytes = encode_sim(&SimMsg::ViewerOptions(options));
+            if bytes.len() > crate::proto::MAX_SIM_MSG_BYTES + 4 {
+                shared.publisher.diagnostics.record_error(
+                    SenderErrorKind::Encode,
+                    "viewer options exceed the simulation message cap",
+                );
+                return;
+            }
+            output.queue(bytes);
+            queued_options = Some(options);
+            allow_options = false;
+            continue;
+        }
+        // Give the frame and debug scheduler a pass between options messages,
+        // even if the application writes new camera requests on every tick.
+        allow_options = true;
         // Publish custom actions before frames and debug data. This runs once
         // per connection and again whenever the simulation replaces the set.
         let declared_rev = shared

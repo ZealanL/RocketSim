@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use glam::Vec3A;
 use rocketsim::{ArenaState, GameMode};
-use rocketsim_vis::proto::SceneMetadata;
+use rocketsim_vis::proto::{SceneMetadata, ViewerCamera, ViewerOptions};
 
 use super::input_state::{freecam_dolly_delta, look_delta};
 use crate::{
@@ -12,6 +12,7 @@ use crate::{
     input::{Action, ActionMap, ActionValue, Evaluator, InputSnapshot},
     render::view,
     settings::ViewerSettings,
+    ui::CameraChoice,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +145,8 @@ pub(super) struct CameraState {
     pub(super) manager: Option<CameraMan>,
     director: DirectorRig,
     pub(super) last_metadata: Option<Arc<SceneMetadata>>,
+    remote_revision: Option<u64>,
+    local_start_mode: Option<StartMode>,
     pub(super) auto_cam: Option<AutoCam>,
     pub(super) freecam: FreeCam,
     pub(super) last_followed: usize,
@@ -159,6 +162,8 @@ impl CameraState {
             manager: None,
             director: DirectorRig::new(),
             last_metadata: None,
+            remote_revision: None,
+            local_start_mode: None,
             auto_cam: None,
             freecam: FreeCam::new(),
             last_followed: 0,
@@ -168,6 +173,11 @@ impl CameraState {
     }
 
     pub(super) fn reset_session(&mut self) {
+        self.remote_revision = None;
+        if let Some(mode) = self.local_start_mode.take() {
+            self.mode = mode.mode();
+            self.init_mode = mode;
+        }
         self.manager = None;
         self.auto_cam = None;
         self.director = DirectorRig::new();
@@ -176,6 +186,107 @@ impl CameraState {
         self.last_followed = 0;
         self.swivel_yaw = 0.0;
         self.swivel_pitch = 0.0;
+    }
+
+    pub(super) fn has_remote_camera(&self) -> bool {
+        self.remote_revision.is_some()
+    }
+
+    /// Apply the latest request once. A car request waits for that roster slot.
+    pub(super) fn apply_viewer_camera(
+        &mut self,
+        options: ViewerOptions,
+        state: &ArenaState,
+        settings: &ViewerSettings,
+    ) -> bool {
+        let Some(request) = options.camera else {
+            return false;
+        };
+        if self.remote_revision == Some(options.camera_revision) {
+            return false;
+        }
+        let mode = match request {
+            ViewerCamera::Birds => StartMode::Birds,
+            ViewerCamera::Director => StartMode::Director,
+            ViewerCamera::Free => StartMode::Free,
+            ViewerCamera::Follow(index) if (index as usize) < state.num_cars() => {
+                StartMode::Follow(index as usize)
+            }
+            ViewerCamera::Auto(index) if (index as usize) < state.num_cars() => {
+                StartMode::Auto(index as usize)
+            }
+            ViewerCamera::Follow(_) | ViewerCamera::Auto(_) => return false,
+        };
+        if self.local_start_mode.is_none() {
+            let (camera, _) = self.view_preference(settings.ui.ball_cam);
+            self.local_start_mode = StartMode::try_parse(&camera);
+        }
+        self.remote_revision = Some(options.camera_revision);
+        self.select_view(mode, Some(state), settings);
+        true
+    }
+
+    pub(super) fn choose_camera(
+        &mut self,
+        choice: CameraChoice,
+        state: Option<&ArenaState>,
+        settings: &ViewerSettings,
+    ) {
+        let mode = match choice {
+            CameraChoice::Wide => StartMode::Birds,
+            CameraChoice::Director => StartMode::Director,
+            CameraChoice::Free => StartMode::Free,
+            CameraChoice::Follow | CameraChoice::Auto => {
+                let Some(state) = state.filter(|state| state.num_cars() > 0) else {
+                    return;
+                };
+                let index = if self.last_followed < state.num_cars() {
+                    self.last_followed
+                } else {
+                    0
+                };
+                if choice == CameraChoice::Auto {
+                    StartMode::Auto(index)
+                } else {
+                    StartMode::Follow(index)
+                }
+            }
+        };
+        self.select_view(mode, state, settings);
+    }
+
+    fn select_view(
+        &mut self,
+        mode: StartMode,
+        state: Option<&ArenaState>,
+        settings: &ViewerSettings,
+    ) {
+        self.mode = mode.mode();
+        self.auto_cam = None;
+        self.swivel_yaw = 0.0;
+        self.swivel_pitch = 0.0;
+        match mode {
+            StartMode::Birds => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.set_wide_view();
+                }
+            }
+            StartMode::Follow(index) | StartMode::Auto(index) => {
+                if let Some(state) = state {
+                    let manager = self
+                        .manager
+                        .get_or_insert_with(|| CameraMan::new(state.game_mode(), settings.camera));
+                    manager.follow_car(state, index);
+                    manager.set_follow_face_ball(index, settings.ui.ball_cam);
+                    if matches!(mode, StartMode::Auto(_)) {
+                        self.auto_cam = Some(AutoCam::new(index));
+                    }
+                }
+            }
+            StartMode::Director => self.director = DirectorRig::new(),
+            StartMode::Free => {}
+        }
+        self.init_mode = mode;
     }
 
     pub(super) fn reset_after_rewind(&mut self) {
@@ -619,6 +730,59 @@ mod tests {
 
     use super::*;
     use crate::input::Action;
+
+    #[test]
+    fn remote_camera_waits_for_its_car_and_only_applies_once_per_revision() {
+        let settings = ViewerSettings::default();
+        let mut arena = rocketsim::Arena::new(GameMode::TheVoid);
+        arena.add_car(rocketsim::Team::Blue, rocketsim::CarBodyConfig::OCTANE);
+        let mut camera = CameraState::new(StartMode::Birds);
+        let mut options = ViewerOptions {
+            camera: Some(ViewerCamera::Follow(1)),
+            camera_revision: 1,
+            ..ViewerOptions::default()
+        };
+        assert!(!camera.apply_viewer_camera(options, &arena.get_arena_state(), &settings));
+        arena.add_car(rocketsim::Team::Orange, rocketsim::CarBodyConfig::OCTANE);
+        let state = arena.get_arena_state();
+        assert!(camera.apply_viewer_camera(options, &state, &settings));
+        assert_eq!(camera.watched_car(), Some(1));
+        camera.last_followed = 1;
+        camera.choose_camera(CameraChoice::Free, Some(&state), &settings);
+        options.spectate_only = true;
+        assert!(!camera.apply_viewer_camera(options, &state, &settings));
+        assert_eq!(camera.mode, CamMode::Free);
+        assert_eq!(camera.watched_car(), None);
+
+        options.camera_revision += 1;
+        assert!(camera.apply_viewer_camera(options, &state, &settings));
+        assert_eq!(camera.watched_car(), Some(1));
+        camera.reset_session();
+        assert_eq!(camera.view_preference(true).0, "birds");
+        assert!(camera.apply_viewer_camera(options, &state, &settings));
+        assert_eq!(camera.watched_car(), Some(1));
+    }
+
+    #[test]
+    fn camera_menu_can_select_each_view_and_fall_back_to_the_first_car() {
+        let settings = ViewerSettings::default();
+        let mut arena = rocketsim::Arena::new(GameMode::TheVoid);
+        arena.add_car(rocketsim::Team::Blue, rocketsim::CarBodyConfig::OCTANE);
+        let state = arena.get_arena_state();
+        let mut camera = CameraState::new(StartMode::Birds);
+        camera.last_followed = 7;
+        for (choice, saved_mode, watched_car) in [
+            (CameraChoice::Follow, "follow0", Some(0)),
+            (CameraChoice::Auto, "auto0", Some(0)),
+            (CameraChoice::Director, "director", None),
+            (CameraChoice::Free, "free", None),
+            (CameraChoice::Wide, "birds", None),
+        ] {
+            camera.choose_camera(choice, Some(&state), &settings);
+            assert_eq!(camera.view_preference(true).0, saved_mode);
+            assert_eq!(camera.watched_car(), watched_car);
+        }
+    }
 
     #[test]
     fn view_preference_follows_runtime_camera_state() {

@@ -9,7 +9,7 @@ use rocketsim::Arena;
 
 use crate::{
     FramePublisher, NetVis,
-    proto::{CustomActionDef, SceneMetadata},
+    proto::{CustomActionDef, SceneMetadata, ViewerCamera},
 };
 
 /// Attach a viewer to an [`Arena`] and read its optional input requests.
@@ -84,6 +84,35 @@ pub trait ArenaVisExt {
         self.latest_vis_controls()
             .and_then(|message| message.spectated_car)
     }
+
+    /// Set or clear spectate-only mode for the attached viewer.
+    ///
+    /// With `true`, the viewer locks local driving. With `false`, local control
+    /// returns to the viewer's own setting. While locked, returned controls
+    /// have no driving target. This method does not change pending actions,
+    /// custom actions, or the camera revision. The latest value survives skipped
+    /// physics frames and reconnects.
+    ///
+    /// # Errors
+    ///
+    /// Return `NotConnected` when no viewer is attached.
+    fn set_vis_spectate_only(&self, spectate_only: bool) -> io::Result<()>;
+
+    /// Request a camera for the attached viewer.
+    ///
+    /// Each call increases the camera revision, including a call with the same
+    /// camera. The viewer applies the latest request once per connection and
+    /// revision. The value is retained and reapplied on reconnect. This does
+    /// not change spectate-only mode or local camera movement.
+    ///
+    /// [`ViewerCamera::Follow`] and [`ViewerCamera::Auto`] use a zero-based
+    /// arena roster index, as in [`ControlMsg::spectated_car`](crate::proto::ControlMsg::spectated_car).
+    /// The viewer waits for that index to appear if the roster is too small.
+    ///
+    /// # Errors
+    ///
+    /// Return `NotConnected` when no viewer is attached.
+    fn set_vis_camera(&self, camera: ViewerCamera) -> io::Result<()>;
 
     /// Consume pending action requests from the viewer.
     ///
@@ -238,6 +267,20 @@ impl ArenaVisExt for Arena {
 
     fn take_vis_actions(&mut self) -> u8 {
         net_vis(self).map_or(0, NetVis::take_actions)
+    }
+
+    fn set_vis_spectate_only(&self, spectate_only: bool) -> io::Result<()> {
+        let vis = net_vis(self)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no viewer is attached"))?;
+        vis.set_spectate_only(spectate_only);
+        Ok(())
+    }
+
+    fn set_vis_camera(&self, camera: ViewerCamera) -> io::Result<()> {
+        let vis = net_vis(self)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no viewer is attached"))?;
+        vis.set_camera(camera);
+        Ok(())
     }
 
     fn set_vis_custom_actions(&self, actions: Vec<CustomActionDef>) -> io::Result<()> {
@@ -812,5 +855,156 @@ mod tests {
             assert!(Instant::now() < deadline, "button press did not arrive");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn viewer_options_are_latest_only_and_survive_reconnect() {
+        use crate::proto::{ViewerCamera, ViewerOptions};
+
+        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = reservation.local_addr().unwrap().to_string();
+        drop(reservation);
+        let viewer = ViewerListener::try_bind(&addr).unwrap();
+        let mut arena = Arena::new(GameMode::TheVoid);
+        arena.try_set_net_vis(Some(&addr)).unwrap();
+
+        arena.set_vis_camera(ViewerCamera::Follow(7)).unwrap();
+        arena.set_vis_spectate_only(true).unwrap();
+
+        // Options do not wait for a physics frame. This test never steps.
+        let expected = ViewerOptions {
+            spectate_only: true,
+            camera: Some(ViewerCamera::Follow(7)),
+            camera_revision: 1,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let snapshot = viewer.snapshot();
+            if snapshot.viewer_options == expected {
+                assert!(
+                    snapshot.frame.is_none(),
+                    "options must not wait for a physics frame"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "initial options did not arrive: {:?}",
+                snapshot.viewer_options
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // A control packet already in transit must not drive a car while locked.
+        let message = crate::proto::ControlMsg::new(
+            7,
+            rocketsim::CarControls::default().with_throttle(1.0),
+            1,
+            1,
+        )
+        .with_spectated_car(Some(7));
+        assert!(viewer.send_controls(message));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let received = loop {
+            if let Some(received) = arena.latest_vis_controls() {
+                break received;
+            }
+            assert!(Instant::now() < deadline, "control packet did not arrive");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(received.car_index, u32::MAX);
+        assert_eq!(received.controls, rocketsim::CarControls::default());
+        assert_eq!(received.spectated_car, Some(7));
+        assert_eq!(arena.take_vis_actions(), 1);
+
+        // A repeated camera mode still increases the revision. Several quick
+        // changes leave only the latest value for the sender to publish.
+        arena.set_vis_camera(ViewerCamera::Follow(7)).unwrap();
+        arena.set_vis_camera(ViewerCamera::Follow(7)).unwrap();
+        arena.set_vis_camera(ViewerCamera::Birds).unwrap();
+        arena.set_vis_camera(ViewerCamera::Director).unwrap();
+        arena.set_vis_camera(ViewerCamera::Free).unwrap();
+        let expected = ViewerOptions {
+            spectate_only: true,
+            camera: Some(ViewerCamera::Free),
+            camera_revision: 6,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let snapshot = viewer.snapshot();
+            if snapshot.viewer_options == expected {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "latest camera did not arrive: {:?}",
+                snapshot.viewer_options
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Spectate changes do not increase the camera revision.
+        arena.set_vis_spectate_only(false).unwrap();
+        let expected = ViewerOptions {
+            spectate_only: false,
+            camera: Some(ViewerCamera::Free),
+            camera_revision: 6,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let snapshot = viewer.snapshot();
+            if snapshot.viewer_options == expected {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "spectate change did not arrive without a camera revision: {:?}",
+                snapshot.viewer_options
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // A new connection receives the retained options again, still without
+        // a physics frame. The new session starts from the default value.
+        drop(viewer);
+        let reconnect_deadline = Instant::now() + Duration::from_secs(10);
+        let viewer = loop {
+            match ViewerListener::try_bind(&addr) {
+                Ok(listener) => break listener,
+                Err(_) => {
+                    assert!(Instant::now() < reconnect_deadline, "cannot rebind viewer");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        };
+        loop {
+            let snapshot = viewer.snapshot();
+            if snapshot.viewer_options == expected {
+                assert!(
+                    snapshot.frame.is_none(),
+                    "reconnect options must not wait for a physics frame"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < reconnect_deadline,
+                "options did not arrive after reconnect: {:?}",
+                snapshot.viewer_options
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        arena.set_net_vis(None);
+        assert_eq!(
+            arena.set_vis_spectate_only(true).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        assert_eq!(
+            arena
+                .set_vis_camera(ViewerCamera::Birds)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotConnected
+        );
     }
 }

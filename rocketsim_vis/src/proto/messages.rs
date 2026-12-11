@@ -107,6 +107,48 @@ pub struct VisFrame {
     pub scene: Option<SceneMetadata>,
 }
 
+/// Camera request from a simulation to a viewer.
+///
+/// Car indices are zero-based arena roster positions, as in
+/// [`ControlMsg::spectated_car`]. Removing a car can change later indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ViewerCamera {
+    /// Use the wide birds-eye camera.
+    Birds,
+    /// Follow the given car with the manual chase camera.
+    Follow(u32),
+    /// Use the viewer Director camera.
+    Director,
+    /// Use the free-flying camera.
+    Free,
+    /// Follow the given car with the automatic camera.
+    Auto(u32),
+}
+
+/// Viewer control options sent from a simulation to one viewer connection.
+///
+/// The sender keeps the latest value across skipped physics frames and
+/// reconnects. A new connection receives the current value before its first
+/// physics frame when the value is already set.
+///
+/// `spectate_only` is independent of `camera_revision`. Change the camera with
+/// [`NetVis::set_camera`](crate::NetVis::set_camera), which increases
+/// `camera_revision`. A viewer applies a camera once for each revision on one
+/// connection. The same revision does not repeat the camera command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ViewerOptions {
+    /// Lock local driving and let only the simulation drive cars.
+    #[serde(default)]
+    pub spectate_only: bool,
+    /// Latest camera request, or `None` when the simulation does not set one.
+    #[serde(default)]
+    pub camera: Option<ViewerCamera>,
+    /// Revision of `camera`. It starts at zero and increases for each camera
+    /// request, including a repeated mode.
+    #[serde(default)]
+    pub camera_revision: u64,
+}
+
 /// Sim-to-viewer multiplexed message for protocol version 1.
 ///
 /// Physics frames stay latest-only; retained-scene transfers split into
@@ -134,6 +176,12 @@ pub enum SimMsg {
     /// the names. The viewer renders a tag above each named car, except the
     /// car it is currently spectating.
     CarNames(CarNameDecl),
+    /// Viewer options for this connection.
+    ///
+    /// Published before the first physics frame when options are set, and
+    /// whenever the combined value changes. The viewer resets its options for
+    /// each new connection. A reconnect receives the current options again.
+    ViewerOptions(ViewerOptions),
 }
 
 /// Optional name tag for one car.

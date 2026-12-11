@@ -1,9 +1,11 @@
-use super::{CamMode, CameraState, InputState, StartMode};
+use rocketsim::ArenaState;
+
+use super::{CameraState, InputState};
 use crate::{
     camera::CameraPreset,
     input::{ACTIONS, Action, Capture, CustomActionRegistry, InputSnapshot, InputSource},
     settings::{BindingDevice, ViewerSettings},
-    ui::{RebindTarget, ViewerUiState, step_msaa, step_stick_deadzone},
+    ui::{CameraChoice, RebindTarget, ViewerUiState, step_msaa, step_stick_deadzone},
 };
 
 /// Pad menu action for one focused row: `dx` (±1 from ◀▶) adjusts the
@@ -18,6 +20,7 @@ pub(super) struct MenuPadCtx<'a> {
     input: &'a mut InputState,
     input_snapshot: &'a InputSnapshot,
     custom_registry: &'a CustomActionRegistry,
+    state: Option<&'a ArenaState>,
 }
 
 impl<'a> MenuPadCtx<'a> {
@@ -28,6 +31,7 @@ impl<'a> MenuPadCtx<'a> {
         input: &'a mut InputState,
         input_snapshot: &'a InputSnapshot,
         custom_registry: &'a CustomActionRegistry,
+        state: Option<&'a ArenaState>,
     ) -> Self {
         Self {
             settings,
@@ -36,6 +40,7 @@ impl<'a> MenuPadCtx<'a> {
             input,
             input_snapshot,
             custom_registry,
+            state,
         }
     }
 }
@@ -51,6 +56,13 @@ pub(super) fn menu_pad_action(id: String, dx: i32, a: bool, cx: &mut MenuPadCtx)
             $field = slide_val($field, dx, $step, $lo, $hi);
             cx.settings.mark_dirty();
         }};
+    }
+    if a && let Some((choice, _, _)) = CameraChoice::BUTTONS
+        .into_iter()
+        .find(|(_, _, key)| *key == id)
+    {
+        cx.camera.choose_camera(choice, cx.state, cx.settings);
+        return;
     }
     match id.as_str() {
         "bind.capture.cancel" if a => {
@@ -133,19 +145,7 @@ pub(super) fn menu_pad_action(id: String, dx: i32, a: bool, cx: &mut MenuPadCtx)
             }
         }
         "bind.filter.clear" if a => cx.ui.binding_filter.clear(),
-        "cam.wide" if a => {
-            cx.camera.mode = CamMode::Man;
-            cx.camera.init_mode = StartMode::Birds;
-            cx.camera.auto_cam = None;
-            if let Some(man) = cx.camera.manager.as_mut() {
-                man.set_wide_view();
-            }
-        }
-        "cam.director" if a => {
-            cx.camera.mode = CamMode::Director;
-            cx.camera.init_mode = StartMode::Director;
-            cx.camera.auto_cam = None;
-        }
+
         "cam.reset_play" if a => {
             cx.ui.reset_requested = true;
         }
@@ -397,6 +397,7 @@ mod tests {
             &mut input,
             &input_snapshot,
             &custom_registry,
+            None,
         );
 
         menu_pad_action("input.deadzone".into(), 1, false, &mut cx);
