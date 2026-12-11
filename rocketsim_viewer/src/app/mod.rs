@@ -161,9 +161,11 @@ impl ViewerApp {
     }
 
     /// Save the UI state changed during this frame.
-    fn sync_persisted_state(&mut self) {
-        let camera = (!self.camera.has_remote_camera())
-            .then(|| self.camera.view_preference(self.settings.ui.ball_cam));
+    fn sync_persisted_state(&mut self, spectate_only: bool) {
+        let camera = (!self.camera.has_remote_camera()).then(|| {
+            self.camera
+                .view_preference(self.settings.ui.ball_cam, spectate_only)
+        });
         if sync_ui_settings(&mut self.settings, &self.ui_state, camera) {
             self.settings.mark_dirty();
         }
@@ -487,6 +489,7 @@ impl eframe::App for ViewerApp {
             state: arena_state,
             metadata_mode: scene_metadata.as_ref().map(|metadata| metadata.game_mode),
             mode_changed,
+            spectate_only,
             settings: &self.settings,
             action_values: &self.input.action_values,
             action_map,
@@ -951,7 +954,7 @@ impl eframe::App for ViewerApp {
 
         // The UI mutates settings after the earlier frame work. Save here so
         // a menu toggle or tab change reaches disk on the same frame.
-        self.sync_persisted_state();
+        self.sync_persisted_state(spectate_only);
         self.settings.save_if_due();
     }
 }

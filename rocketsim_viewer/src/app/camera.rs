@@ -120,6 +120,7 @@ pub(super) struct CameraFrameInput<'a> {
     pub(super) state: Option<&'a ArenaState>,
     pub(super) metadata_mode: Option<GameMode>,
     pub(super) mode_changed: bool,
+    pub(super) spectate_only: bool,
     pub(super) settings: &'a ViewerSettings,
     pub(super) action_values: &'a HashMap<Action, ActionValue>,
     pub(super) action_map: &'a ActionMap,
@@ -218,7 +219,10 @@ impl CameraState {
             ViewerCamera::Follow(_) | ViewerCamera::Auto(_) => return false,
         };
         if self.local_start_mode.is_none() {
-            let (camera, _) = self.view_preference(settings.ui.ball_cam);
+            let (camera, _) = self.view_preference(
+                settings.ui.ball_cam,
+                settings.spectate_only || options.spectate_only,
+            );
             self.local_start_mode = StartMode::try_parse(&camera);
         }
         self.remote_revision = Some(options.camera_revision);
@@ -324,12 +328,25 @@ impl CameraState {
     /// initial mode with the saved ball-cam value, so waiting for a sim leaves
     /// the saved preference unchanged.
     ///
-    /// Auto-cam rules own ball-cam while auto-cam is active. In that case the
-    /// returned ball-cam value is the default, so play does not mark settings
-    /// dirty on every rule change.
-    pub(super) fn view_preference(&self, saved_ball_cam: bool) -> (String, bool) {
+    /// Save manual ball-cam changes. Do not save changes made by Auto Camera.
+    pub(super) fn view_preference(
+        &self,
+        saved_ball_cam: bool,
+        spectate_only: bool,
+    ) -> (String, bool) {
         if let Some(auto) = &self.auto_cam {
-            return (StartMode::Auto(auto.car_idx()).to_setting_string(), true);
+            let ball_cam = if spectate_only {
+                saved_ball_cam
+            } else {
+                self.manager
+                    .as_ref()
+                    .and_then(CameraMan::car_cam)
+                    .map_or(saved_ball_cam, |camera| camera.face_ball)
+            };
+            return (
+                StartMode::Auto(auto.car_idx()).to_setting_string(),
+                ball_cam,
+            );
         }
         match self.mode {
             CamMode::Director => (StartMode::Director.to_setting_string(), true),
@@ -467,6 +484,7 @@ impl CameraState {
                     let index = self.last_followed;
                     if let Some(manager) = self.manager.as_mut() {
                         manager.follow_car(state, index);
+                        manager.set_follow_face_ball(index, input.settings.ui.ball_cam);
                     }
                     self.auto_cam = Some(AutoCam::new(index));
                 }
@@ -503,37 +521,35 @@ impl CameraState {
                 }
                 match self.mode {
                     CamMode::Man => {
-                        if !input.action_suppressed
+                        let manager = self.manager.as_mut().expect("viewer camera built");
+                        if self.auto_cam.as_ref().is_some_and(|auto| {
+                            manager
+                                .car_cam()
+                                .is_none_or(|camera| camera.car_idx != auto.car_idx())
+                        }) {
+                            self.auto_cam = None;
+                        }
+                        // Losing focus or opening the menu must not give Auto Camera control.
+                        let mut active_auto =
+                            self.auto_cam.as_mut().filter(|_| input.spectate_only);
+                        if let Some(auto) = active_auto.as_mut() {
+                            let on = auto.update(state, input.dt);
+                            manager.set_follow_face_ball(auto.car_idx(), on);
+                        } else if !input.action_suppressed
                             && !input.menu_open
                             && input
                                 .action_values
                                 .get(&Action::BallCam)
                                 .is_some_and(|value| value.just_pressed)
-                            && let Some(manager) = self.manager.as_mut()
                         {
                             manager.try_toggle_ball_cam();
                         }
-                        if let Some(auto) = self.auto_cam.as_mut() {
-                            let index = auto.car_idx();
-                            let on = auto.update(state, input.dt);
-                            if let Some(manager) = self.manager.as_mut() {
-                                let following = manager
-                                    .car_cam()
-                                    .is_some_and(|camera| camera.car_idx == index);
-                                if following {
-                                    manager.set_follow_face_ball(index, on);
-                                } else {
-                                    self.auto_cam = None;
-                                }
-                            }
-                        }
-                        let manager = self.manager.as_mut().expect("viewer camera built");
                         manager.set_config(input.settings.camera);
                         manager.update(state, input.dt);
                         if let Some(camera) = manager.car_cam() {
                             self.last_followed = camera.car_idx;
                         }
-                        let label = match (manager.car_cam(), &self.auto_cam) {
+                        let label = match (manager.car_cam(), active_auto) {
                             (None, _) => "wide view".to_string(),
                             (Some(camera), None) => format!(
                                 "car {} · {}",
@@ -729,7 +745,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::input::Action;
+    use crate::input::{Action, InputSource, sources::Key};
 
     #[test]
     fn remote_camera_waits_for_its_car_and_only_applies_once_per_revision() {
@@ -758,7 +774,7 @@ mod tests {
         assert!(camera.apply_viewer_camera(options, &state, &settings));
         assert_eq!(camera.watched_car(), Some(1));
         camera.reset_session();
-        assert_eq!(camera.view_preference(true).0, "birds");
+        assert_eq!(camera.view_preference(true, true).0, "birds");
         assert!(camera.apply_viewer_camera(options, &state, &settings));
         assert_eq!(camera.watched_car(), Some(1));
     }
@@ -779,9 +795,72 @@ mod tests {
             (CameraChoice::Wide, "birds", None),
         ] {
             camera.choose_camera(choice, Some(&state), &settings);
-            assert_eq!(camera.view_preference(true).0, saved_mode);
+            assert_eq!(camera.view_preference(true, true).0, saved_mode);
             assert_eq!(camera.watched_car(), watched_car);
         }
+    }
+
+    #[test]
+    fn ball_camera_binding_takes_over_auto_when_driving_is_enabled() {
+        let mut state = ArenaState::new_empty(GameMode::Soccar);
+        state
+            .cars
+            .push((rocketsim::CarInfo::default(), rocketsim::CarState::DEFAULT));
+        state.ball.pos = Vec3A::new(1200.0, 1300.0, 100.0);
+        let settings = ViewerSettings::default();
+        let mut camera = CameraState::new(StartMode::Auto(0));
+        let mut evaluator = Evaluator::default();
+        let mut snapshot = InputSnapshot::new();
+        let mut update = |camera: &mut CameraState, spectate_only, space, focused, menu_open| {
+            snapshot.focused = focused;
+            snapshot.set_down(InputSource::Key(Key::Space), space);
+            let action_values = evaluator.evaluate(settings.action_map(), &snapshot, 0.1);
+            camera
+                .update(CameraFrameInput {
+                    state: Some(&state),
+                    metadata_mode: None,
+                    mode_changed: false,
+                    spectate_only,
+                    settings: &settings,
+                    action_values: &action_values,
+                    action_map: settings.action_map(),
+                    evaluator: &evaluator,
+                    input_snapshot: &snapshot,
+                    dt: 1.0 / 60.0,
+                    focused,
+                    menu_open,
+                    action_suppressed: false,
+                    pointer_busy: false,
+                })
+                .label
+        };
+
+        assert_eq!(
+            update(&mut camera, true, false, true, false),
+            "car 0 · auto (ball cam)"
+        );
+        assert_eq!(
+            update(&mut camera, false, true, true, false),
+            "car 0 · car cam"
+        );
+        assert_eq!(
+            update(&mut camera, false, true, true, false),
+            "car 0 · car cam"
+        );
+        assert_eq!(
+            update(&mut camera, false, false, true, true),
+            "car 0 · car cam"
+        );
+        assert_eq!(
+            update(&mut camera, false, false, false, false),
+            "car 0 · car cam"
+        );
+        assert_eq!(camera.view_preference(true, false), ("auto0".into(), false));
+        assert_eq!(
+            update(&mut camera, true, false, true, false),
+            "car 0 · auto (ball cam)"
+        );
+        assert_eq!(camera.view_preference(false, true), ("auto0".into(), false));
     }
 
     #[test]
@@ -795,30 +874,33 @@ mod tests {
         manager.set_follow_face_ball(0, false);
         let mut camera = CameraState::new(StartMode::Follow(0));
         assert_eq!(
-            camera.view_preference(false),
+            camera.view_preference(false, false),
             ("follow0".to_string(), false),
             "no live view before a sim"
         );
         camera.manager = Some(manager);
         assert_eq!(
-            camera.view_preference(false),
+            camera.view_preference(false, false),
             ("follow0".to_string(), false)
         );
 
         camera.mode = CamMode::Director;
         assert_eq!(
-            camera.view_preference(false),
+            camera.view_preference(false, false),
             ("director".to_string(), true)
         );
         camera.mode = CamMode::Free;
-        assert_eq!(camera.view_preference(false), ("free".to_string(), true));
+        assert_eq!(
+            camera.view_preference(false, false),
+            ("free".to_string(), true)
+        );
 
         camera.mode = CamMode::Man;
         camera.manager.as_mut().unwrap().set_wide_view();
-        assert_eq!(camera.view_preference(false), ("birds".to_string(), true));
-
-        camera.auto_cam = Some(AutoCam::new(0));
-        assert_eq!(camera.view_preference(false), ("auto0".to_string(), true));
+        assert_eq!(
+            camera.view_preference(false, false),
+            ("birds".to_string(), true)
+        );
     }
 
     #[test]
@@ -990,6 +1072,7 @@ mod tests {
             state: Some(&frame.state),
             metadata_mode: scene.as_ref().map(|metadata| metadata.game_mode),
             mode_changed: scene_update.mode_changed,
+            spectate_only: true,
             settings: &settings,
             action_values: &action_values,
             action_map: &action_map,

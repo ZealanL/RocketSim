@@ -279,10 +279,10 @@ mod tests {
         let puck = ObjMesh::puck();
         check_sanity(&puck, "puck");
         assert_eq!(puck.indices.len() / 3, 128);
-        for tri in puck.indices.chunks_exact(3) {
-            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| puck.verts[i as usize]);
+        for &tri in puck.indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| puck.verts[i as usize]);
             let face_normal = (b - a).cross(c - a).normalize();
-            for &index in tri {
+            for index in tri {
                 let normal = puck.normals[index as usize];
                 let expected = if face_normal.z.abs() > 0.5 {
                     Vec3::Z * face_normal.z.signum()

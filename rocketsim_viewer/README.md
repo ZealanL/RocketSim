@@ -150,9 +150,13 @@ Open **Settings → Camera** to select **Wide view**, **Follow**, **Auto camera*
 if it is still available. Otherwise they use the first car.
 
 Follow mode keeps one car in view. Ball camera turns that view toward the
-ball. Free camera lets you move without following a car. Auto changes
-ball-camera behavior automatically. Director selects views based on predicted
-play, including possible shots and saves. At kickoff, Director uses a wide
+ball. Free camera lets you move without following a car. Auto changes Ball
+Camera automatically only in spectate-only mode. When driving is enabled,
+use the Ball Camera binding (`Space` by default) to toggle it, even if you
+selected Auto.
+
+Director selects views based on predicted play, including possible shots and
+saves. At kickoff, Director uses a wide
 view from inside the arena. It uses the same view when no active cars remain.
 During other play, Director selects a random active car immediately, then
 changes cars when its scoring rules select a better view. It is an
