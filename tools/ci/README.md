@@ -2,7 +2,9 @@
 
 A `v0.*` tag starts `.github/workflows/release.yml`. The workflow publishes
 Python and headless Rust packages without waiting for the viewer build. It
-publishes the viewer crate after you review and publish the GitHub release.
+uploads the viewer archives to a draft GitHub release. The viewer crate job
+publishes that release as the latest release. It then publishes the viewer
+crate.
 
 ## Continuous integration
 
@@ -81,8 +83,9 @@ and builds a native extension library. `release.py check` requires its version
 to inherit the workspace version.
 
 The viewer has a separate job. The Linux viewer build verifies the packaged
-crate without a registry token. The publisher checks that the reviewed GitHub
-release is public before it requests a token.
+crate without a registry token. The publisher publishes the verified draft
+GitHub release as the latest release. It then checks that the release is
+public. It requests a token after the check.
 
 ### Trusted publisher registration
 
@@ -131,12 +134,17 @@ before the first release. Under **Selected branches and tags**, add a **tag**
 rule for `v0.*`. A branch rule for `v3-rust` does not match a tag push. Protect
 creation and updates of release tags so only release maintainers can push them.
 
-Require reviewers for `crates-io-viewer`. This keeps the viewer job on hold
-while you review and publish the draft. You can also require reviewers for the
+Require reviewers for `crates-io-viewer` to review the draft release. This
+keeps the viewer job on hold while you review the draft. The job publishes
+the draft as the latest release after you approve the deployment. You do not
+publish the draft in the GitHub web interface. Without reviewers, the job
+publishes the draft without a pause. You can also require reviewers for the
 other environments independently.
 
 Only the publishing jobs have `id-token: write`. Only the viewer draft job
-has `contents: write`. Do not add a personal access token.
+and the viewer crate job have `contents: write`. The viewer crate job uses
+`contents: write` to publish the draft release. Do not add a personal access
+token.
 
 ### Recover a partial publication
 
@@ -258,22 +266,26 @@ lane does not stop the Python lane.
 The workflow can update an existing draft. It refuses to replace assets on
 a published release. Do not move a published version tag to another commit.
 
-The publication jobs use `id-token: write`. Only the draft-release job has
-`contents: write`. It uses the repository's automatic `GITHUB_TOKEN`.
-Repository or organization policies must permit the workflow to create
-releases.
+The publication jobs use `id-token: write`. Only the draft-release job and
+the viewer crate job have `contents: write`. They use the repository's
+automatic `GITHUB_TOKEN`. Repository or organization policies must permit
+the workflow to create and publish releases.
 
 ## Publish the viewer release
 
 1. Review the draft assets and all license notices. Resolve the unconfirmed
    texture terms and shader attribution recorded in
    [`LICENSES.md`](../../rocketsim_viewer/LICENSES.md) before redistribution.
-2. Publish the draft GitHub release. Mark prerelease versions as prereleases.
-3. In the tag's Actions run, approve the `crates-io-viewer` deployment. The
-   job publishes `rocketsim_viewer` to crates.io after the headless crates.
+2. In the tag's Actions run, approve the `crates-io-viewer` deployment. The
+   job first publishes the draft as the latest GitHub release. It then
+   publishes `rocketsim_viewer` to crates.io after the headless crates.
 
-If the viewer job fails because the release is still a draft, publish the
-reviewed release and re-run that job. Do not move or push the tag again.
+The job verifies that the release is public before it publishes the crate.
+Do not publish the draft in the GitHub web interface. Do not move or push
+the tag again.
+
+If the environment does not require reviewers, the job publishes the draft
+and the crate without a pause.
 
 The public GitHub assets must be available before users install the viewer
 with `cargo binstall`. Its metadata uses this URL pattern:
