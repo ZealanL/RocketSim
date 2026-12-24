@@ -104,7 +104,7 @@ public:
 		return ((float*)this)[index];
 	}
 
-	constexpr float operator[](uint32_t index) const {
+	float operator[](uint32_t index) const {
 		assert(index >= 0 && index < 3);
 		return ((float*)this)[index];
 	}
