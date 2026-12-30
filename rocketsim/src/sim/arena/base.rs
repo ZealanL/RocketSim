@@ -143,7 +143,7 @@ pub struct Arena {
     pub(crate) events: ArenaEventList,
     ball_extra_hit_ranks: Vec<usize>,
     car_update_order: Vec<usize>,
-    car_pre_ticks: Vec<(usize, bool, CarPreTick)>,
+    car_pre_ticks: Vec<(usize, bool, bool, CarPreTick)>,
     ball_only: bool,
 
     pub rng: Rng,
@@ -839,7 +839,8 @@ impl Arena {
     /// stored by your application. Old snapshots and copied events keep their
     /// old indices; do not use those indices with the changed arena.
     ///
-    /// Removes the car from boost-pad membership and bump cooldowns. Updates
+    /// Removes the car from boost-pad membership, bump cooldowns, and the
+    /// Dropshot ball's last hit. Updates
     /// stored physics indices and removes contacts with the car. Queries
     /// exported wheel contacts again if they included a car. Clears the last
     /// step's events. Does not advance time or reset the remaining bodies.
@@ -890,6 +891,13 @@ impl Arena {
                 } else if demoer > car_idx {
                     car.state.cache.demoer_idx = Some(demoer - 1);
                 }
+            }
+        }
+        if let Some(last_hit) = self.ball.state.ds_info.last_hit_car_idx {
+            if last_hit == car_idx {
+                self.ball.state.ds_info.last_hit_car_idx = None;
+            } else if last_hit > car_idx {
+                self.ball.state.ds_info.last_hit_car_idx = Some(last_hit - 1);
             }
         }
 
@@ -957,6 +965,7 @@ impl Arena {
             );
             self.bullet_world.truncate_rigid_bodies(body_count);
             self.cars.clear();
+            self.ball.state.ds_info.last_hit_car_idx = None;
             self.ball_extra_hit_ranks.clear();
             self.car_update_order.clear();
         }
@@ -1036,6 +1045,11 @@ impl Arena {
             tick_start_vel
         };
 
+        if self.config.game_mode == GameMode::Dropshot {
+            // Do this before the wheels or bodies hit the ball in this tick.
+            self.ball.state.ds_info.decay_recent_hit_force();
+        }
+
         if !self.ball_only {
             if self.config.mutators.boost_pads_enabled
                 && let Some(grid) = self.boost_pad_grid.as_mut()
@@ -1065,25 +1079,40 @@ impl Arena {
                 let car_idx = self.car_update_order.get(index).copied().unwrap_or(index);
                 let car = &mut self.cars[car_idx];
                 let was_on_ground = car.state.cache.is_on_ground;
+                let wheels_were_on_ball = car.state.has_wheel_on_ball();
                 if let Some(pre) = car.pre_tick_begin(
                     &mut self.bullet_world,
                     &mut self.rng,
                     self.config.game_mode,
                     &car_config,
                 ) {
-                    self.car_pre_ticks.push((car_idx, was_on_ground, pre));
+                    self.car_pre_ticks
+                        .push((car_idx, was_on_ground, wheels_were_on_ball, pre));
                 }
             }
 
             self.bullet_world
                 .predict_car_motion_before_wheels(TICK_TIME);
-            for (car_idx, was_on_ground, pre) in self.car_pre_ticks.drain(..) {
+            for (car_idx, was_on_ground, wheels_were_on_ball, pre) in self.car_pre_ticks.drain(..) {
                 self.cars[car_idx].pre_tick_finish(&mut self.bullet_world, &car_config, pre);
                 if !was_on_ground && self.cars[car_idx].state.cache.is_on_ground {
                     self.events.push(ArenaEvent::CarLanded(CarLandedEvent {
                         car_idx,
                         wheels: self.cars[car_idx].state.cache.wheels_with_contact,
                     }));
+                }
+
+                // Wheels that start to touch the ball charge and aim it like a body hit.
+                if self.config.game_mode == GameMode::Dropshot
+                    && !wheels_were_on_ball
+                    && self.cars[car_idx].state.has_wheel_on_ball()
+                {
+                    let car = &self.cars[car_idx];
+                    let rel_vel = ball_tick_start_vel - car.state.cache.tick_start_vel;
+                    let ds_info = &mut self.ball.state.ds_info;
+                    ds_info.absorb_hit(car_idx, rel_vel.length(), self.tick_count);
+                    // Blue -> 1, Orange -> -1
+                    ds_info.y_target_dir = car.team as i8 * -2 + 1;
                 }
             }
         }

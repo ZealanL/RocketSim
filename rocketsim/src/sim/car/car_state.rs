@@ -2,7 +2,7 @@ use std::ops::{Deref, DerefMut};
 
 use glam::{Mat3A, Vec3A};
 
-use crate::{CarControls, PhysState, RaycastHitInfo, consts};
+use crate::{CarControls, PhysState, RaycastHitInfo, UserInfoType, consts};
 
 /// Core fields used to build or replace a car snapshot.
 #[derive(Clone, Copy, Debug)]
@@ -605,6 +605,14 @@ impl CarState {
             .count()
     }
 
+    pub(crate) fn has_wheel_on_ball(&self) -> bool {
+        self.cache
+            .wheels_with_contact
+            .iter()
+            .flatten()
+            .any(|hit| hit.user_info == UserInfoType::Ball)
+    }
+
     /// Return elapsed jump-hold time in seconds.
     #[must_use]
     pub const fn jump_time(&self) -> f32 {
@@ -666,7 +674,7 @@ impl CarState {
                 hit_point: Vec3A::ZERO,
                 hit_normal: Vec3A::Z,
                 hit_fraction: 0.0,
-                user_info: crate::UserInfoType::None,
+                user_info: UserInfoType::None,
             })
         });
     }

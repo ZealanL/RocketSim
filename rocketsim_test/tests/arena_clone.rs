@@ -58,6 +58,9 @@ fn ball_bits_eq(a: &BallState, b: &BallState) -> bool {
             a.ds_info.accumulated_hit_force,
             b.ds_info.accumulated_hit_force,
         )
+        && f32_bits_eq(a.ds_info.recent_hit_force, b.ds_info.recent_hit_force)
+        && a.ds_info.charge_reset_tick == b.ds_info.charge_reset_tick
+        && a.ds_info.last_hit_car_idx == b.ds_info.last_hit_car_idx
         && a.ds_info.y_target_dir == b.ds_info.y_target_dir
         && a.ds_info.last_damage_tick == b.ds_info.last_damage_tick
         && a.tick_count_since_kickoff == b.tick_count_since_kickoff

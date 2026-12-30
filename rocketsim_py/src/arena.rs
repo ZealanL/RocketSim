@@ -1502,6 +1502,10 @@ fn validate_ball_state(state: &BallState) -> PyResult<()> {
         "state.ds_info.accumulated_hit_force",
         f64::from(state.ds_info.accumulated_hit_force),
     )?;
+    validate_finite(
+        "state.ds_info.recent_hit_force",
+        f64::from(state.ds_info.recent_hit_force),
+    )?;
     validate_nonnegative("state.deactivation_time", state.deactivation_time)
 }
 

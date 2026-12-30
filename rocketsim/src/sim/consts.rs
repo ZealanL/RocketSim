@@ -908,8 +908,14 @@ pub mod dropshot {
     pub const BALL_LAUNCH_DELAY: f32 = 0.26;
     /// Minimum downward speed to damage tiles
     pub const MIN_DOWNWARD_SPEED_TO_DAMAGE: f32 = 250.0;
-    /// Minimum car->ball delta speed required to accumulate absorbed force
+    /// Minimum relative speed between the car and the ball for a hit to add force
     pub const MIN_CHARGE_HIT_SPEED: f32 = 500.0;
+    /// Maximum force that the ball can absorb in a short time
+    pub const MAX_RECENT_HIT_FORCE: f32 = 2500.0;
+    /// Decrease of the recent hit force per second
+    pub const RECENT_HIT_FORCE_DECAY: f32 = 2500.0;
+    /// Last tick after a charge reset in which a repeated hit by the same car adds no force
+    pub const REPEAT_HIT_BLOCK_TICKS: u64 = 12;
     /// Minimum absorbed force to charge/"break open" the ball
     pub const MIN_ABSORBED_FORCE_FOR_CHARGE: f32 = 2500.0;
     /// Minimum absorbed force to super-charge the ball

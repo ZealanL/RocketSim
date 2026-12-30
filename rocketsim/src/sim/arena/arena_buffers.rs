@@ -37,7 +37,7 @@ use crate::{bullet::dynamics::SeqImpulseConstraintSolver, sim::car::CarPreTick};
 pub struct ArenaStepBuffers {
     pub(super) solver: SeqImpulseConstraintSolver,
     pub(super) contact_tracker: ArenaContactTracker,
-    pub(super) car_pre_ticks: Vec<(usize, bool, CarPreTick)>,
+    pub(super) car_pre_ticks: Vec<(usize, bool, bool, CarPreTick)>,
 }
 
 impl ArenaStepBuffers {

@@ -143,6 +143,7 @@ fn imports_charge_and_consumes_the_touch_once_on_damage() {
     assert_eq!((info.charge_level, info.y_target_dir), (1, 0));
     assert_eq!(info.accumulated_hit_force, 0.0);
     assert!(info.last_damage_tick.is_some());
+    assert_eq!(info.charge_reset_tick, info.last_damage_tick);
 
     packet.match_info.frame_num += 1;
     packet.balls[0].charge_level = 0;
