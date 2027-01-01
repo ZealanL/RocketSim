@@ -341,6 +341,12 @@ impl Ball {
                 .length()
                 .min(consts::ball::car_hit_impulse::MAX_DELTA_VEL_UU);
 
+            if game_mode == GameMode::Dropshot {
+                self.state
+                    .ds_info
+                    .absorb_hit(car.info.idx, rel_speed, tick_count);
+            }
+
             if rel_speed > 0.0 {
                 // The rounded body matrix can move the yaw to another sine-table entry.
                 let car_forward =
@@ -396,23 +402,6 @@ impl Ball {
                 self.state.hs_info.y_target_dir = new_target_dir;
             }
             GameMode::Dropshot => {
-                let accumulated_hit_force = &mut self.state.ds_info.accumulated_hit_force;
-                let charge_level = &mut self.state.ds_info.charge_level;
-
-                let dir_from_car = (self.state.phys.pos - car.state.phys.pos).normalize_or_zero();
-                let rel_vel_from_car = car.state.phys.vel - self.state.phys.vel;
-                let vel_info_ball = dir_from_car.dot(rel_vel_from_car);
-
-                if vel_info_ball >= dropshot::MIN_CHARGE_HIT_SPEED {
-                    *accumulated_hit_force += vel_info_ball;
-
-                    if *accumulated_hit_force >= dropshot::MIN_ABSORBED_FORCE_FOR_SUPERCHARGE {
-                        *charge_level = 3;
-                    } else if *accumulated_hit_force >= dropshot::MIN_ABSORBED_FORCE_FOR_CHARGE {
-                        *charge_level = 2;
-                    }
-                }
-
                 // Blue -> 1, Orange -> -1
                 self.state.ds_info.y_target_dir = car.team as i8 * -2 + 1;
             }
@@ -525,9 +514,6 @@ impl Ball {
             }
         }
 
-        self.state.ds_info.last_damage_tick = Some(tick_count);
-        self.state.ds_info.accumulated_hit_force = 0.0;
-        self.state.ds_info.charge_level = 1;
-        self.state.ds_info.y_target_dir = 0;
+        self.state.ds_info.reset_charge(tick_count);
     }
 }

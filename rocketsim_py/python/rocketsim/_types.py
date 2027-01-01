@@ -1288,12 +1288,21 @@ HeatseekerInfo.DEFAULT = HeatseekerInfo._from_native(_HEATSEEKER_DEFAULTS)
 
 @dataclass(frozen=True, slots=True)
 class DropshotInfo(_NativeValue):
-    """Dropshot charge and damage state."""
+    """Dropshot charge and damage state.
+
+    ``recent_hit_force`` is the force in uu/s that the ball absorbed recently.
+    It decays with time and limits the force that the next hit can add.
+    ``charge_reset_tick`` is the arena tick when the current charge started.
+    ``last_hit_car_idx`` is the last car that hit the ball in this charge.
+    """
 
     charge_level: int = int(_DROPSHOT_DEFAULTS["charge_level"])
     accumulated_hit_force: float = float(_DROPSHOT_DEFAULTS["accumulated_hit_force"])
     y_target_dir: int = int(_DROPSHOT_DEFAULTS["y_target_dir"])
     last_damage_tick: int | None = None
+    recent_hit_force: float = float(_DROPSHOT_DEFAULTS["recent_hit_force"])
+    charge_reset_tick: int | None = None
+    last_hit_car_idx: int | None = None
 
     DEFAULT: ClassVar[DropshotInfo]
 

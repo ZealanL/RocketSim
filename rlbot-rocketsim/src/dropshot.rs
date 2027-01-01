@@ -102,10 +102,13 @@ impl DropshotHistory {
                 .is_some_and(|charge| charge < before_probe.charge_level)
         {
             // Damage consumes the hit. A repeated latest-touch value must not arm it again.
-            info.charge_level = DropshotInfo::DEFAULT.charge_level;
-            info.accumulated_hit_force = 0.0;
-            info.y_target_dir = 0;
-            info.last_damage_tick = Some(arena.tick_count().saturating_sub(1));
+            let damage_tick = Some(arena.tick_count().saturating_sub(1));
+            info = DropshotInfo {
+                recent_hit_force: info.recent_hit_force,
+                charge_reset_tick: damage_tick,
+                last_damage_tick: damage_tick,
+                ..DropshotInfo::DEFAULT
+            };
         } else {
             if compared_tiles.is_some() && info.last_damage_tick != before_probe.last_damage_tick {
                 // The probe predicted damage that the packet did not report.

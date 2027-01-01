@@ -321,6 +321,20 @@ dropshot.edit_tile_states(states=rs.TileStates.DEFAULT.states)
 
 `TileStates.states` holds two rows: Blue first, Orange second. Each row has 70 tiles. Values are `TileDamageState.FULL`, `TileDamageState.DAMAGED`, or `TileDamageState.BROKEN`. A broken tile stops collision. A tile call outside Dropshot raises `ValueError`.
 
+`ball_state.ds_info` holds the Dropshot charge as a `DropshotInfo`:
+
+| Field | Meaning |
+| --- | --- |
+| `charge_level` | Damage level: 1, 2, or 3 |
+| `accumulated_hit_force` | Force in uu/s that the ball absorbed since the last tile damage |
+| `recent_hit_force` | Force in uu/s that the ball absorbed recently. It decays with time and limits the force that the next hit can add |
+| `y_target_dir` | Side that the ball can damage: `-1` for Blue, `1` for Orange, `0` for none |
+| `last_damage_tick` | Arena tick of the last tile damage, or `None` |
+| `charge_reset_tick` | Arena tick when the current charge started, or `None` |
+| `last_hit_car_idx` | Last car that hit the ball in this charge, or `None` |
+
+To move a charge to another arena, clear `charge_reset_tick` and `last_hit_car_idx`. They refer to the ticks and cars of the original arena.
+
 ---
 
 ## Rays and overlap tests
